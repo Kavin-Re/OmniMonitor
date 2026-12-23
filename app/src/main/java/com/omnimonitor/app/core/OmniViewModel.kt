@@ -5,10 +5,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.BootSessionEntity
+import com.omnimonitor.app.core.database.entity.ChargeSessionEntity
+import com.omnimonitor.app.core.database.entity.CollectorCoverageEntity
 import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
+import com.omnimonitor.app.core.database.entity.DeviceEventEntity
 import com.omnimonitor.app.core.database.entity.HotspotSessionEntity
 import com.omnimonitor.app.core.database.entity.IntelligenceInsightEntity
 import com.omnimonitor.app.core.database.entity.NotificationRecordEntity
+import com.omnimonitor.app.core.database.entity.SignalDeadzoneEntity
+import com.omnimonitor.app.core.database.entity.TimelineNoteEntity
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.core.diagnostics.ApiCapabilityChecker
@@ -157,6 +162,8 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     private var selectedTimelineHours = 6
     private var lastPersistenceTick = 0L
     private var lastObservedTransport: String? = null
+    private var activeChargeSessionId: Long? = null
+    private var lastChargingState: Boolean? = null
 
     init {
         TelemetryWorker.schedule(context)
@@ -200,6 +207,28 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val currentDays = _uiState.value.dataPlanSettings.notificationRetentionDays
             prefs.setNotificationPrivacy(enabled, currentDays)
+        }
+    }
+
+    fun addTimelineNote(text: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = TimeUtils.nowUtcMs()
+            val elapsed = TimeUtils.elapsedMs()
+            val boot = TimeUtils.bootId()
+            db.sprint0Dao().insertTimelineNote(TimelineNoteEntity(timestampUtc = now, noteText = text))
+            db.timelineDao().insertDeviceEvent(
+                DeviceEventEntity(
+                    timestampUtc = now,
+                    elapsedRealtimeMs = elapsed,
+                    bootId = boot,
+                    eventType = "NOTE",
+                    source = "User",
+                    sourceEventKey = "note_${boot}_$elapsed",
+                    confidence = 1.0f,
+                    summary = "Note: $text"
+                )
+            )
+            selectTimelineWindow(selectedTimelineHours)
         }
     }
 
@@ -363,6 +392,38 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                 lastObservedTransport = radio.activeTransport
                 val hotspot = coordinator.sampleHotspotStateAndAccounting()
                 coordinator.syncHotspotSessionIfChanged(hotspot)
+
+                val isChargingNow = battery.statusLabel == "Charging"
+                if (lastChargingState != isChargingNow) {
+                    lastChargingState = isChargingNow
+                    if (isChargingNow) {
+                        activeChargeSessionId = db.sprint0Dao().insertChargeSession(
+                            ChargeSessionEntity(
+                                startTimestampUtc = TimeUtils.nowUtcMs(),
+                                startPercent = battery.levelPercent,
+                                avgPowerWatts = battery.powerWatts,
+                                chargerQuality = battery.chargerQuality,
+                                bootId = TimeUtils.bootId()
+                            )
+                        )
+                    } else {
+                        activeChargeSessionId?.let { id ->
+                            db.sprint0Dao().closeChargeSession(id, TimeUtils.nowUtcMs(), battery.levelPercent)
+                            activeChargeSessionId = null
+                        }
+                    }
+                }
+                if (radio.activeTransport == "Offline" || (radio.activeTransport == "Wi-Fi" && radio.wifiRssiDbm in -119..-85)) {
+                    db.sprint0Dao().insertDeadzone(
+                        SignalDeadzoneEntity(
+                            timestampUtc = TimeUtils.nowUtcMs(),
+                            transport = radio.activeTransport,
+                            rssiDbm = radio.wifiRssiDbm,
+                            detail = "Weak/Offline signal",
+                            bootId = TimeUtils.bootId()
+                        )
+                    )
+                }
 
                 val now = TimeUtils.nowUtcMs()
                 if (now - lastPersistenceTick >= 30_000L) {

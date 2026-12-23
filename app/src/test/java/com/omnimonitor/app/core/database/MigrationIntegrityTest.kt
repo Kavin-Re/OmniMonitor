@@ -41,5 +41,18 @@ class MigrationIntegrityTest {
             val v3Text = v3.readText()
             assertTrue("v3 schema missing intelligence_insights", v3Text.contains("\"intelligence_insights\""))
         }
+
+        val v4 = File(schemaDir, "4.json")
+        if (v4.exists()) {
+            val v4Text = v4.readText()
+            listOf(
+                "collector_coverage",
+                "charge_sessions",
+                "timeline_notes",
+                "signal_deadzones"
+            ).forEach { table ->
+                assertTrue("v4 schema missing $table", v4Text.contains("\"$table\""))
+            }
+        }
     }
 }

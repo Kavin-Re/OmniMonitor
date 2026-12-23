@@ -277,3 +277,13 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `WebCompanionServer.kt` (`127.0.0.1:8765` localhost default, optional LAN bind, 256-bit `SecureRandom` ephemeral Bearer token, `/api/status` and `/api/timeline` JSON endpoints).
 - Added `AutomationReceiver.kt` (`ACTION_GET_SNAPSHOT`, `ACTION_TOGGLE_LIVE_MONITOR`) in `AndroidManifest.xml` for Tasker, Termux, and `adb`.
 - Added `WebCompanionTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified `ACTION_GET_SNAPSHOT` broadcast + `SettingsScreen` UI + zero crashes on Moto G34 5G.
+
+### 30. Audited Sprints A, B & C Blueprint Adopted
+- Updated `PLAN.md` with the 8 Android API trap fixes, 11 new additions, and Sprints `A1 → A2 → B1 → B2 → C1 → C2 → C3`.
+
+### 31. Sprint A1 — `MIGRATION_3_4`, Fg/Bg Data Split, Charge Sessions, Timeline Notes & Signal Dead-Zones
+- Added `MIGRATION_3_4` (`AppDatabase` v4, `4.json`) with `collector_coverage`, `charge_sessions`, `timeline_notes`, and `signal_deadzones`.
+- Added Foreground vs. Background data usage split (`NetworkStats.Bucket.STATE_FOREGROUND`) in `NetworkTelemetry.kt` & `NetworkDataScreen`.
+- Added `DataPlanBurnRate.kt` (burn-rate MB/day, 30-day projection, estimated days on quota) in `DataPlanScreen`.
+- Added Timeline Notes (`addTimelineNote`) in `TimelineScreen` and automatic `ChargeSessionEntity` / `SignalDeadzoneEntity` recording in `OmniViewModel`.
+- Added `DataPlanBurnRateTest.kt` and updated `MigrationIntegrityTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified on Moto G34 5G (`user_version = 4`, zero crashes).

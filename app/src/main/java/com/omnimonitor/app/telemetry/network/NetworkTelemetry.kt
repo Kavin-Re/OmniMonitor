@@ -13,7 +13,9 @@ data class AppNetworkUsage(
     val packageName: String,
     val appName: String,
     val rxBytes: Long,
-    val txBytes: Long
+    val txBytes: Long,
+    val foregroundBytes: Long = 0L,
+    val backgroundBytes: Long = 0L
 ) {
     val totalBytes: Long get() = rxBytes + txBytes
 }
@@ -93,15 +95,22 @@ class NetworkTelemetry(private val context: Context) {
         start: Long,
         end: Long
     ): List<AppNetworkUsage> {
-        val uidTotals = mutableMapOf<Int, Pair<Long, Long>>()
+        val uidTotals = mutableMapOf<Int, LongArray>() // [rx, tx, fg, bg]
         listOf(ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_MOBILE).forEach { type ->
             try {
                 val stats: NetworkStats = nsm.querySummary(type, null, start, end)
                 val bucket = NetworkStats.Bucket()
                 while (stats.hasNextBucket()) {
                     stats.getNextBucket(bucket)
-                    val prev = uidTotals[bucket.uid] ?: (0L to 0L)
-                    uidTotals[bucket.uid] = (prev.first + bucket.rxBytes) to (prev.second + bucket.txBytes)
+                    val arr = uidTotals.getOrPut(bucket.uid) { LongArray(4) }
+                    arr[0] += bucket.rxBytes
+                    arr[1] += bucket.txBytes
+                    val sum = bucket.rxBytes + bucket.txBytes
+                    if (bucket.state == NetworkStats.Bucket.STATE_FOREGROUND) {
+                        arr[2] += sum
+                    } else {
+                        arr[3] += sum
+                    }
                 }
                 stats.close()
             } catch (_: Exception) {
@@ -111,10 +120,10 @@ class NetworkTelemetry(private val context: Context) {
 
         val pm = context.packageManager
         return uidTotals.entries
-            .map { (uid, bytes) ->
+            .map { (uid, arr) ->
                 val pkg = pm.getPackagesForUid(uid)?.firstOrNull() ?: "uid:$uid"
                 val label = resolveAppName(pm, pkg)
-                AppNetworkUsage(pkg, label, bytes.first, bytes.second)
+                AppNetworkUsage(pkg, label, arr[0], arr[1], arr[2], arr[3])
             }
             .filter { it.totalBytes > 0L }
             .sortedByDescending { it.totalBytes }

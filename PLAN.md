@@ -90,3 +90,39 @@ Before building the full v1.0 Room/UI layers, validate actual OEM behavior on ta
   - **Privileged-Access Watch (`capability_snapshots` + `CapabilityManager`):** Tracks capability transitions across Standard, Special Access, Shizuku (`IBinder.DeathRecipient`), and ADB modes.
   - **9 Failure Detectors (`MonitorRuntime`):** Detects FGS start restrictions (`ForegroundServiceStartNotAllowedException`), Shizuku binder death, Usage Access revocation, Notification Listener unbind, VPN revocation, `NetworkStatsManager` restriction, `READ_LOGS` restriction, DB/migration errors, and low-memory/storage pressure.
   - **Incremental Package Inventory (`PackageInventoryRepository`):** Uses `PackageManager.getChangedPackages(sequenceNumber)` + `Settings.Global.BOOT_COUNT` to avoid redundant full 506-package scans.
+
+---
+
+## 5. Audited Sprints A, B & C Blueprint
+
+### 8 Android API Trap Fixes
+1. **T0 vs. Shizuku Standby Buckets:** Standard mode reads app-own `UsageStatsManager.getAppStandbyBucket()`; device-wide buckets require Shizuku/ADB (`am get-standby-bucket`).
+2. **Closed-DB Checkpoint Backup (API 29 SQLite 3.22):** Avoid `VACUUM INTO` (SQLite 3.27+); close/checkpoint WAL and copy `omnimonitor.db` safely.
+3. **`PendingIntent` on `TileService` (API 34+):** Use `startActivityAndCollapse(PendingIntent)` on API 34+, falling back to `Intent` on older APIs.
+4. **Visible-Overlay-First HUD Rule:** Only show 1 Hz floating HUD (`SYSTEM_ALERT_WINDOW`) when explicitly toggled and permission-granted; fall back cleanly to foreground notification.
+5. **SAF for `.thumbnails`:** Use Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`) for restricted `.thumbnails` / Android/media directories.
+6. **Block-Only VPN Labeling:** Explicitly label `LocalFirewallVpnService` as a *Block-Only Local VPN* (routes only blocked UIDs; cannot coexist with another active VPN).
+7. **IP-Only LAN Scan:** Probe local `/24` subnet via `InetAddress.isReachable` / TCP port probe + `NetworkInterface` rather than reading `/proc/net/arp` (blocked on Android 10+).
+8. **PBKDF2 + AES-GCM Chunked Backup with `sqlite_master` Validation:** Encrypt DB/prefs backups with PBKDF2-HMAC-SHA256 + AES-256-GCM chunks and validate `sqlite_master` before restore.
+
+### 11 New Additions
+1. Data-plan burn-rate forecast (`daysRemaining`, projected end-of-cycle usage)
+2. Storage-full forecast (GB/day growth trend & days to full)
+3. Overnight sleep report (nighttime idle drain %, screen-off %/hr)
+4. Unused apps detector (last used >30 days)
+5. Notification noise ranking (notifications per hour / per app)
+6. App lock / `FLAG_SECURE` privacy toggle
+7. Collector health page (`collector_coverage` ledger & failure detectors)
+8. Private DNS comparison (`DnsResolver` vs DoH/system DNS latency)
+9. mDNS / Wake-on-LAN / Subnet CIDR calculator
+10. TLS Certificate expiry watch (days remaining alert)
+11. Redacted support bundle export (strips PII/titles/SSIDs/IPs)
+
+### Sub-Sprints
+- **A1:** `MIGRATION_3_4` (verified against `3.json`), `collector_coverage`, `charge_sessions`, `timeline_notes`, `signal_deadzones`, `sim_airplane_events`, Fg/Bg Data Split, Data-plan burn-rate forecast.
+- **A2:** Unified App Dossier (`Flow<CapabilityResult>`), Per-App Drain Attribution, Media/Thumbnail Bloat & Storage-full Forecast, Standby/Wakeup Timeline & Unused Apps.
+- **B1:** Byte-bounded `LruCache` App Icons + Adaptive/Monochrome layers, Scrubbable Charts & Tap-to-Zoom Treemap, Self-Crash Guard + Setup Wizard + Encrypted Chunked AEAD Backup/Restore + Redacted Support Bundle.
+- **B2:** Quick Settings Tiles (`PendingIntent` API 34+), Rules Engine (hysteresis/cooldown/kill switch), Widgets, Compare Windows + Ask Your Timeline + Digest + Safe HTML/MD/CSV Reports + App Lock/`FLAG_SECURE`.
+- **C1:** VPN `getConnectionOwnerUid` + 3s Wi-Fi-bound Check, Wi-Fi Channel Graph + IP-only LAN Scan + Ping-TTL Traceroute + RDAP/Whois + Wi-Fi QR + SSRF-safe HTTP Inspector + Private DNS comparison + mDNS/WOL/Subnet Calc + Cert expiry watch.
+- **C2:** Named Device Snapshots & Diff, Split-aware APK Export + Protected-Package Shizuku Freeze/Restore + Privacy Hygiene Checklist.
+- **C3:** Interactive Hardware Self-Test Suite, Floating 1Hz HUD, `strings.xml` i18n, TalkBack & Landscape polish.

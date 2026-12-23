@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,13 +43,15 @@ import java.util.Locale
 fun TimelineScreen(
     summary: BetweenWindowSummary,
     onSelectHoursWindow: (Int) -> Unit,
-    onSelectCustomRange: (Long, Long) -> Unit
+    onSelectCustomRange: (Long, Long) -> Unit,
+    onAddNote: (String) -> Unit = {}
 ) {
     var selectedHours by remember { mutableIntStateOf(6) }
     var isCustomMode by remember { mutableStateOf(false) }
     var customStartUtc by remember(summary.startUtc) { mutableLongStateOf(summary.startUtc) }
     var customEndUtc by remember(summary.endUtc) { mutableLongStateOf(summary.endUtc) }
     var exportStatus by remember { mutableStateOf<String?>(null) }
+    var noteInput by remember { mutableStateOf("") }
     val context = LocalContext.current
     val fmt = remember { SimpleDateFormat("MMM dd HH:mm:ss", Locale.getDefault()) }
 
@@ -150,6 +154,21 @@ fun TimelineScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = noteInput,
+                        onValueChange = { noteInput = it },
+                        label = { Text("Add Timeline Note") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Button(onClick = {
+                        if (noteInput.isNotBlank()) {
+                            onAddNote(noteInput.trim())
+                            noteInput = ""
+                        }
+                    }) { Text("Save Note to Timeline") }
                 }
             }
         }

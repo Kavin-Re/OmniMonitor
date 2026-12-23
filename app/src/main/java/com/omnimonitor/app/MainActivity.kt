@@ -221,7 +221,8 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
                 TimelineScreen(
                     summary = uiState.timelineSummary,
                     onSelectHoursWindow = viewModel::selectTimelineWindow,
-                    onSelectCustomRange = viewModel::selectCustomTimelineRange
+                    onSelectCustomRange = viewModel::selectCustomTimelineRange,
+                    onAddNote = viewModel::addTimelineNote
                 )
             }
             composable("hotspot") {

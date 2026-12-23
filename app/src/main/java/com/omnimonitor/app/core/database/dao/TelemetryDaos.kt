@@ -8,6 +8,8 @@ import androidx.room.Transaction
 import com.omnimonitor.app.core.database.entity.BatterySampleEntity
 import com.omnimonitor.app.core.database.entity.BootSessionEntity
 import com.omnimonitor.app.core.database.entity.CapabilitySnapshotEntity
+import com.omnimonitor.app.core.database.entity.ChargeSessionEntity
+import com.omnimonitor.app.core.database.entity.CollectorCoverageEntity
 import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
 import com.omnimonitor.app.core.database.entity.DeviceEventEntity
 import com.omnimonitor.app.core.database.entity.HotspotSessionEntity
@@ -16,6 +18,8 @@ import com.omnimonitor.app.core.database.entity.MonitoringSessionEntity
 import com.omnimonitor.app.core.database.entity.NetworkSampleEntity
 import com.omnimonitor.app.core.database.entity.NotificationRecordEntity
 import com.omnimonitor.app.core.database.entity.ScreenEventEntity
+import com.omnimonitor.app.core.database.entity.SignalDeadzoneEntity
+import com.omnimonitor.app.core.database.entity.TimelineNoteEntity
 import com.omnimonitor.app.core.database.entity.UsageEventEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -186,4 +190,31 @@ interface Sprint0Dao {
 
     @Query("SELECT * FROM intelligence_insights ORDER BY ruleId ASC")
     fun observeInsights(): Flow<List<IntelligenceInsightEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCollectorCoverage(entry: CollectorCoverageEntity)
+
+    @Query("SELECT * FROM collector_coverage ORDER BY collectorName ASC")
+    fun observeCollectorCoverage(): Flow<List<CollectorCoverageEntity>>
+
+    @Insert
+    suspend fun insertChargeSession(session: ChargeSessionEntity): Long
+
+    @Query("UPDATE charge_sessions SET endTimestampUtc = :endUtc, endPercent = :endPct WHERE id = :id")
+    suspend fun closeChargeSession(id: Long, endUtc: Long, endPct: Int)
+
+    @Query("SELECT * FROM charge_sessions ORDER BY startTimestampUtc DESC LIMIT 30")
+    fun observeChargeSessions(): Flow<List<ChargeSessionEntity>>
+
+    @Insert
+    suspend fun insertTimelineNote(note: TimelineNoteEntity): Long
+
+    @Query("SELECT * FROM timeline_notes ORDER BY timestampUtc DESC LIMIT 50")
+    fun observeTimelineNotes(): Flow<List<TimelineNoteEntity>>
+
+    @Insert
+    suspend fun insertDeadzone(event: SignalDeadzoneEntity): Long
+
+    @Query("SELECT * FROM signal_deadzones ORDER BY timestampUtc DESC LIMIT 50")
+    fun observeDeadzones(): Flow<List<SignalDeadzoneEntity>>
 }

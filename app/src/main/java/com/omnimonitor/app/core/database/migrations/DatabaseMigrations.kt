@@ -81,5 +81,66 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `collector_coverage` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `collectorName` TEXT NOT NULL,
+                    `lastRunUtc` INTEGER NOT NULL,
+                    `lastSuccessUtc` INTEGER,
+                    `failureCount` INTEGER NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `lastError` TEXT
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_collector_coverage_collectorName` ON `collector_coverage` (`collectorName`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `charge_sessions` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `startTimestampUtc` INTEGER NOT NULL,
+                    `endTimestampUtc` INTEGER,
+                    `startPercent` INTEGER NOT NULL,
+                    `endPercent` INTEGER,
+                    `avgPowerWatts` REAL NOT NULL,
+                    `chargerQuality` TEXT NOT NULL,
+                    `bootId` TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_charge_sessions_startTimestampUtc` ON `charge_sessions` (`startTimestampUtc`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `timeline_notes` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `timestampUtc` INTEGER NOT NULL,
+                    `noteText` TEXT NOT NULL,
+                    `tag` TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_timeline_notes_timestampUtc` ON `timeline_notes` (`timestampUtc`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `signal_deadzones` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `timestampUtc` INTEGER NOT NULL,
+                    `transport` TEXT NOT NULL,
+                    `rssiDbm` INTEGER NOT NULL,
+                    `detail` TEXT NOT NULL,
+                    `bootId` TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_signal_deadzones_timestampUtc` ON `signal_deadzones` (`timestampUtc`)")
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 }

@@ -10,6 +10,8 @@ import com.omnimonitor.app.core.database.dao.TimelineDao
 import com.omnimonitor.app.core.database.entity.BatterySampleEntity
 import com.omnimonitor.app.core.database.entity.BootSessionEntity
 import com.omnimonitor.app.core.database.entity.CapabilitySnapshotEntity
+import com.omnimonitor.app.core.database.entity.ChargeSessionEntity
+import com.omnimonitor.app.core.database.entity.CollectorCoverageEntity
 import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
 import com.omnimonitor.app.core.database.entity.DeviceEventEntity
 import com.omnimonitor.app.core.database.entity.HotspotSessionEntity
@@ -18,6 +20,8 @@ import com.omnimonitor.app.core.database.entity.MonitoringSessionEntity
 import com.omnimonitor.app.core.database.entity.NetworkSampleEntity
 import com.omnimonitor.app.core.database.entity.NotificationRecordEntity
 import com.omnimonitor.app.core.database.entity.ScreenEventEntity
+import com.omnimonitor.app.core.database.entity.SignalDeadzoneEntity
+import com.omnimonitor.app.core.database.entity.TimelineNoteEntity
 import com.omnimonitor.app.core.database.entity.UsageEventEntity
 import com.omnimonitor.app.core.database.migrations.DatabaseMigrations
 
@@ -34,9 +38,13 @@ import com.omnimonitor.app.core.database.migrations.DatabaseMigrations
         BootSessionEntity::class,
         CapabilitySnapshotEntity::class,
         MonitoringSessionEntity::class,
-        IntelligenceInsightEntity::class
+        IntelligenceInsightEntity::class,
+        CollectorCoverageEntity::class,
+        ChargeSessionEntity::class,
+        TimelineNoteEntity::class,
+        SignalDeadzoneEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {

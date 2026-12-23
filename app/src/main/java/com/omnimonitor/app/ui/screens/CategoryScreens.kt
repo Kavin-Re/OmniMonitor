@@ -122,6 +122,11 @@ fun NetworkDataScreen(state: OmniUiState) {
                         "↓ ${FormatUtils.formatBytes(app.rxBytes)}  ↑ ${FormatUtils.formatBytes(app.txBytes)}",
                         FormatUtils.formatBytes(app.totalBytes)
                     )
+                    Text(
+                        text = "Foreground: ${FormatUtils.formatBytes(app.foregroundBytes)} • Background: ${FormatUtils.formatBytes(app.backgroundBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

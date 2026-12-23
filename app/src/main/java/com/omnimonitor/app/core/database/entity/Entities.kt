@@ -191,3 +191,56 @@ data class IntelligenceInsightEntity(
     val timestampUtc: Long,
     val bootId: String
 )
+
+@Entity(
+    tableName = "collector_coverage",
+    indices = [Index(value = ["collectorName"], unique = true)]
+)
+data class CollectorCoverageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val collectorName: String,
+    val lastRunUtc: Long,
+    val lastSuccessUtc: Long?,
+    val failureCount: Int,
+    val status: String,
+    val lastError: String? = null
+)
+
+@Entity(
+    tableName = "charge_sessions",
+    indices = [Index(value = ["startTimestampUtc"])]
+)
+data class ChargeSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val startTimestampUtc: Long,
+    val endTimestampUtc: Long? = null,
+    val startPercent: Int,
+    val endPercent: Int? = null,
+    val avgPowerWatts: Float = 0f,
+    val chargerQuality: String = "Unknown",
+    val bootId: String
+)
+
+@Entity(
+    tableName = "timeline_notes",
+    indices = [Index(value = ["timestampUtc"])]
+)
+data class TimelineNoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampUtc: Long,
+    val noteText: String,
+    val tag: String = "USER_NOTE"
+)
+
+@Entity(
+    tableName = "signal_deadzones",
+    indices = [Index(value = ["timestampUtc"])]
+)
+data class SignalDeadzoneEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampUtc: Long,
+    val transport: String,
+    val rssiDbm: Int,
+    val detail: String,
+    val bootId: String
+)
