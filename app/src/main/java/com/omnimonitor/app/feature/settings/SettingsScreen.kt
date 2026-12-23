@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.database.entity.BootSessionEntity
@@ -29,6 +30,7 @@ import com.omnimonitor.app.core.diagnostics.CapabilityState
 import com.omnimonitor.app.core.monitoring.FailureDetection
 import com.omnimonitor.app.core.shizuku.ShizukuBridge
 import com.omnimonitor.app.core.shizuku.ShizukuStatus
+import com.omnimonitor.app.core.web.WebCompanionState
 import com.omnimonitor.app.ui.components.KeyValueRow
 
 @Composable
@@ -39,7 +41,9 @@ fun SettingsScreen(
     bootSessions: List<BootSessionEntity> = emptyList(),
     settings: DataPlanSettings,
     shizuku: ShizukuStatus = ShizukuStatus(),
-    onToggleNotificationTitles: (Boolean) -> Unit
+    webCompanion: WebCompanionState = WebCompanionState(),
+    onToggleNotificationTitles: (Boolean) -> Unit,
+    onToggleWebCompanion: (Boolean) -> Unit = {}
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -101,6 +105,40 @@ fun SettingsScreen(
                             Text("Grant Shizuku Access")
                         }
                     }
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Web Companion & Automation Contract",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    KeyValueRow(
+                        "Companion Server",
+                        if (webCompanion.isRunning) "${webCompanion.bindHost}:${webCompanion.port}" else "Stopped"
+                    )
+                    if (webCompanion.isRunning) {
+                        Text(
+                            text = "Bearer: ${webCompanion.ephemeralToken.take(16)}... (256-bit ephemeral)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Button(onClick = { onToggleWebCompanion(false) }) {
+                        Text(if (webCompanion.isRunning) "Stop Web Companion" else "Start Localhost Companion (127.0.0.1)")
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Automation: com.omnimonitor.app.ACTION_GET_SNAPSHOT / ACTION_TOGGLE_LIVE_MONITOR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

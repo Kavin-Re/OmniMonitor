@@ -256,7 +256,9 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
                     bootSessions = uiState.bootSessions,
                     settings = uiState.dataPlanSettings,
                     shizuku = uiState.shizukuStatus,
-                    onToggleNotificationTitles = viewModel::setStoreNotificationTitles
+                    webCompanion = uiState.webCompanion,
+                    onToggleNotificationTitles = viewModel::setStoreNotificationTitles,
+                    onToggleWebCompanion = viewModel::toggleWebCompanion
                 )
             }
             composable(MonitorCategory.NETWORK_DATA.route) { NetworkDataScreen(uiState) }

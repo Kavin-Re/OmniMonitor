@@ -272,3 +272,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Fixed `SNIHostName` in `NetworkDeepTools.inspectTlsCertificate` for CDN/SNI hosts.
 - Added `ForensicsTools.kt` & `ForensicsScreen.kt`: real-time Camera/Mic observers (`CameraManager.AvailabilityCallback`, `AudioRecordingCallback`), Deep Sleep %, `ApplicationExitInfo` crash/LMK viewer, URL tracker stripper, JPEG APP1 EXIF/GPS stripper, `isolatedProcess` count, and 16KB ELF alignment scanner.
 - Added `ForensicsTest.kt` (caught & fixed EOI boundary bug); `./gradlew testDebugUnitTest assembleDebug` passed and verified on Moto G34 5G with zero crashes.
+
+### 29. Deep Sprint 4 — Web Companion & Tasker/Termux Automation Contract
+- Added `WebCompanionServer.kt` (`127.0.0.1:8765` localhost default, optional LAN bind, 256-bit `SecureRandom` ephemeral Bearer token, `/api/status` and `/api/timeline` JSON endpoints).
+- Added `AutomationReceiver.kt` (`ACTION_GET_SNAPSHOT`, `ACTION_TOGGLE_LIVE_MONITOR`) in `AndroidManifest.xml` for Tasker, Termux, and `adb`.
+- Added `WebCompanionTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified `ACTION_GET_SNAPSHOT` broadcast + `SettingsScreen` UI + zero crashes on Moto G34 5G.

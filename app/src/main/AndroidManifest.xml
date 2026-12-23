@@ -122,5 +122,15 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Tasker / Termux Typed Automation Contract -->
+        <receiver
+            android:name=".core.automation.AutomationReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.omnimonitor.app.ACTION_GET_SNAPSHOT" />
+                <action android:name="com.omnimonitor.app.ACTION_TOGGLE_LIVE_MONITOR" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

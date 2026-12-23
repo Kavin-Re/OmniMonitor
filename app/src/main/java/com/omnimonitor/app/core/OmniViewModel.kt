@@ -28,6 +28,8 @@ import com.omnimonitor.app.core.shizuku.ShizukuStatus
 import com.omnimonitor.app.core.timeline.BetweenWindowSummary
 import com.omnimonitor.app.core.timeline.TimeUtils
 import com.omnimonitor.app.core.timeline.TimelineRepository
+import com.omnimonitor.app.core.web.WebCompanionServer
+import com.omnimonitor.app.core.web.WebCompanionState
 import com.omnimonitor.app.telemetry.battery.BatteryAnalytics
 import com.omnimonitor.app.telemetry.battery.BatteryAnalyticsSnapshot
 import com.omnimonitor.app.telemetry.battery.BatterySnapshot
@@ -120,7 +122,8 @@ data class OmniUiState(
     val micStatus: String = "Mic idle",
     val deepSleep: DeepSleepSnapshot = DeepSleepSnapshot(),
     val exitReasons: List<ExitReasonEntry> = emptyList(),
-    val elfReport: ElfAlignmentReport? = null
+    val elfReport: ElfAlignmentReport? = null,
+    val webCompanion: WebCompanionState = WebCompanionState()
 )
 
 class OmniViewModel(application: Application) : AndroidViewModel(application) {
@@ -133,6 +136,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     private val monitorRuntime = MonitorRuntime(context)
     private val telemetryIngestion = TelemetryIngestion(context, db)
     private val packageInventoryRepo = PackageInventoryRepository(context)
+    private val webCompanionServer = WebCompanionServer { _uiState.value }
 
     private val networkTelemetry = NetworkTelemetry(context)
     private val screenTimeTelemetry = ScreenTimeTelemetry(context)
@@ -236,6 +240,22 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         bluetoothRfTelemetry.toggleBleScan {
             _uiState.update { it.copy(bluetoothRf = bluetoothRfTelemetry.sample()) }
         }
+    }
+
+    fun toggleWebCompanion(allowLan: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val next = if (_uiState.value.webCompanion.isRunning) {
+                webCompanionServer.stop()
+            } else {
+                webCompanionServer.start(allowLan = allowLan)
+            }
+            _uiState.update { it.copy(webCompanion = next) }
+        }
+    }
+
+    override fun onCleared() {
+        webCompanionServer.stop()
+        super.onCleared()
     }
 
     fun loadSystemLogs() {
