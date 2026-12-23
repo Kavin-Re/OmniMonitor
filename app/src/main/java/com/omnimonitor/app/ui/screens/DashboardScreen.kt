@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.WifiTethering
@@ -248,6 +249,15 @@ fun ToolsTabScreen(
                 summary = "$availableCount / $totalCount APIs available on this device",
                 icon = Icons.Outlined.Settings,
                 onClick = { onOpenRoute("settings") }
+            )
+        }
+        item {
+            HubActionCard(
+                title = "Privacy & Forensics Lab",
+                subtitle = "Cam/Mic observers, Deep Sleep, ExitInfo, EXIF/URL & 16KB ELF",
+                summary = "${state.cameraStatus} • ${state.micStatus}",
+                icon = Icons.Outlined.Policy,
+                onClick = { onOpenRoute("forensics") }
             )
         }
         items(

@@ -14,6 +14,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import kotlin.coroutines.resume
@@ -116,6 +117,9 @@ object NetworkDeepTools {
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
             (factory.createSocket(InetAddress.getByName(cleanHost), port) as SSLSocket).use { socket ->
                 socket.soTimeout = 4000
+                val params = socket.sslParameters
+                params.serverNames = listOf(SNIHostName(cleanHost))
+                socket.sslParameters = params
                 socket.startHandshake()
                 val session = socket.session
                 val cert = session.peerCertificates.firstOrNull() as? X509Certificate

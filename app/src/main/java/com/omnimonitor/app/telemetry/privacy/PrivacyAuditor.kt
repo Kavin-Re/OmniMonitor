@@ -18,6 +18,7 @@ data class AppPrivacyReport(
     val exportedServices: Int,
     val exportedReceivers: Int,
     val exportedProviders: Int,
+    val isolatedServiceCount: Int,
     val detectedSdkHints: List<String>,
     val dangerousPermissions: List<String>,
     val totalPermissions: Int
@@ -83,6 +84,7 @@ class PrivacyAuditor(private val context: Context) {
                 exportedServices = pkgInfo.services?.count { it.exported } ?: 0,
                 exportedReceivers = pkgInfo.receivers?.count { it.exported } ?: 0,
                 exportedProviders = pkgInfo.providers?.count { it.exported } ?: 0,
+                isolatedServiceCount = pkgInfo.services?.count { (it.flags and android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) != 0 } ?: 0,
                 detectedSdkHints = sdkHints,
                 dangerousPermissions = dangerous,
                 totalPermissions = requested.size

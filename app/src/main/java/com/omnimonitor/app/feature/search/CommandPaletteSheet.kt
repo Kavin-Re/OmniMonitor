@@ -46,6 +46,7 @@ object CommandPaletteSearch {
         PaletteResult("hub_timeline", "Between X & Y Inspector", "Unified phone activity replay", "timeline"),
         PaletteResult("hub_hotspot", "Hotspot & Tethering", "AP state vs UID_TETHERING accounting", "hotspot"),
         PaletteResult("hub_dataplan", "Data Plans & Quotas", "Billing cycle & 80%/100% alerts", "dataplan"),
+        PaletteResult("hub_forensics", "Privacy & Forensics Lab", "Cam/Mic, Deep Sleep, ExitInfo, EXIF/URL, 16KB ELF", "forensics"),
         PaletteResult("hub_settings", "Settings & API Diagnostics", "Capabilities, Shizuku, Failure Detectors", "settings")
     )
 

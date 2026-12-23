@@ -267,3 +267,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `GnssTelemetry.observeSatellites()` (`GnssStatus.Callback`) and Compose `Canvas` **GNSS Satellite Skyplot** in `GnssScreen`.
 - Added `BLUETOOTH_SCAN` permission and explicit BLE Beacon Scanner in `BluetoothRfTelemetry.kt` & `BluetoothRfScreen`.
 - Added `NetworkDeepToolsTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified on Moto G34 5G with zero crashes.
+
+### 28. Deep Sprint 3 — Privacy & Forensics Suite + TLS SNI Fix
+- Fixed `SNIHostName` in `NetworkDeepTools.inspectTlsCertificate` for CDN/SNI hosts.
+- Added `ForensicsTools.kt` & `ForensicsScreen.kt`: real-time Camera/Mic observers (`CameraManager.AvailabilityCallback`, `AudioRecordingCallback`), Deep Sleep %, `ApplicationExitInfo` crash/LMK viewer, URL tracker stripper, JPEG APP1 EXIF/GPS stripper, `isolatedProcess` count, and 16KB ELF alignment scanner.
+- Added `ForensicsTest.kt` (caught & fixed EOI boundary bug); `./gradlew testDebugUnitTest assembleDebug` passed and verified on Moto G34 5G with zero crashes.

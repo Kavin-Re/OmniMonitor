@@ -38,6 +38,10 @@ import com.omnimonitor.app.telemetry.cpuram.CpuRamSnapshot
 import com.omnimonitor.app.telemetry.cpuram.CpuRamTelemetry
 import com.omnimonitor.app.telemetry.firewall.FirewallState
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
+import com.omnimonitor.app.telemetry.forensics.DeepSleepSnapshot
+import com.omnimonitor.app.telemetry.forensics.ElfAlignmentReport
+import com.omnimonitor.app.telemetry.forensics.ExitReasonEntry
+import com.omnimonitor.app.telemetry.forensics.ForensicsTools
 import com.omnimonitor.app.telemetry.gnss.GnssSnapshot
 import com.omnimonitor.app.telemetry.gnss.GnssTelemetry
 import com.omnimonitor.app.telemetry.hardware.HardwareSnapshot
@@ -111,7 +115,12 @@ data class OmniUiState(
     val sensorUtilities: SensorUtilitiesSnapshot = SensorUtilitiesSnapshot(),
     val hardware: HardwareSnapshot = HardwareSnapshot(),
     val bluetoothRf: BluetoothRfSnapshot = BluetoothRfSnapshot(),
-    val gnss: GnssSnapshot = GnssSnapshot()
+    val gnss: GnssSnapshot = GnssSnapshot(),
+    val cameraStatus: String = "All cameras idle",
+    val micStatus: String = "Mic idle",
+    val deepSleep: DeepSleepSnapshot = DeepSleepSnapshot(),
+    val exitReasons: List<ExitReasonEntry> = emptyList(),
+    val elfReport: ElfAlignmentReport? = null
 )
 
 class OmniViewModel(application: Application) : AndroidViewModel(application) {
@@ -260,6 +269,9 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             val bluetoothRf = bluetoothRfTelemetry.sample()
             val gnss = gnssTelemetry.sample(_uiState.value.gnss.satellites)
             val linkInfo = NetworkDeepTools.inspectLinkAndInterfaces(context)
+            val deepSleep = ForensicsTools.computeDeepSleep()
+            val exits = ForensicsTools.readExitReasons(context)
+            val elf = ForensicsTools.scanOwnApk16KbAlignment(context)
 
             val ingested = timelineRepo.ingestUsageEventsSinceCheckpoint()
             telemetryIngestion.recordCoverage(
@@ -284,6 +296,9 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                     bluetoothRf = bluetoothRf,
                     gnss = gnss,
                     linkAndInterfaces = linkInfo,
+                    deepSleep = deepSleep,
+                    exitReasons = exits,
+                    elfReport = elf,
                     timelineSummary = summary
                 )
             }
@@ -440,6 +455,16 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(gnss = state.gnss.copy(satellites = sats))
                 }
+            }
+        }
+        viewModelScope.launch {
+            ForensicsTools.observeCameraBusy(context).collect { cam ->
+                _uiState.update { it.copy(cameraStatus = cam) }
+            }
+        }
+        viewModelScope.launch {
+            ForensicsTools.observeMicRecording(context).collect { mic ->
+                _uiState.update { it.copy(micStatus = mic) }
             }
         }
     }

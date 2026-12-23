@@ -42,6 +42,7 @@ import com.omnimonitor.app.core.MonitorCategory
 import com.omnimonitor.app.core.OmniViewModel
 import com.omnimonitor.app.core.diagnostics.CapabilityState
 import com.omnimonitor.app.feature.dataplan.DataPlanScreen
+import com.omnimonitor.app.feature.forensics.ForensicsScreen
 import com.omnimonitor.app.feature.hotspot.HotspotScreen
 import com.omnimonitor.app.feature.search.CommandPaletteDialog
 import com.omnimonitor.app.feature.settings.SettingsScreen
@@ -118,6 +119,7 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
         "timeline" -> "Between X & Y"
         "hotspot" -> "Hotspot & Tethering"
         "dataplan" -> "Data Plans"
+        "forensics" -> "Privacy & Forensics"
         "settings" -> "Settings & Diagnostics"
         else -> activeCategory?.title ?: "OmniMonitor"
     }
@@ -234,6 +236,16 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
                     mobileUsedBytes = uiState.network.mobileBytes24h,
                     wifiUsedBytes = uiState.network.wifiBytes24h,
                     onSavePlan = viewModel::saveDataPlan
+                )
+            }
+            composable("forensics") {
+                ForensicsScreen(
+                    cameraStatus = uiState.cameraStatus,
+                    micStatus = uiState.micStatus,
+                    deepSleep = uiState.deepSleep,
+                    exitReasons = uiState.exitReasons,
+                    elfReport = uiState.elfReport,
+                    isolatedAppsCount = uiState.privacyReports.count { it.isolatedServiceCount > 0 }
                 )
             }
             composable("settings") {
