@@ -183,6 +183,12 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun togglePinnedRoute(route: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.togglePinnedRoute(route)
+        }
+    }
+
     fun runInternetHealthCheck() {
         viewModelScope.launch(Dispatchers.IO) {
             val health = radioTelemetry.runInternetHealthCheck()

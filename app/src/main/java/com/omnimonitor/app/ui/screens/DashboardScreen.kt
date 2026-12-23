@@ -101,6 +101,24 @@ fun TodayTabScreen(
             )
         }
 
+        val pinnedCategories = MonitorCategory.entries.filter { it.route in state.dataPlanSettings.pinnedRoutes }
+        if (pinnedCategories.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Pinned to Today",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            items(pinnedCategories) { category ->
+                CategorySummaryCard(
+                    category = category,
+                    liveSummary = summaryFor(category, state),
+                    onClick = { onSelectCategory(category) }
+                )
+            }
+        }
+
         items(listOf(MonitorCategory.SCREEN_TIME, MonitorCategory.NOTIFICATIONS)) { category ->
             CategorySummaryCard(
                 category = category,

@@ -256,3 +256,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Fixed null-safety on `Build.SUPPORTED_ABIS` / `Build.SECURITY_PATCH` in `HardwareTelemetry.kt` for JVM unit tests.
 - Added `IntelligenceEngineTest.kt` and updated `MigrationIntegrityTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`).
 - Verified in-place install on Moto G34 5G (`PID 14484`, zero crashes): `user_version = 3`, `device_events = 1309`, `intelligence_insights = 5` (`#104 Heavy Hotspot Usage`, `#106 Low Storage Headroom`, `#107 Sideloaded High-Risk Apps`, `#109 High 24h Screen Time`, `#113 Daily Device Health Score: 77/100`).
+
+### 26. Deep Sprint 1 — Command Palette & Pin-to-Today
+- Added `CommandPaletteDialog` + `CommandPaletteSearch` (`feature/search/CommandPaletteSheet.kt`) wired to the TopAppBar Search icon, searching all 14 categories, 4 hubs, and live `device_events`.
+- Added `pinnedRoutes` persistence in `DataPlanPreferences.kt` and rendered **Pinned to Today** cards on `TodayTabScreen`.
+- Added `CommandPaletteTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified live on Moto G34 5G with zero crashes.

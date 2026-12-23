@@ -11,6 +11,7 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CellTower
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -24,6 +25,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +43,7 @@ import com.omnimonitor.app.core.OmniViewModel
 import com.omnimonitor.app.core.diagnostics.CapabilityState
 import com.omnimonitor.app.feature.dataplan.DataPlanScreen
 import com.omnimonitor.app.feature.hotspot.HotspotScreen
+import com.omnimonitor.app.feature.search.CommandPaletteDialog
 import com.omnimonitor.app.feature.settings.SettingsScreen
 import com.omnimonitor.app.feature.timeline.TimelineScreen
 import com.omnimonitor.app.ui.screens.BatteryScreen
@@ -93,6 +98,17 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
     val isTopTab = topTabs.any { it.route == currentRoute }
     val activeCategory = MonitorCategory.entries.firstOrNull { it.route == currentRoute }
     val missingAccessCount = uiState.apiDiagnostics.count { it.state == CapabilityState.NEEDS_ACCESS }
+    var showPalette by remember { mutableStateOf(false) }
+
+    if (showPalette) {
+        CommandPaletteDialog(
+            events = uiState.timelineSummary.events,
+            pinnedRoutes = uiState.dataPlanSettings.pinnedRoutes,
+            onDismiss = { showPalette = false },
+            onNavigate = { route -> navController.navigate(route) },
+            onTogglePin = viewModel::togglePinnedRoute
+        )
+    }
 
     val screenTitle = when (currentRoute) {
         TopTab.Today.route -> "OmniMonitor • Today"
@@ -121,6 +137,12 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showPalette = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Command Palette"
+                        )
+                    }
                     IconButton(onClick = { viewModel.refreshHeavyCollectors() }) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,

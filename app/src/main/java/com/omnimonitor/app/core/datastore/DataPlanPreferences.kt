@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -20,7 +21,8 @@ data class DataPlanSettings(
     val lastWarnedCyclePercent: Int = 0,
     val usageIngestionCheckpointUtc: Long = 0L,
     val storeNotificationTitles: Boolean = false,
-    val notificationRetentionDays: Int = 14
+    val notificationRetentionDays: Int = 14,
+    val pinnedRoutes: Set<String> = emptySet()
 )
 
 class DataPlanPreferences(private val context: Context) {
@@ -34,6 +36,7 @@ class DataPlanPreferences(private val context: Context) {
         val USAGE_CHECKPOINT_UTC = longPreferencesKey("usage_checkpoint_utc")
         val STORE_NOTIF_TITLES = booleanPreferencesKey("store_notif_titles")
         val NOTIF_RETENTION_DAYS = intPreferencesKey("notif_retention_days")
+        val PINNED_ROUTES = stringSetPreferencesKey("pinned_routes")
     }
 
     val settings: Flow<DataPlanSettings> = context.dataStore.data.map { prefs ->
@@ -46,8 +49,16 @@ class DataPlanPreferences(private val context: Context) {
             lastWarnedCyclePercent = prefs[Keys.LAST_WARNED_PCT] ?: 0,
             usageIngestionCheckpointUtc = prefs[Keys.USAGE_CHECKPOINT_UTC] ?: 0L,
             storeNotificationTitles = prefs[Keys.STORE_NOTIF_TITLES] ?: false,
-            notificationRetentionDays = prefs[Keys.NOTIF_RETENTION_DAYS] ?: 14
+            notificationRetentionDays = prefs[Keys.NOTIF_RETENTION_DAYS] ?: 14,
+            pinnedRoutes = prefs[Keys.PINNED_ROUTES] ?: emptySet()
         )
+    }
+
+    suspend fun togglePinnedRoute(route: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.PINNED_ROUTES] ?: emptySet()
+            prefs[Keys.PINNED_ROUTES] = if (route in current) current - route else current + route
+        }
     }
 
     suspend fun updateDataPlan(
