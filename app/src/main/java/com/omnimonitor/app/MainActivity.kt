@@ -1,0 +1,264 @@
+package com.omnimonitor.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.CellTower
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Today
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.omnimonitor.app.core.MonitorCategory
+import com.omnimonitor.app.core.OmniViewModel
+import com.omnimonitor.app.core.diagnostics.CapabilityState
+import com.omnimonitor.app.feature.dataplan.DataPlanScreen
+import com.omnimonitor.app.feature.hotspot.HotspotScreen
+import com.omnimonitor.app.feature.settings.SettingsScreen
+import com.omnimonitor.app.feature.timeline.TimelineScreen
+import com.omnimonitor.app.ui.screens.BatteryScreen
+import com.omnimonitor.app.ui.screens.BluetoothRfScreen
+import com.omnimonitor.app.ui.screens.CpuRamScreen
+import com.omnimonitor.app.ui.screens.DeviceTabScreen
+import com.omnimonitor.app.ui.screens.FirewallScreen
+import com.omnimonitor.app.ui.screens.GnssScreen
+import com.omnimonitor.app.ui.screens.HardwareInfoScreen
+import com.omnimonitor.app.ui.screens.NetworkDataScreen
+import com.omnimonitor.app.ui.screens.NetworkTabScreen
+import com.omnimonitor.app.ui.screens.NotificationsScreen
+import com.omnimonitor.app.ui.screens.PrivacyScreen
+import com.omnimonitor.app.ui.screens.RadioScreen
+import com.omnimonitor.app.ui.screens.ScreenTimeScreen
+import com.omnimonitor.app.ui.screens.SensorsScreen
+import com.omnimonitor.app.ui.screens.StorageScreen
+import com.omnimonitor.app.ui.screens.SystemLogsScreen
+import com.omnimonitor.app.ui.screens.TodayTabScreen
+import com.omnimonitor.app.ui.screens.ToolsTabScreen
+import com.omnimonitor.app.ui.theme.OmniMonitorTheme
+
+private sealed class TopTab(val route: String, val label: String, val icon: ImageVector) {
+    data object Today : TopTab("tab_today", "Today", Icons.Outlined.Today)
+    data object Network : TopTab("tab_network", "Network", Icons.Outlined.CellTower)
+    data object Device : TopTab("tab_device", "Device", Icons.Outlined.Devices)
+    data object Tools : TopTab("tab_tools", "Tools", Icons.Outlined.Build)
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            OmniMonitorTheme {
+                OmniMonitorApp()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
+    val navController = rememberNavController()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentDestination = backStack?.destination
+    val currentRoute = currentDestination?.route ?: TopTab.Today.route
+
+    val topTabs = listOf(TopTab.Today, TopTab.Network, TopTab.Device, TopTab.Tools)
+    val isTopTab = topTabs.any { it.route == currentRoute }
+    val activeCategory = MonitorCategory.entries.firstOrNull { it.route == currentRoute }
+    val missingAccessCount = uiState.apiDiagnostics.count { it.state == CapabilityState.NEEDS_ACCESS }
+
+    val screenTitle = when (currentRoute) {
+        TopTab.Today.route -> "OmniMonitor • Today"
+        TopTab.Network.route -> "Network & Data"
+        TopTab.Device.route -> "Device & Health"
+        TopTab.Tools.route -> "Tools & Lab"
+        "timeline" -> "Between X & Y"
+        "hotspot" -> "Hotspot & Tethering"
+        "dataplan" -> "Data Plans"
+        "settings" -> "Settings & Diagnostics"
+        else -> activeCategory?.title ?: "OmniMonitor"
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(screenTitle) },
+                navigationIcon = {
+                    if (!isTopTab) {
+                        IconButton(onClick = { navController.popBackStack() }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back"
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { viewModel.refreshHeavyCollectors() }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "Refresh"
+                        )
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            if (isTopTab) {
+                NavigationBar {
+                    topTabs.forEach { tab ->
+                        NavigationBarItem(
+                            icon = {
+                                if (tab == TopTab.Tools && missingAccessCount > 0) {
+                                    BadgedBox(badge = { Badge { Text("$missingAccessCount") } }) {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
+                                } else {
+                                    Icon(tab.icon, contentDescription = tab.label)
+                                }
+                            },
+                            label = { Text(tab.label) },
+                            selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true,
+                            onClick = {
+                                navController.navigate(tab.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = TopTab.Today.route,
+            modifier = Modifier.padding(innerPadding)
+        ) {
+            composable(TopTab.Today.route) {
+                TodayTabScreen(
+                    state = uiState,
+                    onSelectCategory = { navController.navigate(it.route) },
+                    onOpenRoute = { navController.navigate(it) }
+                )
+            }
+            composable(TopTab.Network.route) {
+                NetworkTabScreen(
+                    state = uiState,
+                    onSelectCategory = { navController.navigate(it.route) },
+                    onOpenRoute = { navController.navigate(it) }
+                )
+            }
+            composable(TopTab.Device.route) {
+                DeviceTabScreen(
+                    state = uiState,
+                    onSelectCategory = { navController.navigate(it.route) }
+                )
+            }
+            composable(TopTab.Tools.route) {
+                ToolsTabScreen(
+                    state = uiState,
+                    onSelectCategory = { navController.navigate(it.route) },
+                    onOpenRoute = { navController.navigate(it) }
+                )
+            }
+            composable("timeline") {
+                TimelineScreen(
+                    summary = uiState.timelineSummary,
+                    onSelectHoursWindow = viewModel::selectTimelineWindow,
+                    onSelectCustomRange = viewModel::selectCustomTimelineRange
+                )
+            }
+            composable("hotspot") {
+                HotspotScreen(
+                    snapshot = uiState.hotspot,
+                    sessions = uiState.hotspotSessions
+                )
+            }
+            composable("dataplan") {
+                DataPlanScreen(
+                    settings = uiState.dataPlanSettings,
+                    mobileUsedBytes = uiState.network.mobileBytes24h,
+                    wifiUsedBytes = uiState.network.wifiBytes24h,
+                    onSavePlan = viewModel::saveDataPlan
+                )
+            }
+            composable("settings") {
+                SettingsScreen(
+                    diagnostics = uiState.apiDiagnostics,
+                    failures = uiState.activeFailures,
+                    coverage = uiState.coverageLedger,
+                    bootSessions = uiState.bootSessions,
+                    settings = uiState.dataPlanSettings,
+                    shizuku = uiState.shizukuStatus,
+                    onToggleNotificationTitles = viewModel::setStoreNotificationTitles
+                )
+            }
+            composable(MonitorCategory.NETWORK_DATA.route) { NetworkDataScreen(uiState) }
+            composable(MonitorCategory.SCREEN_TIME.route) { ScreenTimeScreen(uiState) }
+            composable(MonitorCategory.STORAGE.route) {
+                StorageScreen(
+                    state = uiState,
+                    onScanCleaner = viewModel::scanStorageCleaner
+                )
+            }
+            composable(MonitorCategory.CPU_RAM.route) { CpuRamScreen(uiState) }
+            composable(MonitorCategory.BATTERY.route) { BatteryScreen(uiState) }
+            composable(MonitorCategory.PRIVACY.route) { PrivacyScreen(uiState) }
+            composable(MonitorCategory.FIREWALL.route) {
+                FirewallScreen(
+                    state = uiState,
+                    onTogglePackage = viewModel::toggleBlockedPackage
+                )
+            }
+            composable(MonitorCategory.NOTIFICATIONS.route) { NotificationsScreen(uiState) }
+            composable(MonitorCategory.RADIO.route) {
+                RadioScreen(
+                    state = uiState,
+                    onRunHealthCheck = viewModel::runInternetHealthCheck
+                )
+            }
+            composable(MonitorCategory.SYSTEM_LOGS.route) {
+                SystemLogsScreen(
+                    state = uiState,
+                    onLoadLogs = viewModel::loadSystemLogs
+                )
+            }
+            composable(MonitorCategory.SENSORS.route) { SensorsScreen(uiState) }
+            composable(MonitorCategory.HARDWARE_INFO.route) { HardwareInfoScreen(uiState) }
+            composable(MonitorCategory.BLUETOOTH_RF.route) { BluetoothRfScreen(uiState) }
+            composable(MonitorCategory.GNSS_LOCATION.route) { GnssScreen(uiState) }
+        }
+    }
+}

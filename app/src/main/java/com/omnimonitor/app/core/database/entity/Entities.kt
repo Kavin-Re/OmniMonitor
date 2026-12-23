@@ -1,0 +1,193 @@
+package com.omnimonitor.app.core.database.entity
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "device_events",
+    indices = [
+        Index(value = ["source", "sourceEventKey"], unique = true),
+        Index(value = ["timestampUtc"])
+    ]
+)
+data class DeviceEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampUtc: Long,
+    val elapsedRealtimeMs: Long,
+    val bootId: String,
+    val endTimestampUtc: Long? = null,
+    val durationMs: Long? = null,
+    val eventType: String,
+    val source: String,
+    val sourceEventKey: String? = null,
+    val confidence: Float? = null,
+    val summary: String,
+    val metadataJson: String? = null
+)
+
+@Entity(
+    tableName = "battery_samples",
+    indices = [Index(value = ["timestampUtc"])]
+)
+data class BatterySampleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampUtc: Long,
+    val elapsedRealtimeMs: Long,
+    val bootId: String,
+    val levelPercent: Int,
+    val temperatureC: Float,
+    val voltageMv: Int,
+    val currentMicroAmps: Int,
+    val powerWatts: Float,
+    val isCharging: Boolean,
+    val statusLabel: String
+)
+
+@Entity(
+    tableName = "network_samples",
+    indices = [Index(value = ["timestampUtc"])]
+)
+data class NetworkSampleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampUtc: Long,
+    val elapsedRealtimeMs: Long,
+    val bootId: String,
+    val rxBytesPerSec: Long,
+    val txBytesPerSec: Long,
+    val wifiBytes24h: Long,
+    val mobileBytes24h: Long,
+    val tetheringBytes24h: Long?,
+    val activeTransport: String
+)
+
+@Entity(
+    tableName = "usage_events",
+    indices = [
+        Index(value = ["dedupKey"], unique = true),
+        Index(value = ["timestampUtc"])
+    ]
+)
+data class UsageEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val dedupKey: String,
+    val timestampUtc: Long,
+    val elapsedRealtimeMs: Long,
+    val bootId: String,
+    val packageName: String,
+    val appName: String,
+    val eventCode: Int,
+    val eventLabel: String
+)
+
+@Entity(
+    tableName = "screen_events",
+    indices = [
+        Index(value = ["dedupKey"], unique = true),
+        Index(value = ["timestampUtc"])
+    ]
+)
+data class ScreenEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val dedupKey: String,
+    val timestampUtc: Long,
+    val elapsedRealtimeMs: Long,
+    val bootId: String,
+    val eventType: String
+)
+
+@Entity(
+    tableName = "hotspot_sessions",
+    indices = [Index(value = ["startTimestampUtc"])]
+)
+data class HotspotSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val startTimestampUtc: Long,
+    val endTimestampUtc: Long? = null,
+    val startElapsedMs: Long,
+    val bootId: String,
+    val detectionSource: String,
+    val confidence: Float,
+    val tetheringBytesDelta: Long? = null,
+    val stateLabel: String
+)
+
+@Entity(
+    tableName = "notification_records",
+    indices = [
+        Index(value = ["dedupKey"], unique = true),
+        Index(value = ["timestampUtc"])
+    ]
+)
+data class NotificationRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val dedupKey: String,
+    val timestampUtc: Long,
+    val packageName: String,
+    val category: String?,
+    val titleOptIn: String?
+)
+
+@Entity(
+    tableName = "coverage_ledger",
+    indices = [Index(value = ["timestampUtc"])]
+)
+data class CoverageLedgerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampUtc: Long,
+    val bootId: String,
+    val collectorName: String,
+    val status: String,
+    val detail: String
+)
+
+@Entity(
+    tableName = "boot_sessions",
+    indices = [Index(value = ["bootId"], unique = true)]
+)
+data class BootSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val bootId: String,
+    val bootCount: Int,
+    val firstSeenUtc: Long,
+    val bootTimeApproxUtc: Long
+)
+
+@Entity(
+    tableName = "capability_snapshots",
+    indices = [Index(value = ["timestampUtc"])]
+)
+data class CapabilitySnapshotEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampUtc: Long,
+    val capabilityName: String,
+    val state: String,
+    val detail: String
+)
+
+@Entity(
+    tableName = "monitoring_sessions",
+    indices = [Index(value = ["startTimestampUtc"])]
+)
+data class MonitoringSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionType: String,
+    val startTimestampUtc: Long,
+    val endTimestampUtc: Long? = null,
+    val bootId: String,
+    val status: String
+)
+
+@Entity(
+    tableName = "intelligence_insights",
+    indices = [Index(value = ["ruleId"], unique = true)]
+)
+data class IntelligenceInsightEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ruleId: String,
+    val title: String,
+    val severity: String,
+    val detail: String,
+    val timestampUtc: Long,
+    val bootId: String
+)

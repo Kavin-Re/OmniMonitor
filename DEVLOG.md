@@ -1,0 +1,258 @@
+# OmniMonitor — Development Log
+
+All architectural decisions, environment setups, builds, and code changes are recorded here chronologically.
+
+---
+
+## 2026-12-23
+
+### 1. Project Inception & F-Droid App Selection
+- **Goal:** Combine 7 F-Droid monitoring apps into a single unified Android application (`OmniMonitor`):
+  - `com.drnoob.datamonitor` (Data Monitor — `GPL-3.0-only`)
+  - `com.trianguloy.continuousDataUsage` (Continuous Data Usage — `MIT`)
+  - `jp.takke.datastats` (DataStats — `Apache-2.0`)
+  - `com.google.android.diskusage` (DiskUsage — `GPL-2.0-or-later`)
+  - `org.anothermonitor` (AnotherMonitor — `GPL-3.0`)
+  - `com.atharok.screentime` (Screen Time — `GPL-3.0-or-later`)
+  - `aah.mozart.usagedirectplus` (UsageDirect+ — `GPL-3.0-or-later`)
+- **Expanded Scope:** Added 7 complementary categories (Battery & Power, Permissions/Privacy & Trackers, Network Traffic/Firewall, Notifications History, Radio/Wi-Fi/Cellular Signal, System Logs & Diagnostics, Hardware & Environment Sensors) for **11 categories total**.
+- **License Decision:** `GPL-3.0-only` required to remain compatible with `Data Monitor`.
+
+### 2. Initial Project Scaffold & 11 Telemetry Modules
+- Scaffolded Kotlin + Jetpack Compose (Material 3) Android project (`compileSdk 35`, `targetSdk 35`, `minSdk 26` initial).
+- Created Gradle configuration (`settings.gradle.kts`, `build.gradle.kts`, `gradle/libs.versions.toml`, `app/build.gradle.kts`, `AndroidManifest.xml`).
+- Implemented core layer (`MonitorCategory.kt`, `PermissionChecker.kt`, `FormatUtils.kt`, `OmniViewModel.kt`) and 11 live telemetry collectors (`NetworkTelemetry`, `ScreenTimeTelemetry`, `StorageTelemetry`, `CpuRamTelemetry`, `BatteryTelemetry`, `PrivacyAuditor`, `LocalFirewallVpnService`, `NotificationHistoryService`, `RadioTelemetry`, `SystemLogReader`, `SensorTelemetry`).
+- Built Material 3 Dashboard and 11 category screens (`DashboardScreen.kt`, `CategoryScreens.kt`, `CommonComponents.kt`, `Theme.kt`, `MainActivity.kt`).
+
+### 3. Toolchain Installation & First APK Build
+- Installed **Gradle 8.11.1** at `/home/kavin/gradle/gradle-8.11.1` and generated project `./gradlew` wrapper.
+- Installed **Android SDK** at `/home/kavin/Android/Sdk` (`cmdline-tools;latest`, `platform-tools`, `platforms;android-35`, `build-tools;35.0.0`, `build-tools;34.0.0`) and configured `local.properties`.
+- Fixed `material-icons-extended` Maven group ID in `gradle/libs.versions.toml` (`androidx.compose.material` instead of `androidx.compose.material.icons`).
+- Ran `./gradlew assembleDebug --no-daemon` -> **`BUILD SUCCESSFUL`**, producing `app/build/outputs/apk/debug/app-debug.apk` (`17 MB`).
+
+### 4. Planning & Technical Vetting
+- Created `PLAN.md` with full category-by-category specifications, including user additions:
+  - Hotspot/Tethering usage & timeline
+  - "Between X and Y" Phone Activity Replay
+  - Storage media/duplicate cleaner
+  - Day-to-day battery & Wi-Fi health utilities
+  - Deep firewall/DNS/DoH/`.pcap` export
+  - Everyday sensor tools
+- **Technical Vetting Corrections Adopted:**
+  1. Make **Capability/Permission Manager** + **Unified `DeviceEvent` Timeline** (UTC storage, monotonic intervals, local display, confidence & source metadata) the core foundation.
+  2. Separate `WorkManager` (periodic aggregation/cleanup) from Foreground Services (live speed, sensor recording) and `VpnService`/`NotificationListenerService`.
+  3. Redesign **HotspotMonitor** to separate connectivity/AP state observations from `UID_TETHERING` accounting.
+  4. Separate **Standard**, **Shizuku**, and **ADB** diagnostic modes for `logcat` (`READ_LOGS`), `BATTERY_STATS`, and process stats—never promise unrestricted system logs in standard mode.
+  5. Replace ICMP ping with DNS + TCP + HTTPS latency/status checks; label Wi-Fi channel congestion as an estimate; distinguish `NetworkCallback` state transitions.
+  6. Use `PowerManager` thermal callbacks + `SensorManager.getSensorList()` discovery; scope Storage scanning to `StorageStatsManager`, `MediaStore`, and SAF.
+  7. Split the **Local VPN Firewall** into its own independent milestone (Phase 4) after the core monitoring app is stable.
+  8. Restructured roadmap into **Phases 0–5**; awaiting `minSdk` selection (Android 10–14) before Phase 0 implementation.
+
+---
+
+## 2026-12-24
+- Created `DEVLOG.md` to maintain a persistent chronological log of all actions, decisions, and builds.
+- Updated `PLAN.md` to reflect the vetted **Phase 0–5** architecture.
+
+### 5. Second-Round Technical Vetting & Architecture Freeze Prep
+- **Event Model & CQRS:** Adopted `DeviceEvent` with `timestampUtc`, `elapsedRealtimeMs`, `bootId`, `endTimestampUtc`, `durationMs`, and nullable unique index `(source, sourceEventKey)`. Specialized Room tables (`battery_samples`, `network_samples`, `usage_events`, `notification_events`, `hotspot_sessions`) are the **source of truth**; `device_events` is the normalized timeline index updated in the same Room transaction.
+- **Usage Ingestion Pipeline:** Must periodically ingest `UsageEvents` with a saved checkpoint because Android retains detailed `UsageEvents` only for a few days.
+- **Battery Wattage Fix:** `BATTERY_PROPERTY_CURRENT_NOW` returns microamperes ($\mu A$), so $P(W) = \frac{V(mV) \times I(\mu A)}{10^9}$.
+- **CPU Capability Tiers:** Do not rely on `/proc/stat` on production devices; support `Process.getElapsedCpuTime()` + public metrics in Standard mode and optional Shizuku/ADB in Extended mode.
+- **Foreground Service & Platform Rules:** Choose FGS types per operation (do not abuse `specialUse` or `dataSync` 6h limits on Android 15+); scope Android 17 `ACCESS_LOCAL_NETWORK` to LAN/router/local-firewall operations.
+- **Notification Privacy Tiers:** Store `packageName`, `timestamp`, `category` by default; `title` opt-in; `body` disabled by default; enforce retention/deletion/backup exclusion.
+- **Licensing & Verification:** Flagged Exodus DB (`ODbL 1.0`) share-alike/attribution rules and Google's 2026–2027 developer verification / permanent package ID & signing key backup requirements.
+- **SDK Baseline & MVP:** Set `minSdk 29` (Android 10), `compileSdk 35`, `targetSdk 35`. Scoped **v1.0 MVP** to Battery Intelligence, Usage Intelligence, "Between X and Y" Timeline, and Network Essentials; deferred Hotspot, Notifications, Storage, CPU/RAM, Sensors, Shizuku, and Firewall to **v1.1+**.
+- **Immediate Next Step:** Build a **10-point Hardware Capability Probe** to validate real OEM behavior before freezing the full architecture.
+
+### 6. Implementation Sprint 1 — Room, Unified Timeline, Hotspot, Data Plans & API Diagnostics
+- **Build Configuration:** Added KSP `2.1.0-1.0.29`, Room `2.6.1`, and DataStore `1.1.1`; updated `minSdk = 29` and `versionName = "0.2.0-sprint1"`.
+- **Database (`core/database/`):** Implemented `AppDatabase`, `TimelineDao`, `SampleDao`, `DatabaseMigrations`, and 7 entities (`device_events`, `battery_samples`, `network_samples`, `usage_events`, `screen_events`, `hotspot_sessions`, `notification_records`) with `(source, sourceEventKey)` deduplication and `bootId + elapsedRealtimeMs + timestampUtc`.
+- **Timeline & Ingestion (`core/timeline/`):** Implemented `TimeUtils` and `TimelineRepository` with transactional CQRS writes, `UsageEvents` checkpoint ingestion, tiered notification persistence, and **"Between X and Y"** interval queries.
+- **DataStore, Hotspot & Alerts (`core/datastore/`, `core/monitoring/`):** Implemented `DataPlanPreferences`, `MonitoringCoordinator` (separating AP state observation from `UID_TETHERING` accounting), and 80%/100% mobile data quota alerts.
+- **Diagnostics & UI (`core/diagnostics/`, `feature/`):** Implemented `ApiCapabilityChecker` and 4 new Compose screens (`TimelineScreen`, `HotspotScreen`, `DataPlanScreen`, `SettingsScreen`) wired into `DashboardScreen` and `MainActivity` while preserving all 11 category screens.
+- **Build Verification:** `./gradlew assembleDebug --no-daemon` -> **`BUILD SUCCESSFUL`**.
+
+### 7. Device Verification on Moto G34 5G (Android 15 / SDK 35)
+- **Device:** `moto g34 5G` (`ZA222KLZL3`), Android `15` (API `35`).
+- **Install & Permissions:** Installed `app-debug.apk` (`Success`); granted `GET_USAGE_STATS`, `ACCESS_FINE_LOCATION`, `READ_PHONE_STATE`, `POST_NOTIFICATIONS`, `READ_LOGS`, and bound `NotificationHistoryService`.
+- **Live Capabilities Verified:**
+  - `UsageStats` & `UsageEvents`: `AVAILABLE` (`589` usage events + `184` screen events ingested into Room).
+  - `UID_TETHERING` Accounting: `AVAILABLE` (`5,963,419,542 B` / `5.5 GB` in 24h).
+  - `WifiManager.isWifiApEnabled`: `AVAILABLE` (detected active Hotspot session).
+  - `BatteryManager` Current (`µA`): `AVAILABLE` (`1,343,079 µA`, `34.5°C`, `10% Charging`).
+  - `SensorManager`: `AVAILABLE` (`55` sensors discovered).
+  - `NotificationListener`: `AVAILABLE` (bound).
+  - `Process.getElapsedCpuTime()`: `AVAILABLE` (`1367 ms`).
+- **Observed Issues / Gaps Found:**
+  1. `/proc/stat` and `/proc/loadavg` are SELinux-denied (`avc: denied`) on Android 15, causing `CPU 0.0%` and repeated logcat `avc` warnings every 1.5s.
+  2. Startup skipped 122 frames (`1240ms`) due to heavy initial `PrivacyAuditor` (506 apps) + `StorageTelemetry` scan.
+  3. `notification_records` had 0 rows only because no new notifications arrived during the brief test window; background Foreground Service is needed to record continuously when the app is closed.
+
+### 8. Refinement Cycle 1 — Fix, Rebuild & Moto G34 5G Re-Verification
+- **Fixes Applied:**
+  1. `CpuRamTelemetry.kt`: Stopped repeated `/proc/stat` and `/proc/loadavg` polling once SELinux-denied; added `Process.getElapsedCpuTime()` (`appCpuTimeMs`) and explicit `Restricted (Android SELinux)` UI state.
+  2. `TimelineScreen.kt` & `OmniViewModel.kt`: Added **Custom X–Y** start/end time adjustment controls (`selectCustomTimelineRange`) and deferred `StorageTelemetry` / `PrivacyAuditor` scans by 400ms after initial UI render.
+- **Device Re-Verification (`moto g34 5G`, Android 15):**
+  - Rebuilt (`BUILD SUCCESSFUL` in `1m 16s`) and installed via `adb install -r`.
+  - Confirmed `proc_stat` and `proc_loadavg` SELinux `avc: denied` logcat spam is **eliminated**.
+  - Verified Dashboard renders `App CPU 16466ms • RAM 3.4 GB / 7.3 GB`.
+  - Tested `NotificationHistoryService` end-to-end via `adb shell cmd notification post`: captured `(com.android.shell, titleOptIn=None)` in `notification_records` (`1` row) and `device_events` (`794` rows).
+- **Next Cycle Targets (Cycle 2):**
+  1. Add **Battery Wattage ($V \times I / 10^9$)**, **Rolling-Rate ETA**, and **Slow/Fast Charger** detection to `BatteryScreen` & `BatteryTelemetry`.
+  2. Add **Internet Health Check** (DNS + TCP + HTTPS latency) and `NetworkCallback` transition logging to `RadioTelemetry` & `TimelineRepository`.
+  3. Add **WorkManager** periodic `UsageEvents` + battery/network ingestion so history persists even when the app is closed.
+
+### 9. Refinement Cycle 2 — 14 Categories, WorkManager, Battery/Radio Upgrades & Device Verification
+- **Added 3 New F-Droid-Inspired Categories (11 → 14 total):**
+  1. `HARDWARE_INFO` (`HardwareTelemetry.kt`): SoC, OS/Security Patch, Kernel, ABIs, Display (`720×1600 @ 90 Hz`), `PowerManager` thermal status, BLE/NFC/UWB flags.
+  2. `BLUETOOTH_RF` (`BluetoothRfTelemetry.kt`): Bluetooth adapter state, BLE/LE Audio support, NFC state, bonded devices.
+  3. `GNSS_LOCATION` (`GnssTelemetry.kt`): Active location providers and last fix coordinates/accuracy/altitude/speed.
+- **Fixes & Upgrades:**
+  - `TelemetryWorker.kt`: Scheduled 15-minute `WorkManager` periodic job (`SystemJobService`) for background `UsageEvents` + battery + network + hotspot sampling.
+  - `SystemLogsScreen.kt` & `OmniViewModel.kt`: Moved `logcat` reading to explicit on-demand button (`loadSystemLogs()`) — **eliminated** Android 15's startup *"Allow one-time access to device logs"* consent popup.
+  - `BatteryTelemetry.kt`: Added wattage ($P(W) = V(mV) \times I(\mu A) / 10^9$), charger quality classification (`Slow USB`, `Standard`, `Fast / PD`), and `PowerManager` thermal status.
+  - `RadioTelemetry.kt`: Added real **Internet Health Check** (DNS + TCP 443 + HTTPS `generate_204`).
+- **Device Verification (`moto g34 5G`, Android 15):**
+  - Rebuilt (`BUILD SUCCESSFUL` in `6m 45s`), installed, and verified `WorkManager` job scheduled in `dumpsys jobscheduler`.
+  - Verified **Device & Thermals** (`720×1600 @ 90 Hz • Thermal: Nominal`), **Bluetooth & RF** (`BT: Disabled • NFC: No NFC Hardware`), **GPS & GNSS** (`10.99944, 76.98033 (network)`).
+  - Verified **Internet Health Check** on `JIO 4G (4G LTE)`: `Healthy (HTTP 204)`, `DNS 9 ms`, `TCP 443 690 ms`, `HTTPS 362 ms`.
+- **Issues Found for Cycle 3:**
+  1. When Wi-Fi is disconnected, `WifiManager.connectionInfo` returns `-127 dBm`, `-1 Mbps`, `-1 MHz` — should display `"Disconnected"` / `"—"` instead of raw sentinel values.
+  2. Add `ConnectivityManager.NetworkCallback` observer to record timestamped Wi-Fi ↔ Cellular network switches into `device_events`.
+  3. Add **Storage Treemap** (`Canvas` + `MediaStore` breakdown) and **Everyday Sensor Tools** (Compass, Bubble Level, Lux meter, CSV export).
+
+### 10. Refinement Cycle 3 — Wi-Fi UI Polish, Network Switch Logging, Storage Treemap & Everyday Sensor Tools
+- **Fixes & Features Added:**
+  - `DashboardScreen.kt` & `CategoryScreens.kt`: Replaced raw `-127 dBm / -1 Mbps / -1 MHz` Wi-Fi sentinels with `Wi-Fi Off` / `Disconnected` / `—` when Wi-Fi is not connected.
+  - `TimelineRepository.kt` & `OmniViewModel.kt`: Added `NETWORK_SWITCH` event logging into `device_events` when active transport changes.
+  - `StorageTelemetry.kt` & `StorageScreen`: Added `MediaStore` breakdown (Images, Videos, Audio) and proportional Compose `Canvas` Directory Treemap strip.
+  - `SensorTelemetry.kt` & `SensorsScreen`: Added **Compass** (rotation matrix azimuth + cardinal), **Bubble Level** (pitch/roll degrees), **Ambient Light (Lux)**, sensor vendor/mA power specs, and total discovered sensor count.
+- **Device Verification (`moto g34 5G`, Android 15):**
+  - Rebuilt (`BUILD SUCCESSFUL` in `1m 17s`) and installed via `adb install -r`.
+  - Verified Dashboard shows `Cellular • Wi-Fi Off`.
+  - Verified **Sensors** live on hardware: `Compass: 160° (S)`, `Bubble Level: -1° / -2°`, `Ambient Light: 0.0 lx`, `Total Discovered Sensors: 55` (`icm4x6xa`, `qmc6308`, `ltr569`).
+
+### 11. Refinement Cycle 4 — Battery Analytics, App Storage, Notification Analytics & Privacy Filters
+- **Added:**
+  - `BatteryAnalytics.kt`: Rolling-rate charge/discharge %/hr and ETA (`~1.7h to 100%` / `~Xh remaining`) from Room `battery_samples`.
+  - `StorageTelemetry.kt`: Added `StorageStatsManager` per-app APK/Data/Cache breakdown (`topApps`).
+  - `CategoryScreens.kt`: Added ETA/Rate to `BatteryScreen`, `topApps` to `StorageScreen`, Search + `User Apps` / `3+ Dangerous` / `All` filter chips to `PrivacyScreen`, and persisted `Top Interrupting Apps` + Room history to `NotificationsScreen`.
+- **Device Verification (`moto g34 5G`, Android 15):**
+  - Rebuilt (`BUILD SUCCESSFUL` in `1m 19s`) and verified **Battery** live: `27% Charging`, `Estimated Time: ~1.7h to 100%`, `Rolling Rate: +42.9 %/hr (34 samples)`, `Power: 5.47 W`, `Charger Quality: Standard (5–12W)`.
+  - **Finding:** `StorageScreen` showed `0 B` initially when opened immediately because `StorageStatsManager` over all user apps ran before emitting `StatFs`—should emit `StatFs` immediately and `topApps` asynchronously.
+
+### 12. Refinement Cycle 5 — 4-Tab Material 3 NavigationBar & Instant Storage Emit
+- **Research-Backed IA & UX Refactor:**
+  - Replaced the flat 18-item home list with a Material 3 4-tab `NavigationBar` (`Today`, `Network`, `Device`, `Tools`) using `saveState = true`, `restoreState = true`, `launchSingleTop = true`, `FontFamily.Monospace` numeric summaries, and a `BadgedBox` indicator on `Tools`.
+  - **Today:** *Daily Insights* card (24h Screen Time, Battery & ETA, Mobile/Hotspot, Unlocks/Notifications) + *Between X & Y Inspector* + Screen Time & Notifications.
+  - **Network:** *Hotspot & Tethering*, *Data Plans*, *Data & Speed*, *Radio & Internet Health*, *Firewall & Packets*.
+  - **Device:** *Battery & Power*, *Storage*, *CPU & RAM*, *Device & Thermals*.
+  - **Tools:** *Settings & API Diagnostics*, *Sensors*, *Bluetooth & RF*, *GPS & GNSS*, *Permissions & Privacy*, *System Logs*.
+- **Storage Instant-Emit Fix:** Split `StorageTelemetry.collectFast()` (`StatFs` + `MediaStore` + depth-2 dirs) from async `queryTopAppStorage()` (`StorageStatsManager`) so `StorageScreen` never flashes `0 B`.
+- **Device Verification (`moto g34 5G`, Android 15):**
+  - Rebuilt (`BUILD SUCCESSFUL` in `1m 13s`) and installed via `adb install -r`.
+  - Confirmed zero crashes in `logcat`; Room DB now holds `934` `device_events`, `108` `battery_samples`, `108` `network_samples`, `618` `usage_events`, `194` `screen_events`, `9` `hotspot_sessions`, and `6` `notification_records`.
+  - *(Note: Screen was locked during UI dump; unlock phone to visually browse the 4 tabs.)*
+
+### 13. Refinement Cycle 6 — Media Permissions, CSV/JSON Export, Home Widget & Firewall Packet Logger
+- **Added:**
+  - `AndroidManifest.xml`: Added `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO`, and `READ_EXTERNAL_STORAGE` (`maxSdkVersion 32`).
+  - `TelemetryExporter.kt` & `TimelineScreen.kt`: Added one-tap **Export CSV** and **Export JSON** for the Between X & Y timeline.
+  - `OmniWidgetProvider.kt`, `omni_widget.xml`, `omni_widget_info.xml`: Added Home-Screen widget showing live Battery %, 24h Mobile Data, and 24h Screen Time.
+  - `LocalFirewallVpnService.kt` & `FirewallScreen`: Added TUN packet reader loop parsing IPv4 TCP/UDP headers and DNS query domain names (`port 53`) into `FirewallState.recentLogs`.
+- **Device Verification (`moto g34 5G`, Android 15):**
+  - Rebuilt (`BUILD SUCCESSFUL` in `1m 10s`), installed, and granted `READ_MEDIA_*`.
+  - Verified `OmniWidgetProvider` registered in `dumpsys appwidget`.
+  - Verified **Timeline Export**: wrote `omnimonitor_timeline_20261224_015817.csv` (`48 KB`) and `omnimonitor_timeline_20261224_015818.json` (`111 KB`).
+  - Verified **Storage MediaStore**: `Images: 16.9 GB`, `Videos: 28.7 GB`, `Audio: 136.1 MB`, plus `Directory Treemap Strip` and `Top Apps by Storage`.
+
+### 14. Refinement Cycle 7 — Deep App Transparency, Shizuku SDK & 80% Battery Health Alert
+- **Added:**
+  - `LICENSE`: Added `GPL-3.0-only` license at repo root.
+  - `ShizukuBridge.kt` & `AndroidManifest.xml`: Integrated `dev.rikka.shizuku:api` & `provider:13.1.5` (MIT) + `ShizukuProvider` and live binder/permission controls in `SettingsScreen` & `ApiCapabilityChecker`.
+  - `PrivacyAuditor.kt` & `PrivacyScreen`: Expanded audit across all 506 packages to expose **exported Activities/Services/Receivers/Providers**, **installer source** (`Play Store`, `F-Droid`, `Sideloaded`, `Pre-installed`), **`targetSdk`**, `DEBUGGABLE` flag, and a `Sideloaded` filter chip.
+  - `MonitoringCoordinator.kt`: Added 80% battery charging health alert.
+- **Device Verification (`moto g34 5G`, Android 15):**
+  - Rebuilt (`BUILD SUCCESSFUL` in `5m 27s`) and installed via `adb install -r`.
+  - Verified **Permissions & Privacy**: `109` user apps / `506` total apps audited with full installer source, `targetSdk`, and exported `A/S/R/P` counts.
+  - Verified **Settings & Diagnostics**: `Extended Diagnostics (Shizuku): Not Installed` reported honestly.
+
+### 15. Refinement Cycle 8 — Live Foreground Monitor, Sensor CSV Recording & Log Filtering/Export
+- **Added:**
+  - `LiveMonitorService.kt` & `AndroidManifest.xml`: User-activated `specialUse` foreground service posting live `↓/↑` network speeds + Battery %/W in the status bar and persisting periodic battery, network, and hotspot samples.
+  - `TelemetryExporter.kt`, `SensorsScreen`, & `SystemLogsScreen`: Added Sensor session recording + CSV export (`exportSensorCsv`) and System Logs level filters (`ALL`, `E`, `W`, `I`, `D`), keyword search, and `.txt` export (`exportLogsTxt`).
+- **Device Verification (`moto g34 5G`, Android 15):**
+  - Rebuilt (`BUILD SUCCESSFUL` in `1m 25s`) and installed via `adb install -r`.
+  - Verified `LiveMonitorService` active as foreground service (`isForeground=true foregroundId=4201`, `targetSdkVersion: 35`).
+  - Verified Sensor recording & export: wrote `omnimonitor_sensors_20261224_021038.csv` (`19 KB`).
+
+### 16. Refinement Cycle 9 — Battery History Chart, Treemap Legend & Shizuku Command Runner
+- **Added:**
+  - `TelemetryCharts.kt` (`MetricLineChart`): Compose `Canvas` line chart plotting historical Room `battery_samples` (`Battery Level History`) inside `BatteryScreen`.
+  - `StorageScreen`: Added directory breakdown legend beneath the proportional Directory Treemap Strip.
+  - `ShizukuBridge.kt` & `SystemLogReader.kt`: Added `ShizukuBridge.runCommand()` (`Shizuku.newProcess`) for Extended Mode system `logcat` execution when Shizuku is authorized.
+- **Device Verification (`moto g34 5G`, Android 15):**
+  - Rebuilt (`BUILD SUCCESSFUL` in `1m 26s`) and installed via `adb install -r`.
+  - Verified `BatteryScreen` live: `64% Charging`, `~1.1h to 100%`, `+31.9 %/hr (60 samples)`, `Slow USB (<5W)`, `2.51 W`, and `Battery Level History (60 samples)` rendered with zero crashes.
+
+### 17. Refinement Cycles 10 & 11 — Live Charts, Unit Tests, F-Droid Metadata & R8 Release Build
+- **Cycle 10:**
+  - Added `Live Throughput (KB/s)` chart to `NetworkDataScreen` and `RAM Utilization History (%)` chart to `CpuRamScreen` using `MetricLineChart` and 30-sample rolling buffers in `OmniViewModel`.
+  - Added JUnit unit tests: `FormatUtilsTest.kt` and `BatteryAnalyticsTest.kt`.
+  - Verified `./gradlew testDebugUnitTest --no-daemon` -> **`BUILD SUCCESSFUL`**.
+- **Cycle 11:**
+  - Added `PRIVACY.md` and F-Droid `fastlane/metadata/android/en-US/` (`title.txt`, `short_description.txt`, `full_description.txt`).
+  - Ran `./gradlew assembleDebug assembleRelease --no-daemon` (including `lintVitalAnalyzeRelease` and `minifyReleaseWithR8`) -> **`BUILD SUCCESSFUL` in `9m 37s`**, producing `app-debug.apk` (`58 MB`) and `app-release-unsigned.apk` (`3.2 MB`).
+  - Final install & launch on `moto g34 5G` (`PID 8347`): zero crashes/exceptions in `logcat`.
+
+## 2026-12-24 (Fix-First & Sprint 0)
+
+### 18. Independent Audit Fix-First & Sprint 0 Execution
+- Backed up live Moto G34 5G `omnimonitor.db` (`584 KB` + `512 KB` WAL) to `/tmp/omnimonitor_v1_backup.db*`.
+- Adopted unified blueprint in `PLAN.md` (Coverage Ledger, Privileged-Access Watch, 9 failure detectors, 124+ telemetry taxonomy).
+- Installing `platforms;android-36` and bumping `compileSdk`/`targetSdk` to `36` with `dependenciesInfo` disabled for F-Droid.
+
+### 19. Fix-First & Sprint 0 Verification Complete
+- **SDK & Build:** Installed `platforms;android-36`; bumped `compileSdk = 36` & `targetSdk = 36` (`minSdk = 29`) with `dependenciesInfo { includeInApk = false; includeInBundle = false }`.
+- **Security & Correctness Fixes:**
+  - `TelemetryExporter.kt`: Neutralized CSV formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`) via `neutralizeCsvCell()`.
+  - `LocalFirewallVpnService.kt`: Refuses to establish a dummy TUN interface when `blockedPackages` is empty.
+- **Room Schema & `MIGRATION_1_2`:**
+  - Exported `1.json` and verified exact table match against Moto G34 5G `omnimonitor.db` (`SCHEMA_MATCH_VERIFIED`).
+  - Enabled `JournalMode.WRITE_AHEAD_LOGGING`, bumped `AppDatabase` to `version = 2` (`2.json`), and implemented `MIGRATION_1_2` adding `coverage_ledger`, `boot_sessions`, `capability_snapshots`, and `monitoring_sessions`.
+- **Sprint 0 Infrastructure:** Implemented `CapabilityManager`, `MonitorRuntime` (with `ForegroundServiceStartNotAllowedException` guard, Shizuku `IBinder.DeathRecipient`, and 9 failure detectors), `TelemetryIngestion`, and `PackageInventoryRepository` (`getChangedPackages()` + `BOOT_COUNT`).
+- **Tests & Device Verification (`moto g34 5G`):**
+  - `./gradlew testDebugUnitTest assembleDebug --no-daemon` -> **`BUILD SUCCESSFUL`** (including `TelemetryExporterTest` & `MigrationIntegrityTest`).
+  - In-place install on Moto G34 5G migrated `omnimonitor.db` to `user_version = 2` with zero data loss (`1242` `device_events`, `258` `battery_samples`, `126` `notification_records`, `21` `hotspot_sessions`) and populated `boot_sessions` (`bootCount=271`), `coverage_ledger` (`1`), and `capability_snapshots` (`8`) with zero crashes in `logcat`.
+
+### 20. Sprint 1 (Batch A — Lifecycle, Security & Failure Detectors UI)
+- Added `BootReceiver` (`BOOT_COMPLETED` / `MY_PACKAGE_REPLACED`) in `AndroidManifest.xml` to reschedule `TelemetryWorker`.
+- Surfaced `FailureDetection` (9 detectors), `CoverageLedgerEntity`, and `BootSessionEntity` in `SettingsScreen`.
+- Added `MonitorTaskTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified zero crashes on Moto G34 5G.
+
+### 21. Sprint 2 (Batch B — Storage & File Intelligence)
+- Added `StorageCleaner.kt` (large files `>25 MB` + duplicate file detector by `(size, SHA-256)`) and wired on-demand scan button into `StorageScreen`.
+- Added `StorageCleanerTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified zero crashes on Moto G34 5G.
+
+### 22. Sprint 3 (Batch C — Network Rolling Avg & DNS Tracker Blocklist)
+- Added `DnsBlocklist.kt` (clean-room tracker suffix matcher) and wired `isTrackerMatch` into `LocalFirewallVpnService.kt`.
+- Added carrier-billing discrepancy notice to `NetworkDataScreen`.
+- Added `DnsBlocklistTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified zero crashes on Moto G34 5G.
+
+### 23. Sprint 4 (Batch D — Battery Discharge Window & Sensor Barometer/Altitude)
+- Added `dischargeWindowSummary` in `BatteryAnalytics.kt` and wired into `BatteryScreen`.
+- Added Barometer hPa & `SensorManager.getAltitude()` estimate in `SensorTelemetry.kt` and `SensorsScreen`.
+- Added `SensorUtilitiesTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified zero crashes on Moto G34 5G.
+
+### 24. Sprint 5 (Batch E — Notification Correlation & Static SDK Audit)
+- Added `notificationsFollowedByUnlock` (<2m temporal correlation) in `TimelineRepository.kt` and `TimelineScreen.kt`.
+- Added clean-room static SDK component hints (`Google Ads`, `Firebase Analytics`, `Meta Audience`, `AppsFlyer`, `Adjust`, `Branch`, `Mixpanel`, `Sentry`) in `PrivacyAuditor.kt` & `PrivacyScreen`.
+- Added `NotificationAndSdkTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified zero crashes on Moto G34 5G.
+
+### 25. Sprints 6–10 (Intelligence #101–#113, `MIGRATION_2_3` & Final Verification)
+- Added `IntelligenceInsightEntity` (`intelligence_insights`), `MIGRATION_2_3` (`AppDatabase` v3, `3.json`), and `IntelligenceEngine.kt` implementing cross-category rules `#101–#113` + Daily Device Health Score.
+- Wired `Daily Insights • Health X/100` and `Intelligence Signals (#101–#113)` into `TodayTabScreen`.
+- Fixed null-safety on `Build.SUPPORTED_ABIS` / `Build.SECURITY_PATCH` in `HardwareTelemetry.kt` for JVM unit tests.
+- Added `IntelligenceEngineTest.kt` and updated `MigrationIntegrityTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`).
+- Verified in-place install on Moto G34 5G (`PID 14484`, zero crashes): `user_version = 3`, `device_events = 1309`, `intelligence_insights = 5` (`#104 Heavy Hotspot Usage`, `#106 Low Storage Headroom`, `#107 Sideloaded High-Risk Apps`, `#109 High 24h Screen Time`, `#113 Daily Device Health Score: 77/100`).

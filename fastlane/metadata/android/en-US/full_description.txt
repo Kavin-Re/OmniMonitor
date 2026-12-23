@@ -1,0 +1,6 @@
+OmniMonitor unifies 14 Android device, network, app-usage, privacy, and hardware monitoring categories into a single Material 3 app with a unified "Between X & Y" historical timeline:
+
+- Today & Timeline: Daily Insights, Screen Time, Pickups/Unlocks, Notifications, and the "Between X & Y" phone activity replay with CSV/JSON export.
+- Network & Hotspot: Live speed, 24h Wi-Fi/Mobile usage, Hotspot AP state vs. UID_TETHERING accounting, Data Plans with 80%/100% alerts, DNS/TCP/HTTPS Internet Health Check, and Local VPN Firewall packet/DNS logger.
+- Device & Health: Battery wattage, charger quality, rolling-rate ETA, 80% health alert, Battery Level History chart, Storage breakdown (StatFs + MediaStore + StorageStatsManager + Treemap), RAM & App CPU metrics, and Display/Thermal status.
+- Tools & Lab: 55+ hardware sensors (Compass, Bubble Level, Lux, CSV recording), Bluetooth/RF, GPS/GNSS, deep App Privacy & Exported Component auditor, on-demand System Logs, and optional Shizuku Extended Diagnostics.

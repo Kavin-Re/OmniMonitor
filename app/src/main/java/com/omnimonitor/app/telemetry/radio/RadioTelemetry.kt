@@ -1,0 +1,125 @@
+package com.omnimonitor.app.telemetry.radio
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.SystemClock
+import android.telephony.TelephonyManager
+import com.omnimonitor.app.core.PermissionChecker
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
+
+data class InternetHealthResult(
+    val dnsLatencyMs: Long? = null,
+    val tcpLatencyMs: Long? = null,
+    val httpsLatencyMs: Long? = null,
+    val httpStatusCode: Int? = null,
+    val summary: String = "Not tested yet"
+)
+
+data class RadioSnapshot(
+    val activeTransport: String = "Offline",
+    val wifiRssiDbm: Int = 0,
+    val wifiLinkSpeedMbps: Int = 0,
+    val wifiFrequencyMhz: Int = 0,
+    val cellularOperator: String = "Unknown",
+    val cellularNetworkType: String = "Unknown",
+    val internetHealth: InternetHealthResult = InternetHealthResult()
+)
+
+class RadioTelemetry(private val context: Context) {
+    @SuppressLint("MissingPermission")
+    fun sample(existingHealth: InternetHealthResult = InternetHealthResult()): RadioSnapshot {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val transport = when {
+            caps == null -> "Offline"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+            else -> "Other"
+        }
+
+        val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        @Suppress("DEPRECATION")
+        val wifiInfo = wifiManager.connectionInfo
+
+        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        val operator = tm.networkOperatorName.ifBlank { "Unknown" }
+        val hasPhonePerm = PermissionChecker.inspect(context).hasPhoneState
+        val cellType = if (hasPhonePerm) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                networkTypeLabel(tm.dataNetworkType)
+            } else {
+                "Legacy"
+            }
+        } else {
+            "Permission required"
+        }
+
+        return RadioSnapshot(
+            activeTransport = transport,
+            wifiRssiDbm = wifiInfo?.rssi ?: 0,
+            wifiLinkSpeedMbps = wifiInfo?.linkSpeed ?: 0,
+            wifiFrequencyMhz = wifiInfo?.frequency ?: 0,
+            cellularOperator = operator,
+            cellularNetworkType = cellType,
+            internetHealth = existingHealth
+        )
+    }
+
+    /**
+     * Measures DNS resolution, TCP 443 connect, and HTTPS response latency (replaces unreliable ICMP ping).
+     */
+    fun runInternetHealthCheck(): InternetHealthResult {
+        return try {
+            val host = "connectivitycheck.gstatic.com"
+            val t0 = SystemClock.elapsedRealtime()
+            val addr = InetAddress.getByName(host)
+            val dnsMs = SystemClock.elapsedRealtime() - t0
+
+            val t1 = SystemClock.elapsedRealtime()
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(addr, 443), 3000)
+            }
+            val tcpMs = SystemClock.elapsedRealtime() - t1
+
+            val t2 = SystemClock.elapsedRealtime()
+            val conn = (URL("https://$host/generate_204").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            val httpsMs = SystemClock.elapsedRealtime() - t2
+
+            InternetHealthResult(
+                dnsLatencyMs = dnsMs,
+                tcpLatencyMs = tcpMs,
+                httpsLatencyMs = httpsMs,
+                httpStatusCode = code,
+                summary = if (code in 200..299) "Healthy (HTTP $code)" else "Degraded (HTTP $code)"
+            )
+        } catch (e: Exception) {
+            InternetHealthResult(summary = "Failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun networkTypeLabel(type: Int): String = when (type) {
+        TelephonyManager.NETWORK_TYPE_NR -> "5G NR"
+        TelephonyManager.NETWORK_TYPE_LTE -> "4G LTE"
+        TelephonyManager.NETWORK_TYPE_HSPAP,
+        TelephonyManager.NETWORK_TYPE_HSPA -> "3G HSPA"
+        TelephonyManager.NETWORK_TYPE_EDGE -> "2G EDGE"
+        TelephonyManager.NETWORK_TYPE_UNKNOWN -> "Unknown"
+        else -> "Type $type"
+    }
+}

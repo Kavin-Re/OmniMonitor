@@ -1,0 +1,400 @@
+package com.omnimonitor.app.core
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.database.entity.BootSessionEntity
+import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
+import com.omnimonitor.app.core.database.entity.HotspotSessionEntity
+import com.omnimonitor.app.core.database.entity.IntelligenceInsightEntity
+import com.omnimonitor.app.core.database.entity.NotificationRecordEntity
+import com.omnimonitor.app.core.datastore.DataPlanPreferences
+import com.omnimonitor.app.core.datastore.DataPlanSettings
+import com.omnimonitor.app.core.diagnostics.ApiCapabilityChecker
+import com.omnimonitor.app.core.diagnostics.ApiDiagnosticItem
+import com.omnimonitor.app.core.intelligence.IntelligenceEngine
+import com.omnimonitor.app.core.monitoring.FailureDetection
+import com.omnimonitor.app.core.monitoring.HotspotSnapshot
+import com.omnimonitor.app.core.monitoring.LiveMonitorService
+import com.omnimonitor.app.core.monitoring.MonitorRuntime
+import com.omnimonitor.app.core.monitoring.MonitoringCoordinator
+import com.omnimonitor.app.core.monitoring.PackageInventoryRepository
+import com.omnimonitor.app.core.monitoring.TelemetryIngestion
+import com.omnimonitor.app.core.monitoring.TelemetryWorker
+import com.omnimonitor.app.core.permissions.CapabilityManager
+import com.omnimonitor.app.core.shizuku.ShizukuBridge
+import com.omnimonitor.app.core.shizuku.ShizukuStatus
+import com.omnimonitor.app.core.timeline.BetweenWindowSummary
+import com.omnimonitor.app.core.timeline.TimeUtils
+import com.omnimonitor.app.core.timeline.TimelineRepository
+import com.omnimonitor.app.telemetry.battery.BatteryAnalytics
+import com.omnimonitor.app.telemetry.battery.BatteryAnalyticsSnapshot
+import com.omnimonitor.app.telemetry.battery.BatterySnapshot
+import com.omnimonitor.app.telemetry.battery.BatteryTelemetry
+import com.omnimonitor.app.telemetry.bluetooth.BluetoothRfSnapshot
+import com.omnimonitor.app.telemetry.bluetooth.BluetoothRfTelemetry
+import com.omnimonitor.app.telemetry.cpuram.CpuRamSnapshot
+import com.omnimonitor.app.telemetry.cpuram.CpuRamTelemetry
+import com.omnimonitor.app.telemetry.firewall.FirewallState
+import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
+import com.omnimonitor.app.telemetry.gnss.GnssSnapshot
+import com.omnimonitor.app.telemetry.gnss.GnssTelemetry
+import com.omnimonitor.app.telemetry.hardware.HardwareSnapshot
+import com.omnimonitor.app.telemetry.hardware.HardwareTelemetry
+import com.omnimonitor.app.telemetry.logs.LogEntry
+import com.omnimonitor.app.telemetry.logs.SystemLogReader
+import com.omnimonitor.app.telemetry.network.NetworkSnapshot
+import com.omnimonitor.app.telemetry.network.NetworkTelemetry
+import com.omnimonitor.app.telemetry.notifications.NotificationEvent
+import com.omnimonitor.app.telemetry.notifications.NotificationHistoryStore
+import com.omnimonitor.app.telemetry.privacy.AppPrivacyReport
+import com.omnimonitor.app.telemetry.privacy.PrivacyAuditor
+import com.omnimonitor.app.telemetry.radio.RadioSnapshot
+import com.omnimonitor.app.telemetry.radio.RadioTelemetry
+import com.omnimonitor.app.telemetry.screentime.ScreenTimeSnapshot
+import com.omnimonitor.app.telemetry.screentime.ScreenTimeTelemetry
+import com.omnimonitor.app.telemetry.sensors.SensorReading
+import com.omnimonitor.app.telemetry.sensors.SensorTelemetry
+import com.omnimonitor.app.telemetry.sensors.SensorUtilitiesSnapshot
+import com.omnimonitor.app.telemetry.storage.StorageCleaner
+import com.omnimonitor.app.telemetry.storage.StorageCleanerReport
+import com.omnimonitor.app.telemetry.storage.StorageSnapshot
+import com.omnimonitor.app.telemetry.storage.StorageTelemetry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class OmniUiState(
+    val capabilities: CapabilityStatus = CapabilityStatus(false, false, false, false, false, false),
+    val isLiveServiceRunning: Boolean = false,
+    val shizukuStatus: ShizukuStatus = ShizukuStatus(),
+    val apiDiagnostics: List<ApiDiagnosticItem> = emptyList(),
+    val activeFailures: List<FailureDetection> = emptyList(),
+    val coverageLedger: List<CoverageLedgerEntity> = emptyList(),
+    val bootSessions: List<BootSessionEntity> = emptyList(),
+    val intelligenceInsights: List<IntelligenceInsightEntity> = emptyList(),
+    val healthScore: Int = 100,
+    val dataPlanSettings: DataPlanSettings = DataPlanSettings(),
+    val hotspot: HotspotSnapshot = HotspotSnapshot(),
+    val hotspotSessions: List<HotspotSessionEntity> = emptyList(),
+    val timelineSummary: BetweenWindowSummary = BetweenWindowSummary(0L, 0L),
+    val network: NetworkSnapshot = NetworkSnapshot(),
+    val screenTime: ScreenTimeSnapshot = ScreenTimeSnapshot(),
+    val storage: StorageSnapshot = StorageSnapshot(),
+    val storageCleaner: StorageCleanerReport = StorageCleanerReport(),
+    val cpuRam: CpuRamSnapshot = CpuRamSnapshot(),
+    val battery: BatterySnapshot = BatterySnapshot(),
+    val batteryAnalytics: BatteryAnalyticsSnapshot = BatteryAnalyticsSnapshot(),
+    val batteryHistoryLevels: List<Float> = emptyList(),
+    val networkSpeedHistoryKb: List<Float> = emptyList(),
+    val ramUsageHistoryPercent: List<Float> = emptyList(),
+    val privacyReports: List<AppPrivacyReport> = emptyList(),
+    val firewall: FirewallState = FirewallState(),
+    val notifications: List<NotificationEvent> = emptyList(),
+    val persistedNotifications: List<NotificationRecordEntity> = emptyList(),
+    val radio: RadioSnapshot = RadioSnapshot(),
+    val logs: List<LogEntry> = emptyList(),
+    val sensors: List<SensorReading> = emptyList(),
+    val sensorUtilities: SensorUtilitiesSnapshot = SensorUtilitiesSnapshot(),
+    val hardware: HardwareSnapshot = HardwareSnapshot(),
+    val bluetoothRf: BluetoothRfSnapshot = BluetoothRfSnapshot(),
+    val gnss: GnssSnapshot = GnssSnapshot()
+)
+
+class OmniViewModel(application: Application) : AndroidViewModel(application) {
+    private val context = application.applicationContext
+    private val db = AppDatabase.getInstance(context)
+    private val prefs = DataPlanPreferences(context)
+    private val timelineRepo = TimelineRepository(context, db, prefs)
+    private val coordinator = MonitoringCoordinator(context, db, prefs, timelineRepo)
+    private val capabilityManager = CapabilityManager(context, db)
+    private val monitorRuntime = MonitorRuntime(context)
+    private val telemetryIngestion = TelemetryIngestion(context, db)
+    private val packageInventoryRepo = PackageInventoryRepository(context)
+
+    private val networkTelemetry = NetworkTelemetry(context)
+    private val screenTimeTelemetry = ScreenTimeTelemetry(context)
+    private val storageTelemetry = StorageTelemetry(context)
+    private val cpuRamTelemetry = CpuRamTelemetry(context)
+    private val batteryTelemetry = BatteryTelemetry(context)
+    private val privacyAuditor = PrivacyAuditor(context)
+    private val radioTelemetry = RadioTelemetry(context)
+    private val logReader = SystemLogReader()
+    private val sensorTelemetry = SensorTelemetry(context)
+    private val hardwareTelemetry = HardwareTelemetry(context)
+    private val bluetoothRfTelemetry = BluetoothRfTelemetry(context)
+    private val gnssTelemetry = GnssTelemetry(context)
+
+    private val _uiState = MutableStateFlow(OmniUiState())
+    val uiState: StateFlow<OmniUiState> = _uiState.asStateFlow()
+
+    private var selectedTimelineHours = 6
+    private var lastPersistenceTick = 0L
+    private var lastObservedTransport: String? = null
+
+    init {
+        TelemetryWorker.schedule(context)
+        startLiveTelemetry()
+        refreshHeavyCollectors()
+        observeFlows()
+    }
+
+    fun selectTimelineWindow(hours: Int) {
+        selectedTimelineHours = hours
+        viewModelScope.launch(Dispatchers.IO) {
+            val end = TimeUtils.nowUtcMs()
+            val start = end - hours * 60L * 60L * 1000L
+            val summary = timelineRepo.queryBetween(start, end)
+            _uiState.update { it.copy(timelineSummary = summary) }
+        }
+    }
+
+    fun selectCustomTimelineRange(startUtc: Long, endUtc: Long) {
+        val safeStart = minOf(startUtc, endUtc)
+        val safeEnd = maxOf(startUtc, endUtc)
+        viewModelScope.launch(Dispatchers.IO) {
+            val summary = timelineRepo.queryBetween(safeStart, safeEnd)
+            _uiState.update { it.copy(timelineSummary = summary) }
+        }
+    }
+
+    fun saveDataPlan(
+        mobileQuotaMb: Long,
+        wifiQuotaMb: Long,
+        billingCycleDay: Int,
+        warnAt80: Boolean,
+        warnAt100: Boolean
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.updateDataPlan(mobileQuotaMb, wifiQuotaMb, billingCycleDay, warnAt80, warnAt100)
+        }
+    }
+
+    fun setStoreNotificationTitles(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentDays = _uiState.value.dataPlanSettings.notificationRetentionDays
+            prefs.setNotificationPrivacy(enabled, currentDays)
+        }
+    }
+
+    fun runInternetHealthCheck() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val health = radioTelemetry.runInternetHealthCheck()
+            _uiState.update { state ->
+                state.copy(radio = state.radio.copy(internetHealth = health))
+            }
+        }
+    }
+
+    fun loadSystemLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val logs = logReader.readRecent(limit = 150)
+            _uiState.update { it.copy(logs = logs) }
+        }
+    }
+
+    fun scanStorageCleaner() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = StorageCleaner.scanAccessibleStorage()
+            _uiState.update { it.copy(storageCleaner = report) }
+        }
+    }
+
+    fun refreshHeavyCollectors() {
+        viewModelScope.launch(Dispatchers.IO) {
+            telemetryIngestion.recordBootSessionIfNeeded()
+            val caps = PermissionChecker.inspect(context)
+            val shizuku = ShizukuBridge.inspect(context)
+            val diagnostics = capabilityManager.evaluateAndRecordTransitions()
+            val failures = monitorRuntime.runFailureDetectors(
+                diagnostics = diagnostics,
+                vpnShouldBeActive = _uiState.value.firewall.blockedPackages.isNotEmpty(),
+                vpnActuallyActive = _uiState.value.firewall.isActive,
+                dbError = null
+            )
+            val screenTime = screenTimeTelemetry.collectLast24Hours()
+            val hardware = hardwareTelemetry.collect()
+            val bluetoothRf = bluetoothRfTelemetry.sample()
+            val gnss = gnssTelemetry.sample()
+
+            val ingested = timelineRepo.ingestUsageEventsSinceCheckpoint()
+            telemetryIngestion.recordCoverage(
+                collectorName = "UsageEvents",
+                status = if (caps.hasUsageStats) "OK" else "RESTRICTED",
+                detail = "Ingested $ingested events"
+            )
+            val end = TimeUtils.nowUtcMs()
+            val start = end - selectedTimelineHours * 60L * 60L * 1000L
+            val summary = timelineRepo.queryBetween(start, end)
+
+            val storageFast = storageTelemetry.collectFast()
+            _uiState.update {
+                it.copy(
+                    capabilities = caps,
+                    shizukuStatus = shizuku,
+                    apiDiagnostics = diagnostics,
+                    activeFailures = failures,
+                    screenTime = screenTime,
+                    storage = storageFast,
+                    hardware = hardware,
+                    bluetoothRf = bluetoothRf,
+                    gnss = gnss,
+                    timelineSummary = summary
+                )
+            }
+
+            delay(350L)
+            val topApps = storageTelemetry.queryTopAppStorage()
+            val privacy = packageInventoryRepo.getOrRefreshInventory()
+
+            _uiState.update {
+                it.copy(
+                    storage = it.storage.copy(topApps = topApps),
+                    privacyReports = privacy
+                )
+            }
+
+            val report = IntelligenceEngine.evaluate(_uiState.value)
+            db.sprint0Dao().upsertInsights(report.insights)
+            _uiState.update {
+                it.copy(
+                    healthScore = report.healthScore,
+                    intelligenceInsights = report.insights
+                )
+            }
+        }
+    }
+
+    fun toggleBlockedPackage(packageName: String) {
+        LocalFirewallVpnService.toggleBlockedPackage(packageName)
+    }
+
+    private fun startLiveTelemetry() {
+        viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val net = networkTelemetry.sample()
+                val cpuRam = cpuRamTelemetry.sample()
+                val battery = batteryTelemetry.sample()
+                val radio = radioTelemetry.sample(_uiState.value.radio.internetHealth)
+                val prevTransport = lastObservedTransport
+                if (prevTransport != null && prevTransport != radio.activeTransport) {
+                    timelineRepo.recordNetworkSwitch(prevTransport, radio.activeTransport)
+                }
+                lastObservedTransport = radio.activeTransport
+                val hotspot = coordinator.sampleHotspotStateAndAccounting()
+                coordinator.syncHotspotSessionIfChanged(hotspot)
+
+                val now = TimeUtils.nowUtcMs()
+                if (now - lastPersistenceTick >= 30_000L) {
+                    lastPersistenceTick = now
+                    timelineRepo.recordBatterySample(
+                        levelPercent = battery.levelPercent,
+                        temperatureC = battery.temperatureCelsius,
+                        voltageMv = battery.voltageMv,
+                        currentMicroAmps = battery.currentMicroAmps,
+                        statusLabel = battery.statusLabel,
+                        isCharging = battery.statusLabel == "Charging" || battery.statusLabel == "Full"
+                    )
+                    timelineRepo.recordNetworkSample(
+                        rxBytesPerSec = net.rxBytesPerSec,
+                        txBytesPerSec = net.txBytesPerSec,
+                        wifiBytes24h = net.wifiBytes24h,
+                        mobileBytes24h = net.mobileBytes24h,
+                        tetheringBytes24h = hotspot.tetheringBytes24h,
+                        activeTransport = radio.activeTransport
+                    )
+                    coordinator.checkDataPlanAlerts(net.mobileBytes24h)
+                    coordinator.checkBatteryHealthAlert(
+                        battery.levelPercent,
+                        battery.statusLabel == "Charging"
+                    )
+                }
+
+                val battSamples = db.sampleDao().recentBatterySamples(60)
+                val battAnalytics = BatteryAnalytics.compute(
+                    battSamples,
+                    battery.levelPercent,
+                    battery.statusLabel == "Charging" || battery.statusLabel == "Full"
+                )
+                val battCurve = battSamples.reversed().map { it.levelPercent.toFloat() }
+                val speedKb = ((net.rxBytesPerSec + net.txBytesPerSec) / 1024f)
+                val ramPct = if (cpuRam.totalRamBytes > 0L) {
+                    (cpuRam.usedRamBytes.toFloat() / cpuRam.totalRamBytes.toFloat()) * 100f
+                } else 0f
+
+                _uiState.update {
+                    it.copy(
+                        capabilities = PermissionChecker.inspect(context),
+                        network = net,
+                        cpuRam = cpuRam,
+                        battery = battery,
+                        batteryAnalytics = battAnalytics,
+                        batteryHistoryLevels = battCurve,
+                        networkSpeedHistoryKb = (it.networkSpeedHistoryKb + speedKb).takeLast(30),
+                        ramUsageHistoryPercent = (it.ramUsageHistoryPercent + ramPct).takeLast(30),
+                        radio = radio,
+                        hotspot = hotspot
+                    )
+                }
+                delay(1500L)
+            }
+        }
+    }
+
+    private fun observeFlows() {
+        viewModelScope.launch {
+            NotificationHistoryStore.events.collect { events ->
+                _uiState.update { it.copy(notifications = events) }
+            }
+        }
+        viewModelScope.launch {
+            LocalFirewallVpnService.state.collect { fw ->
+                _uiState.update { it.copy(firewall = fw) }
+            }
+        }
+        viewModelScope.launch {
+            val sm = context.getSystemService(android.content.Context.SENSOR_SERVICE) as android.hardware.SensorManager
+            val totalCount = sm.getSensorList(android.hardware.Sensor.TYPE_ALL).size
+            sensorTelemetry.observeSensors().collect { readings ->
+                val utils = SensorTelemetry.computeUtilities(readings, totalCount)
+                _uiState.update { it.copy(sensors = readings, sensorUtilities = utils) }
+            }
+        }
+        viewModelScope.launch {
+            prefs.settings.collect { plan ->
+                _uiState.update { it.copy(dataPlanSettings = plan) }
+            }
+        }
+        viewModelScope.launch {
+            db.sampleDao().observeHotspotSessions().collect { sessions ->
+                _uiState.update { it.copy(hotspotSessions = sessions) }
+            }
+        }
+        viewModelScope.launch {
+            db.sampleDao().observeNotificationRecords(100).collect { records ->
+                _uiState.update { it.copy(persistedNotifications = records) }
+            }
+        }
+        viewModelScope.launch {
+            LiveMonitorService.isRunning.collect { running ->
+                _uiState.update { it.copy(isLiveServiceRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            db.sprint0Dao().observeCoverage(30).collect { entries ->
+                _uiState.update { it.copy(coverageLedger = entries) }
+            }
+        }
+        viewModelScope.launch {
+            db.sprint0Dao().observeBootSessions().collect { boots ->
+                _uiState.update { it.copy(bootSessions = boots) }
+            }
+        }
+    }
+}

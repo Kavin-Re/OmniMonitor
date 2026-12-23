@@ -1,0 +1,83 @@
+package com.omnimonitor.app.core.datastore
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore by preferencesDataStore(name = "omnimonitor_prefs")
+
+data class DataPlanSettings(
+    val mobileQuotaMb: Long = 10_240L, // 10 GB default
+    val wifiQuotaMb: Long = 102_400L,  // 100 GB default
+    val billingCycleStartDay: Int = 1,
+    val warnAt80Percent: Boolean = true,
+    val warnAt100Percent: Boolean = true,
+    val lastWarnedCyclePercent: Int = 0,
+    val usageIngestionCheckpointUtc: Long = 0L,
+    val storeNotificationTitles: Boolean = false,
+    val notificationRetentionDays: Int = 14
+)
+
+class DataPlanPreferences(private val context: Context) {
+    private object Keys {
+        val MOBILE_QUOTA_MB = longPreferencesKey("mobile_quota_mb")
+        val WIFI_QUOTA_MB = longPreferencesKey("wifi_quota_mb")
+        val BILLING_CYCLE_DAY = intPreferencesKey("billing_cycle_day")
+        val WARN_80 = booleanPreferencesKey("warn_80")
+        val WARN_100 = booleanPreferencesKey("warn_100")
+        val LAST_WARNED_PCT = intPreferencesKey("last_warned_pct")
+        val USAGE_CHECKPOINT_UTC = longPreferencesKey("usage_checkpoint_utc")
+        val STORE_NOTIF_TITLES = booleanPreferencesKey("store_notif_titles")
+        val NOTIF_RETENTION_DAYS = intPreferencesKey("notif_retention_days")
+    }
+
+    val settings: Flow<DataPlanSettings> = context.dataStore.data.map { prefs ->
+        DataPlanSettings(
+            mobileQuotaMb = prefs[Keys.MOBILE_QUOTA_MB] ?: 10_240L,
+            wifiQuotaMb = prefs[Keys.WIFI_QUOTA_MB] ?: 102_400L,
+            billingCycleStartDay = (prefs[Keys.BILLING_CYCLE_DAY] ?: 1).coerceIn(1, 28),
+            warnAt80Percent = prefs[Keys.WARN_80] ?: true,
+            warnAt100Percent = prefs[Keys.WARN_100] ?: true,
+            lastWarnedCyclePercent = prefs[Keys.LAST_WARNED_PCT] ?: 0,
+            usageIngestionCheckpointUtc = prefs[Keys.USAGE_CHECKPOINT_UTC] ?: 0L,
+            storeNotificationTitles = prefs[Keys.STORE_NOTIF_TITLES] ?: false,
+            notificationRetentionDays = prefs[Keys.NOTIF_RETENTION_DAYS] ?: 14
+        )
+    }
+
+    suspend fun updateDataPlan(
+        mobileQuotaMb: Long,
+        wifiQuotaMb: Long,
+        billingCycleStartDay: Int,
+        warnAt80: Boolean,
+        warnAt100: Boolean
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.MOBILE_QUOTA_MB] = mobileQuotaMb.coerceAtLeast(100L)
+            prefs[Keys.WIFI_QUOTA_MB] = wifiQuotaMb.coerceAtLeast(100L)
+            prefs[Keys.BILLING_CYCLE_DAY] = billingCycleStartDay.coerceIn(1, 28)
+            prefs[Keys.WARN_80] = warnAt80
+            prefs[Keys.WARN_100] = warnAt100
+        }
+    }
+
+    suspend fun setLastWarnedPercent(percent: Int) {
+        context.dataStore.edit { it[Keys.LAST_WARNED_PCT] = percent }
+    }
+
+    suspend fun setUsageCheckpoint(utcMs: Long) {
+        context.dataStore.edit { it[Keys.USAGE_CHECKPOINT_UTC] = utcMs }
+    }
+
+    suspend fun setNotificationPrivacy(storeTitles: Boolean, retentionDays: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STORE_NOTIF_TITLES] = storeTitles
+            prefs[Keys.NOTIF_RETENTION_DAYS] = retentionDays.coerceIn(1, 90)
+        }
+    }
+}

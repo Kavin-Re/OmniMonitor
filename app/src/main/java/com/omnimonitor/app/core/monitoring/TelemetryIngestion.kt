@@ -1,0 +1,60 @@
+package com.omnimonitor.app.core.monitoring
+
+import android.content.Context
+import android.provider.Settings
+import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.database.entity.BootSessionEntity
+import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
+import com.omnimonitor.app.core.database.entity.MonitoringSessionEntity
+import com.omnimonitor.app.core.timeline.TimeUtils
+
+class TelemetryIngestion(
+    private val context: Context,
+    private val db: AppDatabase
+) {
+    suspend fun recordBootSessionIfNeeded() {
+        val bootId = TimeUtils.bootId()
+        val now = TimeUtils.nowUtcMs()
+        val elapsed = TimeUtils.elapsedMs()
+        val bootCount = try {
+            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
+        } catch (_: Exception) {
+            0
+        }
+        db.sprint0Dao().insertBootSession(
+            BootSessionEntity(
+                bootId = bootId,
+                bootCount = bootCount,
+                firstSeenUtc = now,
+                bootTimeApproxUtc = (now - elapsed).coerceAtLeast(0L)
+            )
+        )
+    }
+
+    suspend fun recordCoverage(collectorName: String, status: String, detail: String) {
+        db.sprint0Dao().insertCoverage(
+            CoverageLedgerEntity(
+                timestampUtc = TimeUtils.nowUtcMs(),
+                bootId = TimeUtils.bootId(),
+                collectorName = collectorName,
+                status = status,
+                detail = detail
+            )
+        )
+    }
+
+    suspend fun startMonitoringSession(sessionType: String): Long {
+        return db.sprint0Dao().insertMonitoringSession(
+            MonitoringSessionEntity(
+                sessionType = sessionType,
+                startTimestampUtc = TimeUtils.nowUtcMs(),
+                bootId = TimeUtils.bootId(),
+                status = "ACTIVE"
+            )
+        )
+    }
+
+    suspend fun endMonitoringSession(id: Long, status: String = "STOPPED") {
+        db.sprint0Dao().closeMonitoringSession(id, TimeUtils.nowUtcMs(), status)
+    }
+}

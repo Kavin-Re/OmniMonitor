@@ -1,0 +1,74 @@
+package com.omnimonitor.app.core.monitoring
+
+import android.content.Context
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.datastore.DataPlanPreferences
+import com.omnimonitor.app.core.timeline.TimelineRepository
+import com.omnimonitor.app.telemetry.battery.BatteryTelemetry
+import com.omnimonitor.app.telemetry.network.NetworkTelemetry
+import com.omnimonitor.app.telemetry.radio.RadioTelemetry
+import java.util.concurrent.TimeUnit
+
+class TelemetryWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        return try {
+            val ctx = applicationContext
+            val db = AppDatabase.getInstance(ctx)
+            val prefs = DataPlanPreferences(ctx)
+            val repo = TimelineRepository(ctx, db, prefs)
+            val coordinator = MonitoringCoordinator(ctx, db, prefs, repo)
+
+            repo.ingestUsageEventsSinceCheckpoint()
+
+            val battery = BatteryTelemetry(ctx).sample()
+            repo.recordBatterySample(
+                levelPercent = battery.levelPercent,
+                temperatureC = battery.temperatureCelsius,
+                voltageMv = battery.voltageMv,
+                currentMicroAmps = battery.currentMicroAmps,
+                statusLabel = battery.statusLabel,
+                isCharging = battery.statusLabel == "Charging" || battery.statusLabel == "Full"
+            )
+
+            val net = NetworkTelemetry(ctx).sample()
+            val radio = RadioTelemetry(ctx).sample()
+            val hotspot = coordinator.sampleHotspotStateAndAccounting()
+            coordinator.syncHotspotSessionIfChanged(hotspot)
+
+            repo.recordNetworkSample(
+                rxBytesPerSec = net.rxBytesPerSec,
+                txBytesPerSec = net.txBytesPerSec,
+                wifiBytes24h = net.wifiBytes24h,
+                mobileBytes24h = net.mobileBytes24h,
+                tetheringBytes24h = hotspot.tetheringBytes24h,
+                activeTransport = radio.activeTransport
+            )
+            coordinator.checkDataPlanAlerts(net.mobileBytes24h)
+            Result.success()
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+
+    companion object {
+        private const val WORK_NAME = "omnimonitor_periodic_telemetry"
+
+        fun schedule(context: Context) {
+            val req = PeriodicWorkRequestBuilder<TelemetryWorker>(15, TimeUnit.MINUTES).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                req
+            )
+        }
+    }
+}
