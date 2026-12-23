@@ -268,7 +268,9 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
             composable(MonitorCategory.RADIO.route) {
                 RadioScreen(
                     state = uiState,
-                    onRunHealthCheck = viewModel::runInternetHealthCheck
+                    onRunHealthCheck = viewModel::runInternetHealthCheck,
+                    onRunRawDns = viewModel::runRawDnsQuery,
+                    onInspectTls = viewModel::inspectTlsCertificate
                 )
             }
             composable(MonitorCategory.SYSTEM_LOGS.route) {
@@ -279,7 +281,12 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
             }
             composable(MonitorCategory.SENSORS.route) { SensorsScreen(uiState) }
             composable(MonitorCategory.HARDWARE_INFO.route) { HardwareInfoScreen(uiState) }
-            composable(MonitorCategory.BLUETOOTH_RF.route) { BluetoothRfScreen(uiState) }
+            composable(MonitorCategory.BLUETOOTH_RF.route) {
+                BluetoothRfScreen(
+                    state = uiState,
+                    onToggleBleScan = viewModel::toggleBleScan
+                )
+            }
             composable(MonitorCategory.GNSS_LOCATION.route) { GnssScreen(uiState) }
         }
     }

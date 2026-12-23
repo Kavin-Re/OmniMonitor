@@ -4,9 +4,24 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.GnssStatus
 import android.location.LocationManager
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import java.util.Locale
+
+data class GnssSatelliteInfo(
+    val svid: Int,
+    val constellation: String,
+    val cn0DbHz: Float,
+    val elevationDeg: Float,
+    val azimuthDeg: Float,
+    val usedInFix: Boolean
+)
 
 data class GnssSnapshot(
     val hasLocationPermission: Boolean = false,
@@ -14,12 +29,13 @@ data class GnssSnapshot(
     val lastFixSummary: String = "No fix",
     val accuracyMeters: Float? = null,
     val altitudeMeters: Double? = null,
-    val speedMps: Float? = null
+    val speedMps: Float? = null,
+    val satellites: List<GnssSatelliteInfo> = emptyList()
 )
 
 class GnssTelemetry(private val context: Context) {
     @SuppressLint("MissingPermission")
-    fun sample(): GnssSnapshot {
+    fun sample(satellites: List<GnssSatelliteInfo> = emptyList()): GnssSnapshot {
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val providers = lm.getProviders(true)
         val hasPerm = ContextCompat.checkSelfPermission(
@@ -58,14 +74,65 @@ class GnssTelemetry(private val context: Context) {
                 ),
                 accuracyMeters = if (bestLoc.hasAccuracy()) bestLoc.accuracy else null,
                 altitudeMeters = if (bestLoc.hasAltitude()) bestLoc.altitude else null,
-                speedMps = if (bestLoc.hasSpeed()) bestLoc.speed else null
+                speedMps = if (bestLoc.hasSpeed()) bestLoc.speed else null,
+                satellites = satellites
             )
         } else {
             GnssSnapshot(
                 hasLocationPermission = true,
                 enabledProviders = providers,
-                lastFixSummary = "No cached fix yet"
+                lastFixSummary = "No cached fix yet",
+                satellites = satellites
             )
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun observeSatellites(): Flow<List<GnssSatelliteInfo>> = callbackFlow {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val callback = object : GnssStatus.Callback() {
+            override fun onSatelliteStatusChanged(status: GnssStatus) {
+                val list = (0 until status.satelliteCount).map { i ->
+                    GnssSatelliteInfo(
+                        svid = status.getSvid(i),
+                        constellation = constellationLabel(status.getConstellationType(i)),
+                        cn0DbHz = status.getCn0DbHz(i),
+                        elevationDeg = status.getElevationDegrees(i),
+                        azimuthDeg = status.getAzimuthDegrees(i),
+                        usedInFix = status.usedInFix(i)
+                    )
+                }
+                trySend(list)
+            }
+        }
+        try {
+            lm.registerGnssStatusCallback(callback, Handler(Looper.getMainLooper()))
+        } catch (_: Exception) {
+        }
+        awaitClose {
+            try {
+                lm.unregisterGnssStatusCallback(callback)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun constellationLabel(type: Int): String = when (type) {
+        GnssStatus.CONSTELLATION_GPS -> "GPS"
+        GnssStatus.CONSTELLATION_GLONASS -> "GLONASS"
+        GnssStatus.CONSTELLATION_GALILEO -> "Galileo"
+        GnssStatus.CONSTELLATION_BEIDOU -> "BeiDou"
+        GnssStatus.CONSTELLATION_QZSS -> "QZSS"
+        GnssStatus.CONSTELLATION_IRNSS -> "NavIC"
+        else -> "Other"
     }
 }

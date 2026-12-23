@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
@@ -615,10 +618,15 @@ fun NotificationsScreen(state: OmniUiState) {
 @Composable
 fun RadioScreen(
     state: OmniUiState,
-    onRunHealthCheck: () -> Unit = {}
+    onRunHealthCheck: () -> Unit = {},
+    onRunRawDns: (String) -> Unit = {},
+    onInspectTls: (String) -> Unit = {}
 ) {
     val r = state.radio
     val h = r.internetHealth
+    val link = state.linkAndInterfaces
+    var hostInput by remember { mutableStateOf("example.com") }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -628,6 +636,9 @@ fun RadioScreen(
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     KeyValueRow("Active Transport", r.activeTransport)
+                    KeyValueRow("Interface", link.interfaceName)
+                    KeyValueRow("Private DNS", link.privateDnsServer)
+                    KeyValueRow("DNS Servers", link.dnsServers.joinToString(", ").ifBlank { "None" })
                     KeyValueRow("Wi-Fi Signal (RSSI)", if (r.wifiRssiDbm <= -120) "Disconnected" else "${r.wifiRssiDbm} dBm")
                     KeyValueRow("Wi-Fi Link Speed", if (r.wifiLinkSpeedMbps <= 0) "—" else "${r.wifiLinkSpeedMbps} Mbps")
                     KeyValueRow("Wi-Fi Frequency", if (r.wifiFrequencyMhz <= 0) "—" else "${r.wifiFrequencyMhz} MHz")
@@ -648,6 +659,47 @@ fun RadioScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(onClick = onRunHealthCheck) {
                         Text("Run Internet Health Check")
+                    }
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Deep DNS & TLS Certificate Inspector", fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = hostInput,
+                        onValueChange = { hostInput = it },
+                        label = { Text("Domain / Host") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onRunRawDns(hostInput) }) { Text("Raw DNS Query") }
+                        Button(onClick = { onInspectTls(hostInput) }) { Text("Inspect TLS Cert") }
+                    }
+                    state.rawDnsResult?.let { dns ->
+                        KeyValueRow("Raw DNS (${dns.domain})", "${dns.latencyMs} ms")
+                        Text(dns.answerSummary, style = MaterialTheme.typography.bodySmall)
+                    }
+                    state.tlsCertReport?.let { cert ->
+                        KeyValueRow("TLS", "${cert.protocol} • ${cert.cipherSuite}")
+                        Text("Subject: ${cert.subject}", style = MaterialTheme.typography.bodySmall)
+                        Text("Issuer: ${cert.issuer}", style = MaterialTheme.typography.bodySmall)
+                        Text("Expires: ${cert.validUntil}", style = MaterialTheme.typography.bodySmall)
+                        Text("SHA-256: ${cert.sha256Fingerprint.take(47)}...", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        }
+        if (link.localInterfaces.isNotEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Active Network Interfaces", fontWeight = FontWeight.SemiBold)
+                        link.localInterfaces.forEach { line ->
+                            Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        }
                     }
                 }
             }
@@ -832,7 +884,10 @@ fun HardwareInfoScreen(state: OmniUiState) {
 }
 
 @Composable
-fun BluetoothRfScreen(state: OmniUiState) {
+fun BluetoothRfScreen(
+    state: OmniUiState,
+    onToggleBleScan: () -> Unit = {}
+) {
     val bt = state.bluetoothRf
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -847,6 +902,18 @@ fun BluetoothRfScreen(state: OmniUiState) {
                     KeyValueRow("LE Audio", bt.leAudioSupported)
                     KeyValueRow("NFC", bt.nfcState)
                     KeyValueRow("Bonded Devices", if (bt.needsBluetoothPermission) "Permission required" else bt.bondedDevices.size.toString())
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(onClick = onToggleBleScan) {
+                        Text(if (bt.isScanningBle) "Stop BLE Scan (${bt.bleBeacons.size})" else "Scan BLE Beacons")
+                    }
+                }
+            }
+        }
+        items(bt.bleBeacons) { beacon ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    KeyValueRow(beacon.name, "${beacon.rssiDbm} dBm")
+                    Text(beacon.address, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                 }
             }
         }
@@ -875,6 +942,53 @@ fun GnssScreen(state: OmniUiState) {
                     KeyValueRow("Accuracy", g.accuracyMeters?.let { String.format(Locale.US, "%.1f m", it) } ?: "—")
                     KeyValueRow("Altitude", g.altitudeMeters?.let { String.format(Locale.US, "%.1f m", it) } ?: "—")
                     KeyValueRow("Speed", g.speedMps?.let { String.format(Locale.US, "%.1f m/s", it) } ?: "—")
+                    KeyValueRow("Satellites Visible", "${g.satellites.size} (${g.satellites.count { it.usedInFix }} in fix)")
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("GNSS Satellite Skyplot", fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp)
+                    ) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val radius = (minOf(size.width, size.height) / 2f) - 10f
+                        listOf(1f, 0.66f, 0.33f).forEach { scale ->
+                            drawCircle(
+                                color = Color.Gray.copy(alpha = 0.4f),
+                                radius = radius * scale,
+                                center = center,
+                                style = Stroke(width = 2f)
+                            )
+                        }
+                        g.satellites.forEach { sat ->
+                            val r = radius * ((90f - sat.elevationDeg.coerceIn(0f, 90f)) / 90f)
+                            val rad = Math.toRadians((sat.azimuthDeg - 90f).toDouble())
+                            val x = center.x + (r * cos(rad)).toFloat()
+                            val y = center.y + (r * sin(rad)).toFloat()
+                            drawCircle(
+                                color = if (sat.usedInFix) Color(0xFF43A047) else Color(0xFF1E88E5),
+                                radius = 7f,
+                                center = Offset(x, y)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        items(g.satellites.take(20)) { sat ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    KeyValueRow("${sat.constellation} #${sat.svid}", if (sat.usedInFix) "IN FIX" else "Visible")
+                    Text(
+                        text = "C/N0 ${sat.cn0DbHz} dB-Hz • El ${sat.elevationDeg.toInt()}° • Az ${sat.azimuthDeg.toInt()}°",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
         }

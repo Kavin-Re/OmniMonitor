@@ -50,8 +50,12 @@ import com.omnimonitor.app.telemetry.notifications.NotificationEvent
 import com.omnimonitor.app.telemetry.notifications.NotificationHistoryStore
 import com.omnimonitor.app.telemetry.privacy.AppPrivacyReport
 import com.omnimonitor.app.telemetry.privacy.PrivacyAuditor
+import com.omnimonitor.app.telemetry.radio.LinkAndInterfaceSnapshot
+import com.omnimonitor.app.telemetry.radio.NetworkDeepTools
 import com.omnimonitor.app.telemetry.radio.RadioSnapshot
 import com.omnimonitor.app.telemetry.radio.RadioTelemetry
+import com.omnimonitor.app.telemetry.radio.RawDnsResult
+import com.omnimonitor.app.telemetry.radio.TlsCertReport
 import com.omnimonitor.app.telemetry.screentime.ScreenTimeSnapshot
 import com.omnimonitor.app.telemetry.screentime.ScreenTimeTelemetry
 import com.omnimonitor.app.telemetry.sensors.SensorReading
@@ -99,6 +103,9 @@ data class OmniUiState(
     val notifications: List<NotificationEvent> = emptyList(),
     val persistedNotifications: List<NotificationRecordEntity> = emptyList(),
     val radio: RadioSnapshot = RadioSnapshot(),
+    val linkAndInterfaces: LinkAndInterfaceSnapshot = LinkAndInterfaceSnapshot(),
+    val rawDnsResult: RawDnsResult? = null,
+    val tlsCertReport: TlsCertReport? = null,
     val logs: List<LogEntry> = emptyList(),
     val sensors: List<SensorReading> = emptyList(),
     val sensorUtilities: SensorUtilitiesSnapshot = SensorUtilitiesSnapshot(),
@@ -192,9 +199,33 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     fun runInternetHealthCheck() {
         viewModelScope.launch(Dispatchers.IO) {
             val health = radioTelemetry.runInternetHealthCheck()
+            val linkInfo = NetworkDeepTools.inspectLinkAndInterfaces(context)
             _uiState.update { state ->
-                state.copy(radio = state.radio.copy(internetHealth = health))
+                state.copy(
+                    radio = state.radio.copy(internetHealth = health),
+                    linkAndInterfaces = linkInfo
+                )
             }
+        }
+    }
+
+    fun runRawDnsQuery(domain: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = NetworkDeepTools.queryRawDns(domain)
+            _uiState.update { it.copy(rawDnsResult = res) }
+        }
+    }
+
+    fun inspectTlsCertificate(host: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cert = NetworkDeepTools.inspectTlsCertificate(host)
+            _uiState.update { it.copy(tlsCertReport = cert) }
+        }
+    }
+
+    fun toggleBleScan() {
+        bluetoothRfTelemetry.toggleBleScan {
+            _uiState.update { it.copy(bluetoothRf = bluetoothRfTelemetry.sample()) }
         }
     }
 
@@ -227,7 +258,8 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             val screenTime = screenTimeTelemetry.collectLast24Hours()
             val hardware = hardwareTelemetry.collect()
             val bluetoothRf = bluetoothRfTelemetry.sample()
-            val gnss = gnssTelemetry.sample()
+            val gnss = gnssTelemetry.sample(_uiState.value.gnss.satellites)
+            val linkInfo = NetworkDeepTools.inspectLinkAndInterfaces(context)
 
             val ingested = timelineRepo.ingestUsageEventsSinceCheckpoint()
             telemetryIngestion.recordCoverage(
@@ -251,6 +283,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                     hardware = hardware,
                     bluetoothRf = bluetoothRf,
                     gnss = gnss,
+                    linkAndInterfaces = linkInfo,
                     timelineSummary = summary
                 )
             }
@@ -400,6 +433,13 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             db.sprint0Dao().observeBootSessions().collect { boots ->
                 _uiState.update { it.copy(bootSessions = boots) }
+            }
+        }
+        viewModelScope.launch {
+            gnssTelemetry.observeSatellites().collect { sats ->
+                _uiState.update { state ->
+                    state.copy(gnss = state.gnss.copy(satellites = sats))
+                }
             }
         }
     }

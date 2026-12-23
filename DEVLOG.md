@@ -261,3 +261,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `CommandPaletteDialog` + `CommandPaletteSearch` (`feature/search/CommandPaletteSheet.kt`) wired to the TopAppBar Search icon, searching all 14 categories, 4 hubs, and live `device_events`.
 - Added `pinnedRoutes` persistence in `DataPlanPreferences.kt` and rendered **Pinned to Today** cards on `TodayTabScreen`.
 - Added `CommandPaletteTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified live on Moto G34 5G with zero crashes.
+
+### 27. Deep Sprint 2 — Network Deep Tools, GNSS Skyplot & BLE Beacon Scanner
+- Added `NetworkDeepTools.kt`: `DnsResolver.rawQuery()`, live TLS/X.509 certificate inspector (`SSLSocket`), and `LinkProperties` / Private DNS / `NetworkInterface` reader.
+- Added `GnssTelemetry.observeSatellites()` (`GnssStatus.Callback`) and Compose `Canvas` **GNSS Satellite Skyplot** in `GnssScreen`.
+- Added `BLUETOOTH_SCAN` permission and explicit BLE Beacon Scanner in `BluetoothRfTelemetry.kt` & `BluetoothRfScreen`.
+- Added `NetworkDeepToolsTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified on Moto G34 5G with zero crashes.
