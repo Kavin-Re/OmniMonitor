@@ -1,21 +1,27 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.app.KeyguardManager
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import com.omnimonitor.app.MainActivity
 import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.entity.LockEventEntity
 import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 import com.omnimonitor.app.core.database.entity.LockRuleMemberEntity
+import com.omnimonitor.app.core.database.entity.LockTimerEntity
+import com.omnimonitor.app.core.database.entity.LockUsageJournalEntity
 import com.omnimonitor.app.telemetry.notifications.NotificationSnoozeRegistry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,6 +61,8 @@ object GameLockoutCoordinator {
 
     @Volatile
     private var lastGameActiveElapsedMs: Long = 0L
+
+    private val sentWarnings = mutableSetOf<String>()
 
     suspend fun ensureDefaultGamesPool(context: Context): LockRuleEntity {
         val dao = AppDatabase.getInstance(context).lockDao()
@@ -208,12 +216,12 @@ object GameLockoutCoordinator {
 
             val currentUsage = dao.getPoolUsage(rule.ruleId, cycleKey)
             val activeTimers = dao.getActiveTimers().filter { it.ruleId == rule.ruleId }
-            val hasActivePass = activeTimers.any {
-                (it.timerType == "PASS" || it.timerType == "BREAK_GLASS") && it.expiresAtUtc > nowUtc
-            }
+            activeTimers.filter { it.expiresAtUtc <= nowUtc }.forEach { dao.deactivateTimer(it.timerKey) }
+            val validTimers = activeTimers.filter { it.expiresAtUtc > nowUtc }
+            val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             if (hasActivePass) continue
 
-            val cooldownActive = activeTimers.any { it.timerType == "COOLDOWN" && it.expiresAtUtc > nowUtc }
+            val cooldownActive = validTimers.any { it.timerType == "COOLDOWN" }
             val gapSinceActive = if (lastGameActiveElapsedMs > 0L) (nowElapsed - lastGameActiveElapsedMs) else 0L
 
             val tickResult = SessionEnforcementEngine.evaluateTick(
@@ -240,8 +248,43 @@ object GameLockoutCoordinator {
                     updated.copy(saveGraceUsed = true)
                 } else updated
                 dao.upsertPoolUsage(withGraceFlag)
+                tickResult.triggeringPackage?.let { trigPkg ->
+                    dao.insertUsageJournal(
+                        LockUsageJournalEntity(
+                            ruleId = rule.ruleId,
+                            cycleKey = cycleKey,
+                            packageName = trigPkg,
+                            userSerial = ReinstallGuard.currentUserSerial(context),
+                            bootId = "runtime",
+                            startElapsedMs = (nowElapsed - deltaMs).coerceAtLeast(0L),
+                            endElapsedMs = nowElapsed,
+                            deltaMs = deltaMs,
+                            source = "TICK",
+                            recordedAtUtc = nowUtc
+                        )
+                    )
+                }
             } else if (tickResult.resetContinuousSession) {
                 continuousSessionMs = 0L
+            }
+
+            if (tickResult.startCooldown && rule.cooldownMinutes > 0) {
+                persistCooldownTimer(dao, rule, nowUtc, nowElapsed)
+            }
+
+            if (tickResult.warningMinutesLeft != null && tickResult.triggeringPackage != null) {
+                dispatchWarningOnce(
+                    context = context,
+                    dao = dao,
+                    nm = nm,
+                    ruleId = rule.ruleId,
+                    cycleKey = cycleKey,
+                    packageName = tickResult.triggeringPackage,
+                    minutesLeft = tickResult.warningMinutesLeft,
+                    suppressedByDnd = tickResult.action == EnforcementAction.WARNING_SUPPRESSED_PILL_ONLY,
+                    nowUtc = nowUtc,
+                    nowElapsed = nowElapsed
+                )
             }
 
             if (tickResult.triggeringPackage != null && tickResult.action != EnforcementAction.NONE) {
@@ -339,6 +382,93 @@ object GameLockoutCoordinator {
             )
         )
         return released
+    }
+
+    suspend fun persistCooldownTimer(
+        dao: LockDao,
+        rule: LockRuleEntity,
+        nowUtc: Long,
+        nowElapsed: Long
+    ) {
+        val cooldownMs = rule.cooldownMinutes.coerceAtLeast(1) * 60_000L
+        dao.upsertTimer(
+            LockTimerEntity(
+                timerKey = "${rule.ruleId}:COOLDOWN",
+                ruleId = rule.ruleId,
+                packageName = LockPolicyEngine.UNION_PACKAGE,
+                userSerial = LockPolicyEngine.UNION_USER_SERIAL,
+                timerType = "COOLDOWN",
+                startedAtUtc = nowUtc,
+                expiresAtUtc = nowUtc + cooldownMs,
+                lastActiveElapsedMs = nowElapsed,
+                bootId = "runtime",
+                active = true
+            )
+        )
+        dao.insertLockEvent(
+            LockEventEntity(
+                timestampUtc = nowUtc,
+                elapsedRealtimeMs = nowElapsed,
+                bootId = "runtime",
+                ruleId = rule.ruleId,
+                packageName = null,
+                userSerial = null,
+                eventType = "SESSION_COOLDOWN_STARTED",
+                detail = "Continuous session limit reached; cooldown ${rule.cooldownMinutes}m",
+                metadataJson = null
+            )
+        )
+    }
+
+    suspend fun dispatchWarningOnce(
+        context: Context?,
+        dao: LockDao,
+        nm: NotificationManager?,
+        ruleId: String,
+        cycleKey: String,
+        packageName: String,
+        minutesLeft: Int,
+        suppressedByDnd: Boolean,
+        nowUtc: Long,
+        nowElapsed: Long
+    ): Boolean {
+        val dedupKey = "$ruleId:$cycleKey:$minutesLeft"
+        if (!sentWarnings.add(dedupKey)) return false
+
+        if (suppressedByDnd) {
+            dao.insertLockEvent(
+                LockEventEntity(
+                    timestampUtc = nowUtc,
+                    elapsedRealtimeMs = nowElapsed,
+                    bootId = "runtime",
+                    ruleId = ruleId,
+                    packageName = packageName,
+                    userSerial = null,
+                    eventType = "WARNING_SUPPRESSED",
+                    detail = "${minutesLeft}m warning suppressed by DND (pill fallback)",
+                    metadataJson = null
+                )
+            )
+            return true
+        }
+
+        if (context != null && nm != null) {
+            val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            if (canNotify) {
+                nm.createNotificationChannel(
+                    NotificationChannel("omnimonitor_lockout_warnings", "Game Lock Warnings", NotificationManager.IMPORTANCE_DEFAULT)
+                )
+                val notif = NotificationCompat.Builder(context, "omnimonitor_lockout_warnings")
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    .setContentTitle("Game budget: $minutesLeft min left")
+                    .setContentText("Save your progress in $packageName before lockout.")
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(4200 + minutesLeft, notif)
+            }
+        }
+        return true
     }
 
     private fun queryLatestForegroundPackage(context: Context, nowUtc: Long): String? {
