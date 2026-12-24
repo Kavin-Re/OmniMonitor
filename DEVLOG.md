@@ -435,3 +435,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Replaced `Theme.kt` with `OmniColors`, `OmniSemanticColors` (`LocalOmniSemanticColors`), `OmniType` (`fontFeatureSettings = "tnum"`), `OmniShapes`, and `OmniMotion` (spatial & effects springs).
 - Added `OmniThemeMode` (`SYSTEM`, `LIGHT`, `CHARCOAL_DARK` `#0F1114` default, `AMOLED_DARK` `#000000` with softened `#E6E8EB` ink) and `useDynamicColor` to `DataPlanPreferences`, `OmniViewModel`, `MainActivity`, `LockedAppActivity`, and `SettingsScreen`.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 57. Section 8 U2 — Shared UI Kit & Charts v2
+- Added `OmniUiKit.kt`: `HeroMetricCard`, `BentoTile`, `GroupedSection`, `StatusPill` (`GOOD`/`WARNING`/`CRITICAL`/`INFO`/`MUTED`), `OmniEmptyState`, `SegmentedPillTabs`, `ProLineChart` (gradient area fill, gridlines, min/max readout, interactive drag/tap crosshair with `TextHandleMove` haptics), and `SquarifiedTreemap` (`computeSquarifiedLayout` Bruls-Huizing-van Wijk algorithm).
+- Added `SquarifiedTreemapTest.kt` verifying area conservation, bounds, and zero/empty handling.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
