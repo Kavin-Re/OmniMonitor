@@ -324,6 +324,12 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `OmniDeviceAdminReceiver.kt` + `omni_device_admin.xml` and registered both receivers in `AndroidManifest.xml`.
 - Added `ReinstallGuardTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 39. Sprint B1 — Icons, Scrubbable Charts, Tap-to-Zoom Treemap, Self-Crash Guard & Encrypted AEAD Backup
+- Added `AppIconCache.kt` (8 MB byte-bounded `LruCache` + `AdaptiveIconDrawable` / `monochrome` layer support on API 33+).
+- Added `InteractiveCharts.kt` (`ScrubbableLineChart` with horizontal drag scrubbing + `TapToZoomTreemap` with breadcrumb zoom-out).
+- Added `SelfCrashGuard.kt` (3-crashes-in-60s Safe Mode detector), `EncryptedBackupEngine.kt` (PBKDF2WithHmacSHA256 + chunked 64 KB AES-256-GCM AEAD + `sqlite_master` header verification), and `SetupWizardScreen.kt`.
+- Added `SprintB1Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
 - [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
@@ -332,3 +338,4 @@ All architectural decisions, environment setups, builds, and code changes are re
 - [ ] Pass 7A Slice D (`SessionEnforcementEngine`, `pm suspend` journal, PiP app-op restore, Notification snooze) — Moto G34 5G verification
 - [ ] Pass 7A Slice E (`LockoutScreen`, `Release All OmniMonitor Locks`, ADB Recovery Sheet, `LockoutTileService`, `FLAG_SECURE`) — Moto G34 5G verification before enabling Strict Mode
 - [ ] Pass 7B (`PackageChangeReceiver`, `OmniDeviceAdminReceiver`, `ProtectionHealthMonitor`) — Moto G34 5G verification
+- [ ] Sprint B1 (`AppIconCache`, `InteractiveCharts`, `SelfCrashGuard`, `EncryptedBackupEngine`, `SetupWizardScreen`) — Moto G34 5G verification
