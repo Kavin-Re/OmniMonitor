@@ -594,3 +594,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 ### 81. User-Chosen Extra-Time Duration Picker
 - Added `+5m`, `+10m`, `+15m`, `+30m`, `+60m` duration chips in `ChildMySpaceScreen.kt` ("Ask for Extra Time") and `+5m`, `+10m`, `+15m`, `+30m` chips in `LockedAppActivity.kt`, passing the selected `askMinutes` into `ParentCommandEngine.buildSignedRequest(...)` and `ShareLinkUtils.shareTokenLink(...)`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 82. Harmonization UX: Privacy Promise, Trust Ladder & Counter +5m
+- Added "Trust Ladder & Privacy Promise" card in `ChildMySpaceScreen.kt` (`My Plan` tab) showing current `TrustTier`, the shared `parentPledge`, and explicit privacy boundaries.
+- Added `Counter +5m` wrap-up pass action and calm `Later` option on incoming time requests in `LockoutScreen.kt`, and reframed stale heartbeat copy to non-accusatory diagnostic wording ("Sync paused — battery saver, offline, or guard stopped").
+- Updated `TrustTier.TRANSITIONAL` description in `FamilyTrustAndPairing.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

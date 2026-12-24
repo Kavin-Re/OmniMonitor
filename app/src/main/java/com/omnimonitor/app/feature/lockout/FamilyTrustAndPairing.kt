@@ -5,7 +5,7 @@ import java.security.MessageDigest
 
 enum class TrustTier(val label: String, val description: String) {
     GUIDED("Guided", "Shared daily cap with gentle 10m/5m wind-down reminders."),
-    TRANSITIONAL("Transitional", "Flexible schedule split + Flex Pause banking."),
+    TRANSITIONAL("Transitional", "Flexible schedule split + Mindful Pause."),
     AUTONOMOUS("Autonomous", "Self-managed daily budget with monthly check-ins.")
 }
 

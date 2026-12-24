@@ -924,9 +924,24 @@ fun LockoutRoute(
                                             statusMessage = "Approved +${mins}m (queued for Wi-Fi & QR ready)."
                                         }) { Text("Approve +${scannedChildRequest!!.requestedMinutes}m") }
                                         OutlinedButton(onClick = {
+                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                            val tok = ParentCommandEngine.signCommand(
+                                                TotpEngine.decodeBase32(b),
+                                                ParentCommandType.GRANT_PASS,
+                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                5,
+                                                ParentCommandEngine.nextParentSequence(context),
+                                                TrustedTimeClock.now().trustedUtcMs
+                                            ).toTokenString()
+                                            generatedCommandToken = tok
+                                            P2pSyncQueue.enqueue(context, tok)
+                                            scannedChildRequest = null
+                                            statusMessage = "Counter-offered +5m wrap-up pass (queued & QR ready)."
+                                        }) { Text("Counter +5m") }
+                                        OutlinedButton(onClick = {
                                             scannedChildRequest = null
                                             statusMessage = "Deferred request — talk later."
-                                        }) { Text("Dismiss") }
+                                        }) { Text("Later") }
                                     }
                                 }
                                 val b32 = ParentCommandEngine.getPairedSecretBase32(context)
@@ -1086,7 +1101,7 @@ fun LockoutRoute(
                             if (pairedAgeMin != null) {
                                 StatusPill(
                                     text = if (pairedAgeMin >= 30L) {
-                                        "Heartbeat stale (${pairedAgeMin}m ago) — check if guard was stopped"
+                                        "Sync paused (${pairedAgeMin}m ago) — battery saver, offline, or guard stopped"
                                     } else {
                                         "Guard active (${pairedAgeMin}m ago)"
                                     },

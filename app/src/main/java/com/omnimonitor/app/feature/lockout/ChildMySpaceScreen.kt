@@ -393,6 +393,31 @@ fun ChildMySpaceScreen(
                     }
 
                     item {
+                        val agreement = remember { FamilyTrustAndPairing.loadAgreement(context) }
+                        GroupedSection(title = "Trust Ladder & Privacy Promise") {
+                            StatusPill(
+                                text = "Stage: ${agreement.trustTier.label}",
+                                tone = StatusTone.INFO
+                            )
+                            Text(
+                                text = agreement.trustTier.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Shared Pledge: \"${agreement.parentPledge}\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Privacy Promise: OmniMonitor only tracks your agreed game pool and Night Quiet. It never reads messages, DMs, photos, or schoolwork.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    item {
                         var restrictedLabels by remember { mutableStateOf<List<String>>(emptyList()) }
                         var statusQrToken by remember { mutableStateOf<String?>(null) }
                         LaunchedEffect(mainRule) {
