@@ -120,6 +120,7 @@ class LockedAppActivity : ComponentActivity() {
                 var feedback by remember { mutableStateOf<String?>(null) }
                 var showPassScanner by remember { mutableStateOf(false) }
                 var askQrToken by remember { mutableStateOf<String?>(null) }
+                var askMinutes by remember { mutableIntStateOf(15) }
                 var countdownSec by remember { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
                 val sem = LocalOmniSemanticColors.current
 
@@ -308,6 +309,19 @@ class LockedAppActivity : ComponentActivity() {
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(5, 10, 15, 30).forEach { mins ->
+                                        androidx.compose.material3.FilterChip(
+                                            selected = askMinutes == mins,
+                                            onClick = { askMinutes = mins },
+                                            label = { Text("+${mins}m") },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     OutlinedButton(
@@ -319,24 +333,24 @@ class LockedAppActivity : ComponentActivity() {
                                     OutlinedButton(
                                         onClick = {
                                             val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                            val req = ParentCommandEngine.buildSignedRequest(applicationContext, 15, "Extra time for $appLabel", nowUtc)
+                                            val req = ParentCommandEngine.buildSignedRequest(applicationContext, askMinutes, "Extra time for $appLabel", nowUtc)
                                             if (req != null) {
                                                 P2pSyncQueue.enqueue(applicationContext, req)
                                                 askQrToken = req
-                                                feedback = "Request queued & QR ready for Primary Phone."
+                                                feedback = "Requested +${askMinutes}m — queued & QR ready for Primary Phone."
                                             } else {
                                                 feedback = "Ask Primary Phone for their 6-digit code."
                                             }
                                         },
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text("Ask +15m")
+                                        Text("Ask +${askMinutes}m")
                                     }
                                 }
                                 if (askQrToken != null) {
                                     OutlinedButton(
                                         onClick = {
-                                            ShareLinkUtils.shareTokenLink(applicationContext, "OmniMonitor Time Request (+15m)", askQrToken!!)
+                                            ShareLinkUtils.shareTokenLink(applicationContext, "OmniMonitor Time Request (+${askMinutes}m)", askQrToken!!)
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("Share Link via WhatsApp / SMS") }

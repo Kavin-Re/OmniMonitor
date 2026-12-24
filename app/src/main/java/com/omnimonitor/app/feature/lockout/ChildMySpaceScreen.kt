@@ -118,6 +118,7 @@ fun ChildMySpaceScreen(
     var windDownChoice by remember { mutableIntStateOf(prefs.getInt("wind_down_min", 5)) }
     var splitChoice by remember { mutableStateOf(prefs.getString("split_choice", "Balanced") ?: "Balanced") }
     var askReason by remember { mutableStateOf("Finishing match") }
+    var askMinutes by remember { mutableIntStateOf(15) }
     var askResult by remember { mutableStateOf<String?>(null) }
     var askQrPayload by remember { mutableStateOf<String?>(null) }
     var showChildScanner by remember { mutableStateOf(false) }
@@ -433,12 +434,21 @@ fun ChildMySpaceScreen(
                 // TAB 2: ASK / STYLE
                 2 -> {
                     item {
-                        GroupedSection(title = "Ask for +15 Minutes") {
+                        GroupedSection(title = "Ask for Extra Time") {
                             Text(
-                                text = "Send a quick, polite request to your parent for extra time.",
+                                text = "Choose how much time you need and send a polite request.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(5, 10, 15, 30, 60).forEach { mins ->
+                                    FilterChip(
+                                        selected = askMinutes == mins,
+                                        onClick = { askMinutes = mins },
+                                        label = { Text("+${mins}m") }
+                                    )
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("Finishing match", "With friends", "Break time").forEach { r ->
                                     FilterChip(
@@ -455,18 +465,18 @@ fun ChildMySpaceScreen(
                                 Button(
                                     onClick = {
                                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                        val req = ParentCommandEngine.buildSignedRequest(context, 15, askReason, nowUtc)
+                                        val req = ParentCommandEngine.buildSignedRequest(context, askMinutes, askReason, nowUtc)
                                         askQrPayload = req
                                         if (req != null) P2pSyncQueue.enqueue(context, req)
                                         askResult = if (req != null) {
-                                            "Request queued for Wi-Fi & QR ready."
+                                            "Requested +${askMinutes}m — queued for Wi-Fi & QR ready."
                                         } else {
-                                            "Request noted ($askReason) — ask your primary phone for their 6-digit code."
+                                            "Request noted (+${askMinutes}m, $askReason) — ask your primary phone for their 6-digit code."
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Ask for 15m")
+                                    Text("Ask for ${askMinutes}m")
                                 }
                                 OutlinedButton(
                                     onClick = { showChildScanner = true },
@@ -478,13 +488,13 @@ fun ChildMySpaceScreen(
                             if (askQrPayload != null) {
                                 OutlinedButton(
                                     onClick = {
-                                        ShareLinkUtils.shareTokenLink(context, "OmniMonitor Time Request (+15m)", askQrPayload!!)
+                                        ShareLinkUtils.shareTokenLink(context, "OmniMonitor Time Request (+${askMinutes}m)", askQrPayload!!)
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) { Text("Share Link via WhatsApp / SMS") }
                                 QrCodeCard(
                                     payload = askQrPayload!!,
-                                    label = "Parent scans this to respond (+15m / +5m)",
+                                    label = "Primary Phone scans to respond (+${askMinutes}m)",
                                     sizeDp = 160.dp
                                 )
                             }

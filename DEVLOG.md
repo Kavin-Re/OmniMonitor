@@ -590,3 +590,7 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Fixed `LockedAppActivity.kt` to clear `GameLockoutCoordinator.currentlyLockedPackages` and run `tickEnforcement()` immediately on valid TOTP or Pass QR unlock before calling `finish()`.
 - Updated `ChildMySpaceScreen.kt` to poll live `poolUsage` every 10s, display real `Night Quiet` vs `Ready` status instead of the cosmetic `flexPaused` toggle, and clean up remaining `"Parent"` labels to `"Primary Phone"`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 81. User-Chosen Extra-Time Duration Picker
+- Added `+5m`, `+10m`, `+15m`, `+30m`, `+60m` duration chips in `ChildMySpaceScreen.kt` ("Ask for Extra Time") and `+5m`, `+10m`, `+15m`, `+30m` chips in `LockedAppActivity.kt`, passing the selected `askMinutes` into `ParentCommandEngine.buildSignedRequest(...)` and `ShareLinkUtils.shareTokenLink(...)`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
