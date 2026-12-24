@@ -7,17 +7,31 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.omnimonitor.app.MainActivity
+import com.omnimonitor.app.core.database.AppDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class LockoutTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
-        qsTile?.apply {
-            state = Tile.STATE_ACTIVE
-            label = "Game Lock"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                subtitle = "OmniMonitor"
+        CoroutineScope(Dispatchers.IO).launch {
+            val enabled = runCatching {
+                AppDatabase.getInstance(applicationContext).lockDao().getEnabledRules().isNotEmpty()
+            }.getOrDefault(false)
+            val lockedCount = GameLockoutCoordinator.currentlyLockedPackages.size
+            qsTile?.apply {
+                state = if (enabled) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+                label = "Game Lock"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    subtitle = when {
+                        lockedCount > 0 -> "$lockedCount locked"
+                        enabled -> "Active"
+                        else -> "Paused"
+                    }
+                }
+                updateTile()
             }
-            updateTile()
         }
     }
 

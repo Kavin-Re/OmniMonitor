@@ -6,6 +6,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 data class UrlMatchObservation(
     val browserPackage: String,
@@ -43,9 +44,42 @@ object UrlBarGamingWatcher {
 }
 
 class UrlBarGamingWatcherService : AccessibilityService() {
+    private var lastTamperLogMs: Long = 0L
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
+
+        if (pkg == "com.android.settings" && GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty()) {
+            val text = event.text.joinToString(" ")
+            if (text.contains("OmniMonitor", ignoreCase = true) ||
+                text.contains("Accessibility", ignoreCase = true) ||
+                text.contains("Usage access", ignoreCase = true)
+            ) {
+                val now = System.currentTimeMillis()
+                if (now - lastTamperLogMs > 60_000L) {
+                    lastTamperLogMs = now
+                    val appCtx = applicationContext
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        runCatching {
+                            com.omnimonitor.app.core.database.AppDatabase.getInstance(appCtx).lockDao().insertLockEvent(
+                                com.omnimonitor.app.core.database.entity.LockEventEntity(
+                                    timestampUtc = now,
+                                    elapsedRealtimeMs = android.os.SystemClock.elapsedRealtime(),
+                                    bootId = "runtime",
+                                    ruleId = null,
+                                    packageName = pkg,
+                                    userSerial = 0,
+                                    eventType = "TAMPER_ATTEMPT_DETECTED",
+                                    detail = "Settings opened for OmniMonitor/Accessibility while locked",
+                                    metadataJson = null
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             UrlBarGamingWatcher.shouldInterceptPackage(
