@@ -96,6 +96,7 @@ private sealed class TopTab(
 
 class MainActivity : ComponentActivity() {
     private var pendingRoute by mutableStateOf<String?>(null)
+    private var pendingSyncToken by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,6 +106,7 @@ class MainActivity : ComponentActivity() {
         com.omnimonitor.app.core.shortcuts.OmniShortcuts.publish(applicationContext)
         com.omnimonitor.app.core.notifications.OmniNotificationRouter.ensureChannels(applicationContext)
         pendingRoute = intent?.getStringExtra("navigate_to")
+        pendingSyncToken = com.omnimonitor.app.feature.lockout.ShareLinkUtils.extractTokenFromUri(intent?.data)
         setContent {
             val vm: OmniViewModel = viewModel()
             val rootState by vm.uiState.collectAsStateWithLifecycle()
@@ -115,6 +117,37 @@ class MainActivity : ComponentActivity() {
                 )
             }
             var lockError by remember { mutableStateOf<String?>(null) }
+            var syncBanner by remember { mutableStateOf<String?>(null) }
+
+            androidx.compose.runtime.LaunchedEffect(pendingSyncToken) {
+                val tok = pendingSyncToken ?: return@LaunchedEffect
+                val dao = com.omnimonitor.app.core.database.AppDatabase.getInstance(applicationContext).lockDao()
+                val nowUtc = com.omnimonitor.app.feature.lockout.TrustedTimeClock.now().trustedUtcMs
+                val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler.handleScannedPayload(
+                        applicationContext, dao, tok, nowUtc
+                    )
+                }
+                syncBanner = when (outcome) {
+                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.Paired -> outcome.message
+                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.CommandApplied -> outcome.message
+                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.ChildRequestReceived ->
+                        "Time request: +${outcome.request.requestedMinutes}m (${outcome.request.reason})"
+                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.Rejected -> outcome.reason
+                }
+                pendingSyncToken = null
+            }
+
+            if (syncBanner != null) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { syncBanner = null },
+                    title = { Text("Family Sync") },
+                    text = { Text(syncBanner!!) },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = { syncBanner = null }) { Text("OK") }
+                    }
+                )
+            }
 
             androidx.compose.runtime.LaunchedEffect(appUnlocked) {
                 if (!appUnlocked) {
@@ -167,6 +200,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingRoute = intent.getStringExtra("navigate_to")
+        com.omnimonitor.app.feature.lockout.ShareLinkUtils.extractTokenFromUri(intent.data)?.let {
+            pendingSyncToken = it
+        }
     }
 }
 
@@ -195,11 +231,26 @@ fun OmniMonitorApp(
     val currentRoute = currentDestination?.route ?: TopTab.Today.route
 
     val context = androidx.compose.ui.platform.LocalContext.current
-    val initialChildRestricted = remember {
-        com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
-            com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(context),
-            com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(context)
+    var initialChildRestricted by remember {
+        mutableStateOf(
+            com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
+                com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(context),
+                com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(context)
+            )
         )
+    }
+    androidx.compose.runtime.DisposableEffect(context) {
+        val prefs = context.getSharedPreferences("omnimonitor_parent_child", android.content.Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "role") {
+                initialChildRestricted = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
+                    com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(context),
+                    com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(context)
+                )
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     var parentSessionUnlocked by remember { mutableStateOf(false) }
 

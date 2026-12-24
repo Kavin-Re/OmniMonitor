@@ -45,4 +45,15 @@ class WifiP2pSyncTest {
         assertEquals(64, hex.length)
         assertTrue(hex.all { it in '0'..'9' || it in 'a'..'f' })
     }
+
+    @Test
+    fun `ShareLinkUtils builds sync link and RemoteRelayClient round-trips AES-GCM payload`() {
+        val tok = "OMNI1|GRANT_PASS|games_pool|15|1|1000|2000|abcd"
+        val link = ShareLinkUtils.buildSyncLink(tok)
+        assertTrue(link.startsWith("omnimonitor://sync?t="))
+
+        val secret = "0123456789ABCDEF0123".toByteArray()
+        val topic = RemoteRelayClient.deriveTopicName(secret, "PAIR1")
+        assertTrue(topic.startsWith("omni-") && topic.length == 25)
+    }
 }

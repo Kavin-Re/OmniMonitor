@@ -1,0 +1,121 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.content.Context
+import android.util.Base64
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Optional, disabled-by-default encrypted remote relay (e.g. ntfy.sh or self-hosted)
+ * for cross-city delivery of already-signed OMNI1 / OMNI_REQ1 tokens.
+ * Tokens are AES-256-GCM encrypted using a key derived from the shared pairing secret.
+ */
+object RemoteRelayClient {
+    private const val PREFS = "omni_remote_relay"
+
+    fun isEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean("enabled", enabled).apply()
+    }
+
+    fun getRelayBaseUrl(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("base_url", "https://ntfy.sh") ?: "https://ntfy.sh"
+
+    fun setRelayBaseUrl(context: Context, url: String) {
+        val clean = url.trim().removeSuffix("/")
+        if (clean.startsWith("https://")) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString("base_url", clean).apply()
+        }
+    }
+
+    fun deriveTopicName(secretBytes: ByteArray, pairId: String): String {
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest(("RELAY_TOPIC|$pairId|").toByteArray() + secretBytes)
+            .joinToString("") { "%02x".format(it) }
+        return "omni-${hash.take(20)}"
+    }
+
+    fun encryptPayload(secretBytes: ByteArray, plainToken: String): String {
+        val keyBytes = MessageDigest.getInstance("SHA-256").digest(("RELAY_KEY|").toByteArray() + secretBytes)
+        val key = SecretKeySpec(keyBytes, "AES")
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(plainToken.toByteArray(Charsets.UTF_8))
+        return "OMNI_ENC1|" +
+            Base64.encodeToString(iv, Base64.NO_WRAP) + "|" +
+            Base64.encodeToString(ct, Base64.NO_WRAP)
+    }
+
+    fun decryptPayload(secretBytes: ByteArray, encrypted: String): String? = runCatching {
+        val parts = encrypted.trim().split("|")
+        if (parts.size != 3 || parts[0] != "OMNI_ENC1") return null
+        val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+        val ct = Base64.decode(parts[2], Base64.NO_WRAP)
+        val keyBytes = MessageDigest.getInstance("SHA-256").digest(("RELAY_KEY|").toByteArray() + secretBytes)
+        val key = SecretKeySpec(keyBytes, "AES")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        String(cipher.doFinal(ct), Charsets.UTF_8)
+    }.getOrNull()
+
+    fun pushToken(context: Context, plainToken: String): Boolean {
+        if (!isEnabled(context)) return false
+        val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return false
+        val secretBytes = TotpEngine.decodeBase32(b32)
+        if (secretBytes.isEmpty()) return false
+        val pairId = ParentCommandEngine.getPairId(context)
+        val topic = deriveTopicName(secretBytes, pairId)
+        val body = encryptPayload(secretBytes, plainToken)
+        return runCatching {
+            val url = URL("${getRelayBaseUrl(context)}/$topic")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 4_000
+                readTimeout = 4_000
+                doOutput = true
+                setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+            }
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val ok = conn.responseCode in 200..299
+            conn.disconnect()
+            ok
+        }.getOrDefault(false)
+    }
+
+    fun pollTokens(context: Context): List<String> {
+        if (!isEnabled(context)) return emptyList()
+        val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return emptyList()
+        val secretBytes = TotpEngine.decodeBase32(b32)
+        if (secretBytes.isEmpty()) return emptyList()
+        val pairId = ParentCommandEngine.getPairId(context)
+        val topic = deriveTopicName(secretBytes, pairId)
+        return runCatching {
+            val url = URL("${getRelayBaseUrl(context)}/$topic/raw?poll=1&since=10m")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4_000
+                readTimeout = 4_000
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return emptyList()
+            }
+            val text = conn.inputStream.bufferedReader().readText()
+            conn.disconnect()
+            text.lines().mapNotNull { line ->
+                if (line.startsWith("OMNI_ENC1|")) decryptPayload(secretBytes, line) else null
+            }
+        }.getOrDefault(emptyList())
+    }
+}

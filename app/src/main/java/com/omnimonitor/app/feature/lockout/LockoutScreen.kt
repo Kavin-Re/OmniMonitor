@@ -866,6 +866,7 @@ fun LockoutRoute(
                                 value = pairedSecretInput,
                                 onValueChange = { pairedSecretInput = it },
                                 label = { Text("Shared Pairing Secret (Base32)") },
+                                readOnly = true,
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1036,11 +1037,16 @@ fun LockoutRoute(
                                         sizeDp = 160.dp
                                     )
                                     Text(generatedCommandToken!!, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                    OutlinedButton(onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("OmniMonitor Parent Command", generatedCommandToken))
-                                        statusMessage = "Copied signed command token."
-                                    }) { Text("Copy Command Token") }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = {
+                                            ShareLinkUtils.shareTokenLink(context, "OmniMonitor Family Pass", generatedCommandToken!!)
+                                        }) { Text("Share Link") }
+                                        OutlinedButton(onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("OmniMonitor Command", generatedCommandToken))
+                                            statusMessage = "Copied signed command token."
+                                        }) { Text("Copy Token") }
+                                    }
                                 }
 
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

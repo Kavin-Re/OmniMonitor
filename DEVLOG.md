@@ -503,7 +503,17 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added live 1-second TOTP countdown bar (`123 456` + `30s` progress bar) in Adult Parent Console, live 2-minute expiry countdown on `2-Min Pair Code` QR, and 1-tap `Scan & Child` onboarding button in `LockoutScreen.kt`.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
 
-PENDING DEVICE VERIFY:
+### 75. Root-Cause Bugfixes + Share Links (`omnimonitor://sync`) + Background Sync + Encrypted Relay
+- **Root-cause fixes found during audit:**
+  1. Added `android:launchMode="singleTop"` to `MainActivity` in `AndroidManifest.xml` so warm notifications, shortcuts, and deep links always route to `onNewIntent`.
+  2. Made `MainActivity` observe `omnimonitor_parent_child` `role` changes reactively so switching to `CHILD_MANAGED` enters `ChildMySpaceScreen` immediately without an app restart.
+  3. Fixed `WifiP2pSyncManager` stuck `running = true` state on discovery failure/retry, clean restart on repeated taps, and premature `P2pSyncQueue.clear()` before valid peer frame verification.
+  4. Made `Shared Pairing Secret (Base32)` `readOnly = true` in `LockoutScreen.kt` to prevent accidental keyboard focus or secret corruption.
+- **New low-friction mechanisms:**
+  - `ShareLinkUtils.kt` + `omnimonitor://sync?t=...` intent-filter in `AndroidManifest.xml` & `MainActivity.kt` + `Share Link` buttons in `LockoutScreen.kt`, `ChildMySpaceScreen.kt`, and `LockedAppActivity.kt`.
+  - Background Wi-Fi P2P sync & P1/P2 notification alerts inside `LiveMonitorService.kt`.
+  - Optional, disabled-by-default AES-256-GCM `RemoteRelayClient.kt` (customizable HTTPS/`ntfy.sh` relay) wired in `SettingsScreen.kt` and `P2pSyncQueue`.
+- Extended `WifiP2pSyncTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 - [x] Verified latest QR-enabled APK (`26f1abf`) on both Samsung Galaxy A23 (`RZ8T30YGA8Z`, Child, Android 14) and Moto G34 5G (`ZA222KLZL3`, Parent) with zero `AndroidRuntime:E` crashes; live CameraX QR scanner, torch, reticle, Device Admin, Accessibility Settings Guard, and permissions verified on `RZ8T30YGA8Z`.
 
 ### 68. Slice 1 — Neutralized User-Visible Family / Primary Phone Copy

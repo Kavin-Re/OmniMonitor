@@ -479,6 +479,12 @@ fun ChildMySpaceScreen(
                                 }
                             }
                             if (askQrPayload != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        ShareLinkUtils.shareTokenLink(context, "OmniMonitor Time Request (+15m)", askQrPayload!!)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Share Link via WhatsApp / SMS") }
                                 QrCodeCard(
                                     payload = askQrPayload!!,
                                     label = "Parent scans this to respond (+15m / +5m)",

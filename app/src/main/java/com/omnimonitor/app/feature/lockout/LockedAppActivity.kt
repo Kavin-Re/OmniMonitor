@@ -310,6 +310,12 @@ class LockedAppActivity : ComponentActivity() {
                                     }
                                 }
                                 if (askQrToken != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            ShareLinkUtils.shareTokenLink(applicationContext, "OmniMonitor Time Request (+15m)", askQrToken!!)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Share Link via WhatsApp / SMS") }
                                     QrCodeCard(
                                         payload = askQrToken!!,
                                         label = "Primary Phone scans this to approve",

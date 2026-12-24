@@ -87,6 +87,9 @@ object P2pSyncQueue {
             list.add(token)
             prefs.edit().putString("queued_lines", list.joinToString("\n")).apply()
         }
+        if (RemoteRelayClient.isEnabled(context)) {
+            Thread { runCatching { RemoteRelayClient.pushToken(context.applicationContext, token) } }.start()
+        }
     }
 
     fun peekAll(context: Context): List<String> {
@@ -125,7 +128,10 @@ class WifiP2pSyncManager(private val context: Context) {
             onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready (NSD unavailable)")
             return
         }
-        if (running.getAndSet(true)) return
+        if (running.get()) {
+            stopDiscovery()
+        }
+        running.set(true)
         if (executor.isShutdown) executor = Executors.newCachedThreadPool()
 
         val pairId = ParentCommandEngine.getPairId(context)
@@ -199,6 +205,7 @@ class WifiP2pSyncManager(private val context: Context) {
                 override fun onServiceLost(service: NsdServiceInfo) {}
                 override fun onDiscoveryStopped(serviceType: String) {}
                 override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    running.set(false)
                     onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready (Wi-Fi discovery $errorCode)")
                 }
                 override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
@@ -206,6 +213,7 @@ class WifiP2pSyncManager(private val context: Context) {
             discoveryListener = discListener
             nsdMgr.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discListener)
         }.onFailure {
+            running.set(false)
             onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready")
         }
     }
@@ -310,10 +318,10 @@ class WifiP2pSyncManager(private val context: Context) {
                         P2pSyncProtocol.decode(replyRaw)?.let { env ->
                             if (env.pairId == pairId) {
                                 processIncomingTokens(env.tokens, onStatusUpdated)
+                                P2pSyncQueue.clear(context)
                             }
                         }
                     }
-                    P2pSyncQueue.clear(context)
                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
                     val agr = FamilyTrustAndPairing.loadAgreement(context)
                     FamilyTrustAndPairing.saveAgreement(context, agr.copy(lastSyncedUtc = nowUtc))
@@ -338,9 +346,11 @@ class WifiP2pSyncManager(private val context: Context) {
             socket.use { sock ->
                 val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
                 val incomingRaw = readBoundedFrame(reader)
+                var validPeerFrame = false
                 if (incomingRaw != null) {
                     P2pSyncProtocol.decode(incomingRaw)?.let { env ->
                         if (env.pairId == pairId) {
+                            validPeerFrame = true
                             processIncomingTokens(env.tokens, onStatusUpdated)
                         }
                     }
@@ -351,7 +361,7 @@ class WifiP2pSyncManager(private val context: Context) {
                 writer.write(reply)
                 writer.write("\n")
                 writer.flush()
-                P2pSyncQueue.clear(context)
+                if (validPeerFrame) P2pSyncQueue.clear(context)
 
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 val agr = FamilyTrustAndPairing.loadAgreement(context)

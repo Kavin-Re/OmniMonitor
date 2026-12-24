@@ -32,6 +32,7 @@ import java.util.Locale
 class LiveMonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitorJob: Job? = null
+    private var p2pManager: com.omnimonitor.app.feature.lockout.WifiP2pSyncManager? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -46,6 +47,8 @@ class LiveMonitorService : Service() {
 
     override fun onDestroy() {
         _isRunning.value = false
+        p2pManager?.stopDiscovery()
+        p2pManager = null
         monitorJob?.cancel()
         scope.cancel()
         super.onDestroy()
@@ -111,6 +114,63 @@ class LiveMonitorService : Service() {
                 }
                 runCatching {
                     com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(applicationContext)
+                }
+                if (tickCount % 60 == 0 &&
+                    com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(applicationContext) != null
+                ) {
+                    runCatching {
+                        val mgr = p2pManager ?: com.omnimonitor.app.feature.lockout.WifiP2pSyncManager(applicationContext).also {
+                            p2pManager = it
+                        }
+                        mgr.startSyncSession(
+                            onState = { _, _ -> },
+                            onStatusUpdated = { msg ->
+                                com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+                                    context = applicationContext,
+                                    tier = com.omnimonitor.app.core.notifications.NotificationTier.P2_HEADS_UP,
+                                    dedupKey = "p2p_sync_$msg",
+                                    title = "Family Sync",
+                                    body = msg,
+                                    targetRoute = "lockout",
+                                    actionLabel = "Open",
+                                    cooldownMs = 10_000L
+                                )
+                            }
+                        )
+                    }
+                    if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(applicationContext)) {
+                        runCatching {
+                            val tokens = com.omnimonitor.app.feature.lockout.RemoteRelayClient.pollTokens(applicationContext)
+                            val lockDao = db.lockDao()
+                            val nowUtc = com.omnimonitor.app.feature.lockout.TrustedTimeClock.now().trustedUtcMs
+                            tokens.forEach { tok ->
+                                when (val out = com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler.handleScannedPayload(applicationContext, lockDao, tok, nowUtc)) {
+                                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.CommandApplied ->
+                                        com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+                                            context = applicationContext,
+                                            tier = com.omnimonitor.app.core.notifications.NotificationTier.P2_HEADS_UP,
+                                            dedupKey = "relay_${out.message}",
+                                            title = "Family Sync",
+                                            body = out.message,
+                                            targetRoute = "lockout",
+                                            cooldownMs = 10_000L
+                                        )
+                                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.ChildRequestReceived ->
+                                        com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+                                            context = applicationContext,
+                                            tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
+                                            dedupKey = "relay_req_${out.request.sequence}",
+                                            title = "Time Request: +${out.request.requestedMinutes}m",
+                                            body = out.request.reason,
+                                            targetRoute = "lockout",
+                                            actionLabel = "Respond",
+                                            cooldownMs = 10_000L
+                                        )
+                                    else -> {}
+                                }
+                            }
+                        }
+                    }
                 }
                 tickCount++
                 delay(1500L)

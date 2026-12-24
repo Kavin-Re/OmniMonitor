@@ -208,6 +208,24 @@ fun SettingsScreen(
                             }
                         )
                     }
+                    var relayEnabled by remember { mutableStateOf(com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(context)) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Encrypted Remote Relay (ntfy.sh)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Optional E2E-encrypted cross-city sync (off by default)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = relayEnabled,
+                            onCheckedChange = { on ->
+                                relayEnabled = on
+                                com.omnimonitor.app.feature.lockout.RemoteRelayClient.setEnabled(context, on)
+                            }
+                        )
+                    }
                 }
             }
         }
