@@ -11,11 +11,17 @@ import kotlinx.coroutines.launch
 data class UrlMatchObservation(
     val browserPackage: String,
     val matchedDomain: String,
-    val observedAtUtc: Long
-)
+    val observedAtUtc: Long,
+    val observedAtElapsedMs: Long = safeElapsedRealtime()
+) {
+    companion object {
+        internal fun safeElapsedRealtime(): Long =
+            runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+    }
+}
 
 object UrlBarGamingWatcher {
-    private val BROWSER_PACKAGES = setOf(
+    val BROWSER_PACKAGES = setOf(
         "com.android.chrome",
         "org.mozilla.firefox",
         "com.brave.browser",
@@ -28,13 +34,19 @@ object UrlBarGamingWatcher {
     private val _lastMatch = MutableStateFlow<UrlMatchObservation?>(null)
     val lastMatch: StateFlow<UrlMatchObservation?> = _lastMatch.asStateFlow()
 
-    fun inspectUrlText(browserPackage: String, text: CharSequence?, customDomains: Set<String> = emptySet()): UrlMatchObservation? {
+    fun inspectUrlText(
+        browserPackage: String,
+        text: CharSequence?,
+        customDomains: Set<String> = emptySet(),
+        elapsedMs: Long = UrlMatchObservation.safeElapsedRealtime()
+    ): UrlMatchObservation? {
         if (browserPackage !in BROWSER_PACKAGES || text.isNullOrBlank()) return null
         val matched = GamingDomainPack.matchesGamingDomain(text.toString(), customDomains) ?: return null
         return UrlMatchObservation(
             browserPackage = browserPackage,
             matchedDomain = matched,
-            observedAtUtc = System.currentTimeMillis()
+            observedAtUtc = System.currentTimeMillis(),
+            observedAtElapsedMs = elapsedMs
         ).also { _lastMatch.value = it }
     }
     fun shouldInterceptPackage(pkg: String, lockedPackages: Set<String>, drillMode: Boolean): Boolean {
@@ -122,8 +134,10 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             return
         }
 
-        val root = rootInActiveWindow ?: return
-        scanNodeForUrl(pkg, root)
+        if (pkg in UrlBarGamingWatcher.BROWSER_PACKAGES) {
+            val root = rootInActiveWindow ?: return
+            scanNodeForUrl(pkg, root)
+        }
     }
 
     private fun collectWindowText(node: AccessibilityNodeInfo, out: StringBuilder, depth: Int, limit: Int) {
@@ -140,10 +154,22 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     }
 
     private fun scanNodeForUrl(pkg: String, node: AccessibilityNodeInfo) {
-        val viewId = node.viewIdResourceName.orEmpty()
-        if (viewId.contains("url_bar") || viewId.contains("address") || viewId.contains("omnibox")) {
-            UrlBarGamingWatcher.inspectUrlText(pkg, node.text)
-            return
+        val viewId = node.viewIdResourceName.orEmpty().lowercase()
+        if (viewId.contains("url_bar") ||
+            viewId.contains("address") ||
+            viewId.contains("omnibox") ||
+            viewId.contains("location_bar") ||
+            viewId.contains("search_box")
+        ) {
+            val matched = UrlBarGamingWatcher.inspectUrlText(pkg, node.text)
+                ?: UrlBarGamingWatcher.inspectUrlText(pkg, node.contentDescription)
+            if (matched != null) {
+                val appCtx = applicationContext
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    runCatching { GameLockoutCoordinator.tickEnforcement(appCtx) }
+                }
+                return
+            }
         }
         for (i in 0 until node.childCount) {
             node.getChild(i)?.let { scanNodeForUrl(pkg, it) }

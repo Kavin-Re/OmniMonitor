@@ -336,7 +336,7 @@ object GameLockoutCoordinator {
         val urlMatch = UrlBarGamingWatcher.lastMatch.value
         val activeWebGameTag = if (urlMatch != null &&
             foregroundPkg == urlMatch.browserPackage &&
-            (nowUtc - urlMatch.observedAtUtc) in 0L..15_000L
+            (nowElapsed - urlMatch.observedAtElapsedMs) in 0L..15_000L
         ) {
             "webgame:${urlMatch.matchedDomain}"
         } else null

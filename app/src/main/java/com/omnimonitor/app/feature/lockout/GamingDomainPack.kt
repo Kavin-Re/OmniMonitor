@@ -31,6 +31,7 @@ object GamingDomainPack {
             .lowercase()
             .removePrefix("https://")
             .removePrefix("http://")
+            .substringBefore(" ")
             .substringBefore("/")
             .substringBefore("?")
             .substringBefore(":")

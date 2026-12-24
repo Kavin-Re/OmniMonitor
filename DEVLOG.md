@@ -578,3 +578,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Hardened `ChildModePolicy.kt` & `UrlBarGamingWatcher.kt` to inspect `rootInActiveWindow` text and intercept `com.android.packageinstaller` / `com.google.android.packageinstaller` / `com.samsung.android.packageinstaller` (when `omnimonitor` is shown), `com.samsung.android.securefolder`, and `secure folder` / `dual messenger` Settings sub-pages.
 - Added `ParentCommandEngine.getLastChildStatusAgeMinutes` and Guard Heartbeat Freshness / Stale `StatusPill` on the Primary Phone console in `LockoutScreen.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 79. Browser Game Blocking Fix (UrlBarGamingWatcher + Monotonic Matching)
+- Switched `UrlMatchObservation` & `GameLockoutCoordinator` web-game recency check from wall-clock `System.currentTimeMillis()` to monotonic `elapsedRealtime` (`observedAtElapsedMs`), fixing silent misses when wall clock is ahead of `TrustedTimeClock`.
+- Expanded `UrlBarGamingWatcher.scanNodeForUrl()` to check `location_bar` / `search_box` (Samsung Internet & Chrome) and `contentDescription`, guard on `pkg in BROWSER_PACKAGES`, and immediately trigger `GameLockoutCoordinator.tickEnforcement(...)`.
+- Updated `GamingDomainPack.matchesGamingDomain()` to strip trailing page titles after spaces (`substringBefore(" ")`).
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
