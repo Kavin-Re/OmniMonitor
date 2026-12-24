@@ -525,9 +525,12 @@ fun ChildMySpaceScreen(
                                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                         val req = ParentCommandEngine.buildSignedRequest(context, askMinutes, askReason, nowUtc)
                                         askQrPayload = req
-                                        if (req != null) P2pSyncQueue.enqueue(context, req)
+                                        if (req != null) {
+                                            P2pSyncQueue.enqueue(context, req)
+                                            WifiP2pSyncManager.triggerImmediateFlush(context)
+                                        }
                                         askResult = if (req != null) {
-                                            "Sent +${askMinutes}m — queued for Wi-Fi & QR ready."
+                                            "Sent +${askMinutes}m over Wi-Fi (QR also ready below)."
                                         } else {
                                             "Ready (+${askMinutes}m) — enter Primary Phone's 6-digit code."
                                         }

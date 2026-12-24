@@ -42,6 +42,18 @@ class LiveMonitorService : Service() {
         startForegroundNotification()
         startLoop()
         _isRunning.value = true
+        if (intent?.action == ACTION_FLUSH_P2P &&
+            com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(applicationContext) != null
+        ) {
+            scope.launch {
+                runCatching {
+                    val mgr = p2pManager ?: com.omnimonitor.app.feature.lockout.WifiP2pSyncManager(applicationContext).also {
+                        p2pManager = it
+                    }
+                    mgr.startSyncSession(onState = { _, _ -> })
+                }
+            }
+        }
         return START_STICKY
     }
 
@@ -155,17 +167,18 @@ class LiveMonitorService : Service() {
                                             targetRoute = "lockout",
                                             cooldownMs = 10_000L
                                         )
-                                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.ChildRequestReceived ->
-                                        com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
-                                            context = applicationContext,
-                                            tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
-                                            dedupKey = "relay_req_${out.request.sequence}",
-                                            title = "Time Request: +${out.request.requestedMinutes}m",
-                                            body = out.request.reason,
-                                            targetRoute = "lockout",
-                                            actionLabel = "Respond",
-                                            cooldownMs = 10_000L
+                                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.ChildRequestReceived -> {
+                                        com.omnimonitor.app.feature.lockout.ParentCommandEngine.savePendingChildRequest(
+                                            applicationContext,
+                                            out.request
                                         )
+                                        com.omnimonitor.app.core.notifications.OmniNotificationRouter.postTimeRequestWithActions(
+                                            context = applicationContext,
+                                            sequence = out.request.sequence,
+                                            requestedMinutes = out.request.requestedMinutes,
+                                            reason = out.request.reason
+                                        )
+                                    }
                                     else -> {}
                                 }
                             }
@@ -198,6 +211,7 @@ class LiveMonitorService : Service() {
     companion object {
         const val ACTION_START = "com.omnimonitor.app.LIVE_START"
         const val ACTION_STOP = "com.omnimonitor.app.LIVE_STOP"
+        const val ACTION_FLUSH_P2P = "com.omnimonitor.app.LIVE_FLUSH_P2P"
         private const val CHANNEL_ID = "omnimonitor_live"
         private const val NOTIF_ID = 4201
 

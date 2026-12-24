@@ -409,6 +409,65 @@ object ParentCommandEngine {
         return csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
     }
 
+    fun savePendingChildRequest(context: Context, req: SignedChildRequest) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("pending_req_pair_id", req.pairId)
+            .putInt("pending_req_minutes", req.requestedMinutes)
+            .putString("pending_req_reason", req.reason)
+            .putLong("pending_req_seq", req.sequence)
+            .putLong("pending_req_issued", req.issuedAtUtc)
+            .putString("pending_req_sig", req.signatureHex)
+            .apply()
+    }
+
+    fun getPendingChildRequest(context: Context): SignedChildRequest? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val mins = prefs.getInt("pending_req_minutes", 0)
+        if (mins <= 0) return null
+        val issued = prefs.getLong("pending_req_issued", 0L)
+        if (System.currentTimeMillis() - issued > 2 * 3_600_000L) {
+            clearPendingChildRequest(context)
+            return null
+        }
+        return SignedChildRequest(
+            pairId = prefs.getString("pending_req_pair_id", "") ?: "",
+            requestedMinutes = mins,
+            reason = prefs.getString("pending_req_reason", "Extra time") ?: "Extra time",
+            sequence = prefs.getLong("pending_req_seq", 0L),
+            issuedAtUtc = issued,
+            signatureHex = prefs.getString("pending_req_sig", "") ?: ""
+        )
+    }
+
+    fun clearPendingChildRequest(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("pending_req_pair_id")
+            .remove("pending_req_minutes")
+            .remove("pending_req_reason")
+            .remove("pending_req_seq")
+            .remove("pending_req_issued")
+            .remove("pending_req_sig")
+            .apply()
+    }
+
+    fun grantExtraTimeFromPrimary(context: Context, minutes: Int): String? {
+        val b32 = getPairedSecretBase32(context) ?: return null
+        val secretBytes = TotpEngine.decodeBase32(b32)
+        if (secretBytes.isEmpty()) return null
+        val tok = signCommand(
+            secretBytes = secretBytes,
+            type = ParentCommandType.GRANT_PASS,
+            ruleId = GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+            valueMinutes = minutes.coerceIn(1, 240),
+            sequence = nextParentSequence(context),
+            issuedAtUtc = TrustedTimeClock.now().trustedUtcMs
+        ).toTokenString()
+        P2pSyncQueue.enqueue(context, tok)
+        clearPendingChildRequest(context)
+        WifiP2pSyncManager.triggerImmediateFlush(context)
+        return tok
+    }
+
     private fun getOrCreateKeystoreKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {

@@ -117,6 +117,11 @@ class MainActivity : ComponentActivity() {
                     com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.activateChildProtectionDefaults(applicationContext)
                 }
             }
+        } else if (com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext) ==
+            com.omnimonitor.app.feature.lockout.DeviceRole.ADULT_PARENT &&
+            com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(applicationContext) != null
+        ) {
+            com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.startEnforcementService(applicationContext)
         }
         pendingRoute = intent?.getStringExtra("navigate_to")
         pendingSyncToken = com.omnimonitor.app.feature.lockout.ShareLinkUtils.extractTokenFromUri(intent?.data)

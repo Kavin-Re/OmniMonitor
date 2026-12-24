@@ -111,4 +111,72 @@ object OmniNotificationRouter {
         NotificationManagerCompat.from(context).notify(notificationId, builder.build())
         return true
     }
+
+    fun postTimeRequestWithActions(
+        context: Context,
+        sequence: Long,
+        requestedMinutes: Int,
+        reason: String
+    ): Boolean {
+        val dedupKey = "time_req_$sequence"
+        if (!shouldNotify(dedupKey, 5_000L)) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return false
+            }
+        }
+        ensureChannels(context)
+        val notifId = dedupKey.hashCode()
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("navigate_to", "lockout")
+        }
+        val tapPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val approveIntent = Intent(context, com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver::class.java).apply {
+            action = com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver.ACTION_APPROVE_TIME
+            putExtra(com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver.EXTRA_MINUTES, requestedMinutes)
+            putExtra(com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+        }
+        val approvePi = PendingIntent.getBroadcast(
+            context,
+            notifId + 1,
+            approveIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val counterIntent = Intent(context, com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver::class.java).apply {
+            action = com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver.ACTION_APPROVE_TIME
+            putExtra(com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver.EXTRA_MINUTES, 5)
+            putExtra(com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+        }
+        val counterPi = PendingIntent.getBroadcast(
+            context,
+            notifId + 2,
+            counterIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val tier = NotificationTier.P1_ACTION_REQUIRED
+        val builder = NotificationCompat.Builder(context, tier.channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Extra Time Request: +${requestedMinutes}m")
+            .setContentText(reason)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$reason — tap Approve to send over Wi-Fi."))
+            .setGroup(tier.groupKey)
+            .setAutoCancel(true)
+            .setContentIntent(tapPi)
+            .addAction(0, "Approve +${requestedMinutes}m", approvePi)
+        if (requestedMinutes > 5) {
+            builder.addAction(0, "Give +5m", counterPi)
+        }
+        NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        return true
+    }
 }

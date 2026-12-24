@@ -616,3 +616,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Simplified `ChildMySpaceScreen.kt` ("Need More Time?") & `LockedAppActivity.kt` to a single-row `+5m` / `+15m` / `+30m` / `+60m` selector + `Send +Xm`, tucking the `-5m`/`+5m` custom stepper and note chips behind `Custom minutes or note ▾`.
 - Simplified `LockoutScreen.kt` (`Primary Phone Console`) to Pass Code + 1-Tap Grant (`+5m`/`+15m`/`+30m`/`+60m`), tucking `Daily Cap`, `Lock Now`, and `Unlock All` behind `More controls ▾`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 86. Zero-QR Home Wi-Fi Request & 1-Tap Notification Approve
+- Auto-started `LiveMonitorService` for paired `ADULT_PARENT` devices in `MainActivity.kt` and added `LiveMonitorService.ACTION_FLUSH_P2P` + `WifiP2pSyncManager.triggerImmediateFlush(context)` so requests and grants flush immediately over home Wi-Fi.
+- Added `ParentCommandEngine.savePendingChildRequest` / `getPendingChildRequest` / `clearPendingChildRequest` / `grantExtraTimeFromPrimary`, `TimeRequestActionReceiver`, and `OmniNotificationRouter.postTimeRequestWithActions(...)` with inline **Approve +Xm** and **Give +5m** notification buttons on the Primary Phone.
+- Updated `LockedAppActivity.kt` to poll Room every 2s for incoming Wi-Fi/Relay passes and auto-unlock without scanning QR codes.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

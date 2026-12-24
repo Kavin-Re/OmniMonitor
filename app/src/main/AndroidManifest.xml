@@ -232,5 +232,10 @@
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
             </intent-filter>
         </receiver>
+
+        <!-- 1-Tap Notification Approve for Family Time Requests -->
+        <receiver
+            android:name=".feature.lockout.TimeRequestActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

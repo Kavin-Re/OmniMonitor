@@ -477,8 +477,16 @@ class WifiP2pSyncManager(private val context: Context) {
             tokens.forEach { tok ->
                 when (val outcome = QrPairingAndCommandHandler.handleScannedPayload(context, dao, tok, nowUtc)) {
                     is QrFamilyOutcome.CommandApplied -> onStatusUpdated(outcome.message)
-                    is QrFamilyOutcome.ChildRequestReceived ->
+                    is QrFamilyOutcome.ChildRequestReceived -> {
+                        ParentCommandEngine.savePendingChildRequest(context, outcome.request)
+                        com.omnimonitor.app.core.notifications.OmniNotificationRouter.postTimeRequestWithActions(
+                            context = context,
+                            sequence = outcome.request.sequence,
+                            requestedMinutes = outcome.request.requestedMinutes,
+                            reason = outcome.request.reason
+                        )
                         onStatusUpdated("Time request: +${outcome.request.requestedMinutes}m (${outcome.request.reason})")
+                    }
                     else -> {}
                 }
             }
@@ -509,6 +517,29 @@ class WifiP2pSyncManager(private val context: Context) {
     companion object {
         const val SERVICE_TYPE = "_omnimonitor._tcp."
         private const val TLS_KEY_ALIAS = "omni_p2p_tls_ec"
+
+        fun triggerImmediateFlush(context: Context) {
+            val appCtx = context.applicationContext
+            runCatching {
+                val svc = android.content.Intent(appCtx, com.omnimonitor.app.core.monitoring.LiveMonitorService::class.java).apply {
+                    action = com.omnimonitor.app.core.monitoring.LiveMonitorService.ACTION_FLUSH_P2P
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(svc)
+                } else {
+                    appCtx.startService(svc)
+                }
+            }.onFailure {
+                Thread {
+                    runCatching {
+                        val mgr = WifiP2pSyncManager(appCtx)
+                        mgr.startSyncSession(onState = { _, _ -> })
+                        Thread.sleep(8_000L)
+                        mgr.stopDiscovery()
+                    }
+                }.start()
+            }
+        }
 
         fun computeCertSha256Hex(certEncoded: ByteArray): String {
             return MessageDigest.getInstance("SHA-256")

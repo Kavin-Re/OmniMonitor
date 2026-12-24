@@ -146,6 +146,31 @@ class LockedAppActivity : ComponentActivity() {
                     }
                 }
 
+                // Auto-unlock as soon as a Wi-Fi / Relay pass arrives from the Primary Phone
+                LaunchedEffect(ruleId, isMindfulPause) {
+                    if (isMindfulPause) return@LaunchedEffect
+                    val dao = AppDatabase.getInstance(applicationContext).lockDao()
+                    while (true) {
+                        delay(2_000L)
+                        val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                        val activePass = withContext(Dispatchers.IO) {
+                            dao.getActiveTimers().any {
+                                it.ruleId == ruleId &&
+                                    it.expiresAtUtc > nowUtc &&
+                                    (it.timerType == "PASS" || it.timerType == "BREAK_GLASS")
+                            }
+                        }
+                        if (activePass) {
+                            withContext(Dispatchers.IO) {
+                                GameLockoutCoordinator.currentlyLockedPackages = emptySet()
+                                GameLockoutCoordinator.tickEnforcement(applicationContext)
+                            }
+                            finish()
+                            break
+                        }
+                    }
+                }
+
                 val breathScale by animateFloatAsState(
                     targetValue = if (countdownSec % 2 == 0) 1.12f else 0.90f,
                     animationSpec = OmniMotion.spatialSpring,
@@ -339,8 +364,9 @@ class LockedAppActivity : ComponentActivity() {
                                             val req = ParentCommandEngine.buildSignedRequest(applicationContext, askMinutes, "Extra time for $appLabel", nowUtc)
                                             if (req != null) {
                                                 P2pSyncQueue.enqueue(applicationContext, req)
+                                                WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
                                                 askQrToken = req
-                                                feedback = "Requested +${askMinutes}m — queued & QR ready for Primary Phone."
+                                                feedback = "Sent +${askMinutes}m over Wi-Fi — unlocks automatically once approved."
                                             } else {
                                                 feedback = "Ask Primary Phone for their 6-digit code."
                                             }

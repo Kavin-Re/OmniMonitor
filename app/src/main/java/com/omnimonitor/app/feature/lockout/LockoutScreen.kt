@@ -913,8 +913,10 @@ fun LockoutRoute(
                                             ).toTokenString()
                                             generatedCommandToken = tok
                                             P2pSyncQueue.enqueue(context, tok)
+                                            ParentCommandEngine.clearPendingChildRequest(context)
+                                            WifiP2pSyncManager.triggerImmediateFlush(context)
                                             scannedChildRequest = null
-                                            statusMessage = "Approved +${mins}m (queued for Wi-Fi & QR ready)."
+                                            statusMessage = "Approved +${mins}m (sent over Wi-Fi & QR ready)."
                                         }) { Text("Approve +${scannedChildRequest!!.requestedMinutes}m") }
                                         OutlinedButton(onClick = {
                                             val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
@@ -928,10 +930,13 @@ fun LockoutRoute(
                                             ).toTokenString()
                                             generatedCommandToken = tok
                                             P2pSyncQueue.enqueue(context, tok)
+                                            ParentCommandEngine.clearPendingChildRequest(context)
+                                            WifiP2pSyncManager.triggerImmediateFlush(context)
                                             scannedChildRequest = null
-                                            statusMessage = "Counter-offered +5m wrap-up pass (queued & QR ready)."
+                                            statusMessage = "Counter-offered +5m wrap-up pass (sent over Wi-Fi & QR ready)."
                                         }) { Text("Counter +5m") }
                                         OutlinedButton(onClick = {
+                                            ParentCommandEngine.clearPendingChildRequest(context)
                                             scannedChildRequest = null
                                             statusMessage = "Deferred request — talk later."
                                         }) { Text("Later") }
@@ -980,7 +985,8 @@ fun LockoutRoute(
                                                 ).toTokenString()
                                                 generatedCommandToken = tok
                                                 P2pSyncQueue.enqueue(context, tok)
-                                                statusMessage = "+${mins}m pass ready (Wi-Fi queued + QR below)."
+                                                WifiP2pSyncManager.triggerImmediateFlush(context)
+                                                statusMessage = "+${mins}m pass sent over Wi-Fi (QR also ready below)."
                                             },
                                             modifier = Modifier.weight(1f)
                                         ) { Text("+${mins}m", maxLines = 1) }
