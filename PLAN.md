@@ -274,3 +274,59 @@ Once `A2 → B1 → B2 → C1 → C2 → C3` are verified on hardware, deepen ev
   3. **Pass 7B — Uninstall / Reinstall Bypass Resistance (Immediately Next):** `(user_serial, package_name, signer_sha256)` identity tracking, startup/reboot full diff + runtime `ACTION_PACKAGE_*` receiver + `getChangedPackages()`, instant re-lock/re-suspend on reinstall preserving `lock_pool_usage` (`REINSTALLED_WHILE_LOCKED`), opt-in `T1` Device Admin (`BIND_DEVICE_ADMIN`) friction, and recovery-tested `T2+` Device Owner path.
   4. **Remaining Sprints:** `B1 → B2 → C1 → C2 → C3` → **Depth Passes 1–6 & 8**.
   - Do not enable Strict Mode until recovery passes on Moto G34 5G.
+
+## 8. Research-Backed UI Overhaul v2 — "Calm Instrument Panel" (U1–U5)
+
+Based on 3 research cycles across Material 3 Expressive (`material.io`), dark-mode/OLED contrast guidelines, grouped-list vs. card-soup design playbooks, live-metrics typography (`tnum`), 100-feature IA patterns, and reference apps (GlassWire, AccuBattery, Battery Guru, One Sec, ScreenZen, Opal), plus a live audit of OmniMonitor's 15 UI files (4,195 lines, 100 raw cards, 0 animations, 0 custom typography/shapes).
+
+- **Compose BOM Reality (`2024.12.01`):** Do **not** force a risky M3 `1.5.0+` BOM bump mid-overhaul. Implement M3 Expressive principles in lightweight custom tokens (`OmniMotion`, `OmniColors`, `OmniSemanticColors`, `OmniType`, `OmniShapes`).
+- **Dark Mode & Color Strategy:** Default dark theme is **deep charcoal (`#0F1114`)** with M3 tonal surface containers (`surfaceContainerLowest` → `surfaceContainerHigh`), desaturated primary accent, and **10% semantic color budget** (green=nominal, amber=degraded/grace/throttled, coral/red=locked/critical, muted/dashed=unavailable/OEM-restricted — always paired with icon + text). **True AMOLED Black (`#000000` + softened `#E6E8EB` text)** is an **opt-in** theme option alongside `System` / `Light` / `Dark` + `Dynamic Color`.
+- **Typography & Motion:** Enable `fontFeatureSettings = "tnum"` (tabular lining numerals) on every live metric, timer, byte count, and chart readout; reserve monospace for raw DNS/TLS/diff outputs and package IDs. Add **two spring families (`OmniMotion`)**: underdamped *spatial* springs (size/offset/rings/bars) and critically damped *effects* springs (alpha/color/fades, zero overshoot). Add haptics on chart scrubbing and preset changes.
+- **Kill Card Soup (100 → ~25 containers):**
+  - Hero zone (`surfaceContainerHigh`) → top single KPI/ring.
+  - 2×2 Bento Micro-Grid (`surfaceContainer`) → glanceable metrics with ≥48dp hit targets and tap-to-open **Bottom Sheet** drill-downs.
+  - Grouped Lists (`surfaceContainerLow`) → repeated rows inside **one container** with hairline dividers and trailing `StatusPill`s.
+- **Execution Phases (Zero Core Logic Changes):**
+  1. **U1 — Design Tokens & Theme v2:** `OmniColors`, `OmniSemanticColors`, `OmniType` (`tnum`), `OmniShapes`, `OmniMotion`, and theme/AMOLED/Dynamic Color toggles in `SettingsScreen`.
+  2. **U2 — Shared UI Kit & Charts v2:** `HeroMetricCard`, `BentoTile`, `GroupedSection`, `StatusPill`, `OmniEmptyState`, `SegmentedPillTabs`, upgraded `ProLineChart` (gradient fill, gridlines, Y-axis labels, crosshair tooltip, haptics, stale/gap hatching), and true `SquarifiedTreemap` (consider **Vico** later if multi-series pinch-zoom charts are needed).
+  3. **U3 — Global Shell & Dashboards:** `MainActivity` (Outlined → Filled active bottom-nav icons, collapsing `LargeTopAppBar`, prominent search/command-palette trigger), `Today` (Health Ring + 2×2 Bento + GlassWire-style scrubbable "Between X & Y" strip + collapsible signals), `Network`, `Device`, and `Tools`.
+  4. **U4 — Flagship Screens:** `LockoutScreen` + `LockedAppActivity` (AccuBattery-style radial budget ring, One Sec breathing pause with calm guilt-free copy, segmented OTP boxes, real app icons, collapsible `Guard Readiness` strip), `TimelineScreen` (scrubbable spike replay), and `DiagnosticsHubScreen` (`ScrollableTabRow` / pill tabs).
+  5. **U5 — Modularize & Verify:** Split `CategoryScreens.kt` (1,071 lines) into per-domain files, add `animateContentSize`/`AnimatedContent` polish, TalkBack list alternatives, and Moto G34 5G screenshot verification (Light + Charcoal Dark + AMOLED).
+
+## 9. Active UX / Action Engine (A1–A5 — Passive Reader → Actionable Co-Pilot)
+
+Turns OmniMonitor's existing disconnected muscles (`IntelligenceEngine`, `AutomationRulesEngine`, `CommandPaletteSheet`, `OmniWidgetProvider`, `LockoutTileService`, `LiveMonitorTileService`) into a decision-first product:
+
+- **A1 — Actionable Insight Cards (`Next Best Action`):** Every `IntelligenceEngine` insight packages **What happened → Why it matters → 1–2 inline buttons** (e.g., Data spike → `[Block in Firewall]` / `[Open Dossier]` / `[Mute 24h]`; Battery drain → `[Restrict / App Info]`; Storage bloat → `[Clean Preview]`; Dead zone → `[Log Note]`; New sideload → `[Review & Add to Games]`; Permission revoked → `[Grant Now]`).
+- **A2 — Action-Oriented Command Palette:** Upgrade `CommandPaletteSheet` from navigation-only to executable verbs (`focus`, `block`, `mark`, `export`, `hud`, `probe`, or app names → instant Lock Games, Drop Timeline Marker, Toggle 1Hz HUD, Export Safe Report, Open Dossier).
+- **A3 — Zero-Launch Triage Surfaces:**
+  - **Dynamic Launcher Shortcuts (`ShortcutManagerCompat`):** Long-press OmniMonitor icon → *Start Focus*, *Mark Timeline*, *Diagnostics Hub*, *Games Remaining*.
+  - **QS Tile "Mark Moment":** One tap stamps a timestamp in `timeline_notes` (edit text later).
+  - **Home-Screen Widgets:** **Focus Pool** (remaining min + 1-tap `Lock Now`) and **Live Pulse** (Battery ETA / Data / Health).
+- **A4 — Anti-Fatigue Notification Architecture:** Strictly 3 channels — **P1 Action Required** (`IMPORTANCE_HIGH`), **P2 Heads-Up** (`IMPORTANCE_DEFAULT`), **P3 Quiet Digest** (`IMPORTANCE_LOW`/`MIN`, silent). Add deduplication cooldowns, `setGroup()` bundling, 1–2 inline action buttons (`Fix`, `Snooze 15m`, `Dismiss`), and direct contextual deep links.
+- **A5 — 1-Tap Automation Recipes & Calm Daily Loop:** Ship 5 one-tap `AutomationRulesEngine` recipes (*Night Guard*, *Data Saver*, *Hotspot Watch*, *New Game Catch*, *Morning/Evening Check-In*). Morning: 3s glance (`All guards active • 60m budget`). Daytime: silent unless threshold triggers. Evening: 1-tap digest (*Time reclaimed*, *Top drain*, graceful streak status).
+
+## 10. Child Mode — "My Space" Shell (C-UI, Guided Autonomy)
+
+When `ChildModePolicy.isChildRestricted(...)` is true, **do NOT transform the phone** (normal launcher, wallpapers, icons, calls, SMS, camera, browser, study apps stay untouched — zero kiosk/kids-launcher stigma). Swap **only OmniMonitor's own in-app shell** from a padlocked admin console into a calm, personal 3-tab experience grounded in Self-Determination Theory and Psychological Reactance research:
+
+- **Tab 1 — `My Day`:** Visual Play Budget Ring (*"42 min left"*), voluntary **Flex Pause** toggle (ending early banks leftover minutes for later inside the same day's hard cap), friendly focus streak badges, and simple battery/storage glance.
+- **Tab 2 — `My Plan`:** Real choices inside fixed boundaries — split today's cap across allowed blocks (*20m now + 40m evening*), choose **Break Style** (breathing ring, 2-min stretch, read), or toggle Study Focus early for kudos. Never raises the cap or touches hard Sleep/Study floors.
+- **Tab 3 — `Ask / Customize`:** Real personalization (themes, AMOLED, accent colors, greeting/avatar, card order), respectful **"Ask for 15m"** request with reason (*Homework done*, *Finishing level*, *Weekend*) to send/show to Parent phone, and plain-English *"How My Rules Work"* card.
+- **Hide Surveillance / Admin Chrome:** Completely hide `DiagnosticsHub`, `Forensics`, `WebCompanion`, `AutomationReceiver`, `Tamper Logs`, `Practice Mode`, `Break-Glass`, and `Role Switch` (never display *"TAMPER DETECTED"*, *"ANTI-BYPASS"*, or *"SUSPENDED BY SHELL"*). Move Parent TOTP unlock behind a quiet long-press on the app title/version (still strictly TOTP/HMAC gated).
+- **Calm "Save Point" Flow:** 5-min warning (*"Quest ending soon — good spot to save!"*); at 0 min, soft transition screen with reason, reset time, breathing/stretch option, and **Ask Parent** instead of a harsh red wall.
+- **Enforcement Unchanged Underneath:** `ChildModePolicy`, `DeviceOwnerEnforcer`, `ParentCommandEngine`, `pm suspend` / `cmd package suspend`, and anti-reinstall tracking remain strictly active.
+
+## 11. Parent ↔ Child Hardening & Trust Loop (P1–P4)
+
+- **P1 — Harden `ParentCommandEngine.kt`:** Wrap `paired_secret_b32` with Android Keystore (no plaintext `SharedPreferences`), validate `issued <= nowUtcMs + 60_000`, enforce `valueMinutes in 0..1440`, sanitize `ruleId` against `|` / whitespace, add `pairId` / epoch tie-breaker so Parent reinstalls don't cause permanent `REPLAY_REJECTED`, and add signed **`OMNI_REQ1`** (Child → Parent request) + **`OMNI_STAT1`** (Child → Parent status receipt).
+- **P2 — QR Pairing & Request/Counter-Offer UX:** Replace manual base32 copy/paste with expiring 2-min QR pairing (manual 6-digit fallback) embedding `{pairId, deviceId, expectedTlsFingerprint, nonce, expiresAtUtc}`. Add **`Ask for 15m`** (`Homework done`, `Finishing level`, `Weekend` + note) → Parent card with **`Approve +15m` / `Counter +5m` / `Not tonight — Talk later`**.
+- **P3 — Living Family Agreement & Trust Ladder:** Add **Guided / Transitional / Autonomous** maturity tiers, mutual **Parent Pledge** on the agreement card, voluntary Flex-minute banking, freshness readout (*"Last checked in: 2m ago • Guards OK"*), and a monthly 2-minute check-in prompt.
+- **P4 — Optional Home-Wi-Fi P2P Sync (Zero Cloud):** `NsdManager` (`_omnimonitor-sync._tcp.local.`) + `WifiManager.MulticastLock` + **pinned TLS 1.3** certificate fingerprint from the pairing QR, with clear human-readable handshake states and graceful offline fallback.
+
+## 12. Exhaustive Human-Centric QA & Iterative Fix Cycles
+
+After Sections 8–11 are implemented and committed, run repeated **human-simulation QA cycles** on the connected Moto G34 5G (`ZA222KLZL3`) — and automated Compose/unit checks when detached — inspecting **real human interaction**, not just unit test greens:
+- Walk every flow across **Standalone**, **Adult Parent**, and **Child "My Space"** roles: onboarding, first-run empty states, permission denied/revoked states, every bottom tab, every Hub/Settings screen, `CommandPalette`, `DiagnosticsHub`, `Timeline` scrubbing, `Lockout` (budget, grace, Save Point, TOTP, recovery, `Ask for 15m`, `OMNI1`/`OMNI_REQ1`/`OMNI_STAT1`), `Focus Streak`, QS tiles, and widgets.
+- Test real human edge cases: rapid double-taps, back-button spam, rotation, large font scale (`1.3x`), Light / Charcoal Dark / AMOLED contrast, `TalkBack` labels, cold launch after force-stop, DND enabled, offline mode, and incoming-call overlay yield.
+- Log every visual flaw, jitter, dead-end, confusing label, overflow/clip, or crash with severity; fix in small committed slices, re-build, re-verify via `adb` + `uiautomator`/screenshots + `logcat`, and repeat QA cycles until **zero P0/P1 issues and zero unhandled friction items** remain. Only then present the final report.
