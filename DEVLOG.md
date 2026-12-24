@@ -298,6 +298,12 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `LockDao.kt`, bumped `AppDatabase` to `version = 5`, exported `5.json`, added `MIGRATION_4_5` in `DatabaseMigrations.kt`, and updated `MigrationIntegrityTest.kt`.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`); Moto G34 5G not attached (`adb devices` empty).
 
+### 34. Pass 7A Slice B — Policy Engine, Trusted Time & Game Classifier
+- Added `LockPolicyEngine.kt` (`authorizeLoosening()` single gate, `computeCycleKey()` DST 23h/25h safe with pinned `(zoneId, resetHour)`, `authorizeBackupMerge()`, and `('*', -1)` union pool delta).
+- Added `TrustedTimeClock.kt` (`currentNetworkTimeClock()` on API 33+ with monotonic `(bootId, elapsedRealtime)` anchor fallback & backward tamper detection) and `GameClassifier.kt` (`CATEGORY_GAME` + manual overrides + user-confirmed WebAPK/Instant Play heuristics, never auto-locking Chrome or GMS).
+- Added `LockPolicyEngineTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
 - [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
+- [ ] Pass 7A Slice B (`LockPolicyEngine`, `TrustedTimeClock`, `GameClassifier`) — device clock/category verification
