@@ -206,12 +206,24 @@ object GameLockoutCoordinator {
         val interruptionFilter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
         val foregroundPkg = queryLatestForegroundPackage(context, nowUtc)
-        val visiblePackages = if (foregroundPkg != null) setOf(foregroundPkg) else emptySet()
+        val urlMatch = UrlBarGamingWatcher.lastMatch.value
+        val activeWebGameTag = if (urlMatch != null &&
+            foregroundPkg == urlMatch.browserPackage &&
+            (nowUtc - urlMatch.observedAtUtc) in 0L..15_000L
+        ) {
+            "webgame:${urlMatch.matchedDomain}"
+        } else null
+
+        val visiblePackages = buildSet {
+            if (foregroundPkg != null) add(foregroundPkg)
+            if (activeWebGameTag != null) add(activeWebGameTag)
+        }
         val snoozedSet = mutableSetOf<String>()
 
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
-            val members = dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.map { it.packageName }.toSet()
+            val baseMembers = dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.map { it.packageName }.toSet()
+            val members = if (activeWebGameTag != null && rule.isPoolRule) baseMembers + activeWebGameTag else baseMembers
             if (members.isEmpty()) continue
 
             val currentUsage = dao.getPoolUsage(rule.ruleId, cycleKey)
@@ -317,7 +329,32 @@ object GameLockoutCoordinator {
     ) {
         val dao = AppDatabase.getInstance(context).lockDao()
         val userSerial = ReinstallGuard.currentUserSerial(context)
-        if (ShizukuShellExecutor.isShizukuAvailable()) {
+        val isWebGame = packageName.startsWith("webgame:")
+
+        val callState = runCatching {
+            val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+            @Suppress("DEPRECATION")
+            tm?.callState ?: android.telephony.TelephonyManager.CALL_STATE_IDLE
+        }.getOrDefault(android.telephony.TelephonyManager.CALL_STATE_IDLE)
+
+        if (ProtectedPackageGuard.shouldYieldOverlayForCallState(callState)) {
+            dao.insertLockEvent(
+                LockEventEntity(
+                    timestampUtc = nowUtc,
+                    elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                    bootId = "runtime",
+                    ruleId = ruleId,
+                    packageName = packageName,
+                    userSerial = userSerial,
+                    eventType = "OVERLAY_YIELDED_CALL_ACTIVE",
+                    detail = "Auto-yielded during active/ringing phone call",
+                    metadataJson = null
+                )
+            )
+            return
+        }
+
+        if (!isWebGame && ShizukuShellExecutor.isShizukuAvailable()) {
             LockoutEnforcer.suspendPackageWithJournal(
                 context = context,
                 dao = dao,
