@@ -480,3 +480,13 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Verified `Today`, `Network`, `Device`, `Tools`, `Game Lockout & Focus` (all 5 `SegmentedPillTabs` including `Family`), `1.3x` font scale, and Landscape/Portrait rotation on Moto G34 5G (`ZA222KLZL3`) via `uiautomator` + `logcat` with zero crashes.
 - Fixed warm-launch deep-link handling by adding `onNewIntent` + `pendingRoute` state in `MainActivity.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and final Moto G34 5G APK install + launch with zero `AndroidRuntime:E` errors in `logcat`.
+
+### 65. FOSS CameraX + ZXing QR Generator & Live Scanner + Zero-Friction Setup
+- Added `com.google.zxing:core:3.5.3` and `androidx.camera:*:1.4.1` (100% Apache-2.0, zero Play Services/ML Kit blobs) + `CAMERA` permission in `AndroidManifest.xml`.
+- Added `OmniQr.kt` (`OmniQr.generateBitmap`, `QrCodeCard` with high-contrast white quiet zone, and `QrScannerDialog` with live `CameraX` `PreviewView` + `ImageAnalysis` QR decoding and manual paste fallback).
+- Added `QrPairingAndCommandHandler.kt` to route scanned `OMNI_PAIR1` (auto-saving `pairId`, Keystore-wrapped `secretBase32`, and Keystore-wrapped `TotpConfigEntity` in 1 scan), `OMNI1` signed parent commands, `OMNI_REQ1` signed child requests, and `otpauth://totp/...` URIs.
+- Wired `QrCodeCard` & `QrScannerDialog` into `LockoutScreen.kt` (Family tab + 1-tap `Fix Next` Guard Readiness button), `ChildMySpaceScreen.kt` (Ask for +15m QR & Scan Parent QR), and `DiagnosticsHubScreen.kt` (Wi-Fi QR bitmap).
+- Added `OmniQrTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+PENDING DEVICE VERIFY:
+- [ ] Moto G34 5G (`ZA222KLZL3`) detached during build: install `app-debug.apk`, test `Scan QR` CameraX preview + `2-Min Pair Code` QR bitmap + `Fix Next` Guard Readiness + `Wi-Fi QR` bitmap.

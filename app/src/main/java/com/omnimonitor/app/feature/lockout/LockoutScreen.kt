@@ -64,6 +64,8 @@ import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
 import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import com.omnimonitor.app.core.monitoring.LiveMonitorService
+import com.omnimonitor.app.core.qr.QrCodeCard
+import com.omnimonitor.app.core.qr.QrScannerDialog
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -111,6 +113,8 @@ fun LockoutRoute(
     var customRuleMins by remember { mutableStateOf("30") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showAdbSheet by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var scannedChildRequest by remember { mutableStateOf<SignedChildRequest?>(null) }
 
     suspend fun refreshState() {
         withContext(Dispatchers.IO) {
@@ -190,6 +194,39 @@ fun LockoutRoute(
     val effectiveRole = if (isOwner) DeviceRole.CHILD_MANAGED else deviceRole
     val isChildLocked = ChildModePolicy.isChildRestricted(effectiveRole, isOwner)
 
+    if (showQrScanner) {
+        QrScannerDialog(
+            title = "Scan Family / TOTP QR",
+            hint = "Scan 2-Min Pair QR, Parent Command QR, Child Request QR, or otpauth:// QR.",
+            onScanned = { raw ->
+                scope.launch {
+                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                    val outcome = withContext(Dispatchers.IO) {
+                        QrPairingAndCommandHandler.handleScannedPayload(context, dao, raw, nowUtc)
+                    }
+                    when (outcome) {
+                        is QrFamilyOutcome.Paired -> {
+                            pairedSecretInput = outcome.secretBase32
+                            statusMessage = outcome.message
+                        }
+                        is QrFamilyOutcome.CommandApplied -> {
+                            statusMessage = outcome.message
+                        }
+                        is QrFamilyOutcome.ChildRequestReceived -> {
+                            scannedChildRequest = outcome.request
+                            statusMessage = "Child asked for +${outcome.request.requestedMinutes}m (${outcome.request.reason}). Choose Approve, +5m, or Talk Later below."
+                        }
+                        is QrFamilyOutcome.Rejected -> {
+                            statusMessage = outcome.reason
+                        }
+                    }
+                    refreshState()
+                }
+            },
+            onDismiss = { showQrScanner = false }
+        )
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -239,14 +276,30 @@ fun LockoutRoute(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Guard Readiness", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Guard Readiness (${4 - pendingChecks}/4)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                if (readinessExpanded) "Tap to collapse setup checks" else "Tap to review $pendingChecks pending permission(s)",
+                                if (readinessExpanded) "Tap to collapse setup checks" else "1-tap Fix Next, or tap to review all checks",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        StatusPill(text = "$pendingChecks Pending", tone = StatusTone.WARNING)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = {
+                                when {
+                                    !usageAccessGranted -> context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    !canDrawOverlays -> context.startActivity(
+                                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                    !ignoringBatteryOpt -> context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    !liveServiceRunning -> {
+                                        GameLockoutCoordinator.startEnforcementService(context)
+                                        statusMessage = "Live guard started."
+                                    }
+                                }
+                            }) { Text("Fix Next") }
+                            StatusPill(text = "$pendingChecks Pending", tone = StatusTone.WARNING)
+                        }
                     }
                     if (readinessExpanded) {
                         Column(
@@ -778,16 +831,17 @@ fun LockoutRoute(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = {
+                                Button(onClick = { showQrScanner = true }) { Text("Scan QR") }
+                                OutlinedButton(onClick = {
                                     val generated = TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20))
                                     pairedSecretInput = generated
                                     ParentCommandEngine.setPairedSecretBase32(context, generated)
-                                    statusMessage = "Generated shared pairing secret. Enter this same secret on the other phone."
+                                    statusMessage = "Generated shared pairing secret. Tap '2-Min Pair Code' below to show QR."
                                 }) { Text("New Secret") }
                                 OutlinedButton(onClick = {
                                     ParentCommandEngine.setPairedSecretBase32(context, pairedSecretInput)
                                     statusMessage = "Saved shared pairing secret."
-                                }) { Text("Save Pairing") }
+                                }) { Text("Save") }
                             }
                         }
                     }
@@ -798,6 +852,12 @@ fun LockoutRoute(
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Adult Parent Console", fontWeight = FontWeight.SemiBold)
+                                if (scannedChildRequest != null) {
+                                    StatusPill(
+                                        text = "Child asked +${scannedChildRequest!!.requestedMinutes}m: ${scannedChildRequest!!.reason}",
+                                        tone = StatusTone.INFO
+                                    )
+                                }
                                 val b32 = ParentCommandEngine.getPairedSecretBase32(context)
                                 if (!b32.isNullOrBlank()) {
                                     val nowSec = TrustedTimeClock.now().trustedUtcMs / 1000L
@@ -846,6 +906,11 @@ fun LockoutRoute(
                                     }) { Text("Unlock All") }
                                 }
                                 if (generatedCommandToken != null) {
+                                    QrCodeCard(
+                                        payload = generatedCommandToken!!,
+                                        label = "Child scans this QR to apply command",
+                                        sizeDp = 160.dp
+                                    )
                                     Text(generatedCommandToken!!, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                                     OutlinedButton(onClick = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -934,6 +999,11 @@ fun LockoutRoute(
                             }) { Text("Wi-Fi P2P Sync") }
                         }
                         if (pairingOffer != null) {
+                            QrCodeCard(
+                                payload = pairingOffer!!.qrPayload,
+                                label = "Scan on second phone (expires in 2m)",
+                                sizeDp = 170.dp
+                            )
                             Text(
                                 "6-Digit Pair PIN: ${pairingOffer!!.pin6Digit} (expires in 2m)",
                                 style = MaterialTheme.typography.titleSmall,

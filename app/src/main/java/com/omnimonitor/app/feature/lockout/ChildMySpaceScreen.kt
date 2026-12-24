@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.core.datastore.OmniThemeMode
+import com.omnimonitor.app.core.qr.QrCodeCard
+import com.omnimonitor.app.core.qr.QrScannerDialog
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
@@ -109,10 +111,35 @@ fun ChildMySpaceScreen(
     var splitChoice by remember { mutableStateOf(prefs.getString("split_choice", "Balanced") ?: "Balanced") }
     var askReason by remember { mutableStateOf("Finishing match") }
     var askResult by remember { mutableStateOf<String?>(null) }
+    var askQrPayload by remember { mutableStateOf<String?>(null) }
+    var showChildScanner by remember { mutableStateOf(false) }
 
     var showParentDoor by remember { mutableStateOf(false) }
     var parentTotpInput by remember { mutableStateOf("") }
     var parentDoorError by remember { mutableStateOf<String?>(null) }
+
+    if (showChildScanner) {
+        QrScannerDialog(
+            title = "Scan Parent QR",
+            hint = "Scan your parent's pairing QR or +15m pass QR.",
+            onScanned = { raw ->
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        QrPairingAndCommandHandler.handleScannedPayload(
+                            context, dao, raw, TrustedTimeClock.now().trustedUtcMs
+                        )
+                    }
+                    askResult = when (outcome) {
+                        is QrFamilyOutcome.Paired -> outcome.message
+                        is QrFamilyOutcome.CommandApplied -> outcome.message
+                        is QrFamilyOutcome.ChildRequestReceived -> "Scanned request."
+                        is QrFamilyOutcome.Rejected -> outcome.reason
+                    }
+                }
+            },
+            onDismiss = { showChildScanner = false }
+        )
+    }
 
     if (showParentDoor) {
         AlertDialog(
@@ -361,19 +388,38 @@ fun ChildMySpaceScreen(
                                     )
                                 }
                             }
-                            Button(
-                                onClick = {
-                                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                    val req = ParentCommandEngine.buildSignedRequest(context, 15, askReason, nowUtc)
-                                    askResult = if (req != null) {
-                                        "Request ready! Share code:\n${req.take(44)}…"
-                                    } else {
-                                        "Request noted ($askReason) — ask your parent to enter their 6-digit code."
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Ask for 15m")
+                                Button(
+                                    onClick = {
+                                        val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                        val req = ParentCommandEngine.buildSignedRequest(context, 15, askReason, nowUtc)
+                                        askQrPayload = req
+                                        askResult = if (req != null) {
+                                            "Request QR ready — have your parent scan it."
+                                        } else {
+                                            "Request noted ($askReason) — ask your parent to enter their 6-digit code."
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Ask for 15m")
+                                }
+                                OutlinedButton(
+                                    onClick = { showChildScanner = true },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Scan Parent QR")
+                                }
+                            }
+                            if (askQrPayload != null) {
+                                QrCodeCard(
+                                    payload = askQrPayload!!,
+                                    label = "Parent scans this to respond (+15m / +5m)",
+                                    sizeDp = 160.dp
+                                )
                             }
                             if (askResult != null) {
                                 Text(

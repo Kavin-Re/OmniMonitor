@@ -1,0 +1,153 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.content.Context
+import com.omnimonitor.app.core.database.dao.LockDao
+import com.omnimonitor.app.core.database.entity.TotpConfigEntity
+import com.omnimonitor.app.core.qr.OmniQr
+
+sealed interface QrFamilyOutcome {
+    data class Paired(val pairId: String, val secretBase32: String, val message: String) : QrFamilyOutcome
+    data class CommandApplied(val message: String) : QrFamilyOutcome
+    data class ChildRequestReceived(val request: SignedChildRequest) : QrFamilyOutcome
+    data class Rejected(val reason: String) : QrFamilyOutcome
+}
+
+/**
+ * Zero-friction, security-enforced QR & token router for Parent <-> Child setup and live commands.
+ */
+object QrPairingAndCommandHandler {
+    suspend fun handleScannedPayload(
+        context: Context,
+        dao: LockDao,
+        rawPayload: String,
+        nowUtcMs: Long
+    ): QrFamilyOutcome {
+        val trimmed = rawPayload.trim()
+
+        // 1. Expiring 2-minute Pairing Offer (OMNI_PAIR1|...)
+        if (trimmed.startsWith("OMNI_PAIR1|")) {
+            val offer = FamilyTrustAndPairing.acceptPairingOffer(trimmed, nowUtcMs)
+                ?: return QrFamilyOutcome.Rejected("Pairing QR expired (>2m) or invalid.")
+            ParentCommandEngine.setPairId(context, offer.pairId)
+            ParentCommandEngine.setPairedSecretBase32(context, offer.secretBase32)
+            // Zero-friction: also initialize Keystore-wrapped TOTP config if not already configured
+            if (dao.getTotpConfig() == null) {
+                val rawSecret = TotpEngine.decodeBase32(offer.secretBase32)
+                if (rawSecret.isNotEmpty()) {
+                    val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
+                    dao.upsertTotpConfig(
+                        TotpConfigEntity(
+                            id = 1,
+                            enabled = true,
+                            partnerMode = true,
+                            algorithm = "SHA1",
+                            digits = 6,
+                            periodSeconds = 30,
+                            keystoreAlias = TotpEngine.KEYSTORE_ALIAS,
+                            encryptedSecretBase64 = enc,
+                            ivBase64 = iv,
+                            lastAcceptedStep = -1L,
+                            failedAttempts = 0,
+                            lockoutUntilUtc = 0L,
+                            updatedAtUtc = nowUtcMs
+                        )
+                    )
+                }
+            }
+            val agreement = FamilyTrustAndPairing.loadAgreement(context)
+            FamilyTrustAndPairing.saveAgreement(context, agreement.copy(lastSyncedUtc = nowUtcMs))
+            return QrFamilyOutcome.Paired(
+                offer.pairId,
+                offer.secretBase32,
+                "Paired cleanly (Pair ${offer.pairId}) & TOTP ready."
+            )
+        }
+
+        // 2. Signed Parent Command (OMNI1|...)
+        if (trimmed.startsWith("OMNI1|")) {
+            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+                ?: return QrFamilyOutcome.Rejected("Pair devices first before applying signed commands.")
+            val secretBytes = TotpEngine.decodeBase32(b32)
+            val lastSeq = ParentCommandEngine.getLastAcceptedChildSequence(context)
+            return when (val res = ParentCommandEngine.verifyToken(secretBytes, trimmed, nowUtcMs, lastSeq)) {
+                is CommandVerifyResult.Rejected -> QrFamilyOutcome.Rejected("Command rejected: ${res.reason}")
+                is CommandVerifyResult.Valid -> {
+                    val cmd = res.command
+                    ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
+                    val msg = applyVerifiedCommand(context, dao, cmd, nowUtcMs)
+                    QrFamilyOutcome.CommandApplied(msg)
+                }
+            }
+        }
+
+        // 3. Signed Child Request (OMNI_REQ1|...)
+        if (trimmed.startsWith("OMNI_REQ1|")) {
+            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+                ?: return QrFamilyOutcome.Rejected("Pair devices first to verify child requests.")
+            val req = ParentCommandEngine.verifyChildRequest(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
+                ?: return QrFamilyOutcome.Rejected("Invalid or expired child request QR.")
+            return QrFamilyOutcome.ChildRequestReceived(req)
+        }
+
+        // 4. Standard otpauth://totp/... URI
+        OmniQr.extractTotpSecretFromUri(trimmed)?.let { secret ->
+            ParentCommandEngine.setPairedSecretBase32(context, secret)
+            if (dao.getTotpConfig() == null) {
+                val rawSecret = TotpEngine.decodeBase32(secret)
+                if (rawSecret.isNotEmpty()) {
+                    val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
+                    dao.upsertTotpConfig(
+                        TotpConfigEntity(
+                            id = 1,
+                            enabled = true,
+                            partnerMode = true,
+                            algorithm = "SHA1",
+                            digits = 6,
+                            periodSeconds = 30,
+                            keystoreAlias = TotpEngine.KEYSTORE_ALIAS,
+                            encryptedSecretBase64 = enc,
+                            ivBase64 = iv,
+                            lastAcceptedStep = -1L,
+                            failedAttempts = 0,
+                            lockoutUntilUtc = 0L,
+                            updatedAtUtc = nowUtcMs
+                        )
+                    )
+                }
+            }
+            return QrFamilyOutcome.Paired("TOTP", secret, "Imported TOTP secret from QR.")
+        }
+
+        return QrFamilyOutcome.Rejected("Unrecognized QR code format.")
+    }
+
+    private suspend fun applyVerifiedCommand(
+        context: Context,
+        dao: LockDao,
+        cmd: SignedParentCommand,
+        nowUtcMs: Long
+    ): String {
+        val rule = dao.getRule(cmd.ruleId) ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
+        return when (cmd.type) {
+            ParentCommandType.LOCK_NOW -> {
+                dao.upsertRule(rule.copy(dailyBudgetMs = 0L, enabled = true, updatedAtUtc = nowUtcMs))
+                GameLockoutCoordinator.startEnforcementService(context)
+                "Locked immediately by Parent."
+            }
+            ParentCommandType.GRANT_PASS -> {
+                val pass = TimedPassAndFriction.createTimedPass(rule.ruleId, cmd.valueMinutes, nowUtcMs, "parent_qr")
+                dao.upsertTimer(pass)
+                "Granted +${cmd.valueMinutes}m pass by Parent."
+            }
+            ParentCommandType.SET_BUDGET -> {
+                dao.upsertRule(rule.copy(dailyBudgetMs = cmd.valueMinutes * 60_000L, enabled = true, updatedAtUtc = nowUtcMs))
+                GameLockoutCoordinator.startEnforcementService(context)
+                "Daily budget updated to ${cmd.valueMinutes}m."
+            }
+            ParentCommandType.UNLOCK_ALL -> {
+                dao.upsertRule(rule.copy(enabled = false, updatedAtUtc = nowUtcMs))
+                "Focus guard paused by Parent."
+            }
+        }
+    }
+}

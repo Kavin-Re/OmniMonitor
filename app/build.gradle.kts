@@ -75,6 +75,11 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.rikka.shizuku.api)
     implementation(libs.rikka.shizuku.provider)
+    implementation(libs.zxing.core)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.ui.tooling)
 }

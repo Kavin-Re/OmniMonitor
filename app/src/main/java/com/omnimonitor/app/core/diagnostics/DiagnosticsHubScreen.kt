@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.monitoring.FloatingHudService
+import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.security.AppLockGuard
 import com.omnimonitor.app.telemetry.network.NetworkDeepToolsC1
 import com.omnimonitor.app.ui.components.SegmentedPillTabs
@@ -153,7 +154,9 @@ fun DiagnosticsHubScreen(
                             Text("Wi-Fi QR & IP-Only /24 LAN Enum", fontWeight = FontWeight.SemiBold)
                             OutlinedTextField(value = wifiSsid, onValueChange = { wifiSsid = it }, label = { Text("SSID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(value = wifiPass, onValueChange = { wifiPass = it }, label = { Text("Password") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Text(NetworkDeepToolsC1.buildWifiQrPayload(wifiSsid, wifiPass), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                            val wifiPayload = NetworkDeepToolsC1.buildWifiQrPayload(wifiSsid, wifiPass)
+                            Text(wifiPayload, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                            QrCodeCard(payload = wifiPayload, label = "Scan to join $wifiSsid", sizeDp = 160.dp)
                             Text("Sample /24 Hosts: ${NetworkDeepToolsC1.enumerateSubnetHostsIpOnly("192.168.1.0/24", 5).joinToString()}", style = MaterialTheme.typography.bodySmall)
                         }
                     }
