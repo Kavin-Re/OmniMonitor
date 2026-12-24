@@ -503,3 +503,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 
 PENDING DEVICE VERIFY:
 - [x] Verified latest QR-enabled APK (`26f1abf`) on both Samsung Galaxy A23 (`RZ8T30YGA8Z`, Child, Android 14) and Moto G34 5G (`ZA222KLZL3`, Parent) with zero `AndroidRuntime:E` crashes; live CameraX QR scanner, torch, reticle, Device Admin, Accessibility Settings Guard, and permissions verified on `RZ8T30YGA8Z`.
+
+### 68. Slice 1 — Neutralized User-Visible Family / Primary Phone Copy
+- Replaced all user-visible `"Child"` / `"Adult"` / `"Guardian"` strings with respectful, reactance-free labels (`Family sync`, `Primary Phone`, `Personal`, `FAMILY PLAN • Paired Phone`, `Protected by Focus Guard`, `Scan & Join`, `Time Request QR`, `Pass Code`, `Device Protection`, `Enable Guard`) across `DashboardScreen.kt`, `CommandPaletteSheet.kt`, `LockoutScreen.kt`, `LockedAppActivity.kt`, `GameLockoutCoordinator.kt`, and `QrPairingAndCommandHandler.kt`.
+- Preserved all internal enum/preference names (`CHILD_MANAGED`, `omni_child_space`, `OMNI_PAIR1`, `OMNI_REQ1`, `OMNI_STAT1`) so saved state and pairing remain intact.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

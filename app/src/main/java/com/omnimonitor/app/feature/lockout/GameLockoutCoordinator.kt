@@ -672,7 +672,7 @@ object GameLockoutCoordinator {
 
     suspend fun applySignedParentCommand(context: Context, token: String): String {
         val secretB32 = ParentCommandEngine.getPairedSecretBase32(context)
-            ?: return "Child not paired with a Parent secret yet."
+            ?: return "This phone is not paired with a Primary Phone secret yet."
         val secretBytes = TotpEngine.decodeBase32(secretB32)
         val nowUtc = TrustedTimeClock.now().trustedUtcMs
         val lastSeq = ParentCommandEngine.getLastAcceptedChildSequence(context)

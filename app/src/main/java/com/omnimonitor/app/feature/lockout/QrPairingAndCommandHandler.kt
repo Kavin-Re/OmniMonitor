@@ -88,15 +88,15 @@ object QrPairingAndCommandHandler {
             }
         }
 
-        // 3. Signed Child Request (OMNI_REQ1|...) — replay-protected by sequence
+        // 3. Signed Time Request (OMNI_REQ1|...) — replay-protected by sequence
         if (trimmed.startsWith("OMNI_REQ1|")) {
             val b32 = ParentCommandEngine.getPairedSecretBase32(context)
-                ?: return QrFamilyOutcome.Rejected("Pair devices first to verify child requests.")
+                ?: return QrFamilyOutcome.Rejected("Pair devices first to verify time requests.")
             val req = ParentCommandEngine.verifyChildRequest(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
-                ?: return QrFamilyOutcome.Rejected("Invalid or expired child request QR.")
+                ?: return QrFamilyOutcome.Rejected("Invalid or expired time request QR.")
             val lastReqSeq = ParentCommandEngine.getLastAcceptedRequestSequence(context)
             if (req.sequence <= lastReqSeq) {
-                return QrFamilyOutcome.Rejected("Child request already processed (replay rejected).")
+                return QrFamilyOutcome.Rejected("Time request already processed (replay rejected).")
             }
             ParentCommandEngine.setLastAcceptedRequestSequence(context, req.sequence)
             return QrFamilyOutcome.ChildRequestReceived(req)

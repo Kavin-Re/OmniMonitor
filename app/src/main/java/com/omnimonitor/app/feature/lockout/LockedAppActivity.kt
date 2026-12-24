@@ -207,7 +207,7 @@ class LockedAppActivity : ComponentActivity() {
                             } else {
                                 if (!useRecoveryText) {
                                     Text(
-                                        text = "Enter 6-digit Parent / Guardian TOTP for a 15m pass",
+                                        text = "Enter 6-digit Primary Phone TOTP for a 15m pass",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

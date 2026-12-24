@@ -61,7 +61,7 @@ object CommandPaletteSearch {
         PaletteResult("hub_dataplan", "Data Plans & Quotas", "Billing cycle & 80%/100% alerts", "dataplan"),
         PaletteResult("hub_forensics", "Privacy & Forensics Lab", "Cam/Mic, Deep Sleep, ExitInfo, EXIF/URL, 16KB ELF", "forensics"),
         PaletteResult("hub_tools", "Diagnostics & Active Tools Hub", "Self-test, HUD, Net C1, Snapshots, APK Export", "tools_hub"),
-        PaletteResult("hub_lockout", "Game Lockout & Focus Guard", "Pooled budgets, TOTP, Parent ↔ Child sync", "lockout"),
+        PaletteResult("hub_lockout", "Game Lockout & Focus Guard", "Pooled budgets, TOTP, Family sync", "lockout"),
         PaletteResult("hub_settings", "Settings & API Diagnostics", "Theme, Capabilities, Shizuku, Encrypted Backup", "settings")
     )
 

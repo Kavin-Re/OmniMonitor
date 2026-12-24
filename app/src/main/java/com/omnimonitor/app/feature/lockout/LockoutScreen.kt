@@ -211,7 +211,7 @@ fun LockoutRoute(
     if (showQrScanner) {
         QrScannerDialog(
             title = "Scan Family / TOTP QR",
-            hint = "Scan 2-Min Pair QR, Parent Command QR, Child Request QR, or otpauth:// QR.",
+            hint = "Scan 2-Min Pair QR, Primary Phone Command QR, Time Request QR, or otpauth:// QR.",
             onScanned = { raw ->
                 scope.launch {
                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
@@ -224,7 +224,7 @@ fun LockoutRoute(
                             if (autoSetChildAfterScan && ChildModePolicy.canSwitchRole(deviceRole, DeviceRole.CHILD_MANAGED, isOwner, true)) {
                                 deviceRole = DeviceRole.CHILD_MANAGED
                                 ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
-                                statusMessage = "${outcome.message} Switched to Child My Space."
+                                statusMessage = "${outcome.message} Ready — My Space active."
                             } else {
                                 statusMessage = outcome.message
                             }
@@ -235,7 +235,7 @@ fun LockoutRoute(
                         }
                         is QrFamilyOutcome.ChildRequestReceived -> {
                             scannedChildRequest = outcome.request
-                            statusMessage = "Child asked for +${outcome.request.requestedMinutes}m (${outcome.request.reason}). Choose Approve, +5m, or Talk Later below."
+                            statusMessage = "Time request: +${outcome.request.requestedMinutes}m (${outcome.request.reason}). Choose Approve, +5m, or Talk Later below."
                         }
                         is QrFamilyOutcome.Rejected -> {
                             statusMessage = outcome.reason
@@ -257,8 +257,8 @@ fun LockoutRoute(
         item {
             Text("Game Lockout & Focus", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             val subtitle = when (effectiveRole) {
-                DeviceRole.CHILD_MANAGED -> "MANAGED CHILD DEVICE • Protected by Parent"
-                DeviceRole.ADULT_PARENT -> "ADULT PARENT CONSOLE • Controls Child Device"
+                DeviceRole.CHILD_MANAGED -> "PERSONAL SPACE • Protected by Focus Guard"
+                DeviceRole.ADULT_PARENT -> "FAMILY PLAN • Paired Phone"
                 DeviceRole.STANDALONE -> "Simple daily game limits, scheduled focus blocks & second-device lock."
             }
             Text(
@@ -807,7 +807,7 @@ fun LockoutRoute(
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("2-Phone Role (Adult ↔ Child)", fontWeight = FontWeight.SemiBold)
+                            Text("2-Phone Setup (Primary ↔ Personal)", fontWeight = FontWeight.SemiBold)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 DeviceRole.entries.forEach { role ->
                                     if (!isOwner || role == DeviceRole.CHILD_MANAGED) {
@@ -827,7 +827,7 @@ fun LockoutRoute(
                                                         ParentCommandEngine.setRole(context, role)
                                                         statusMessage = "Device role set to ${role.name}."
                                                     } else {
-                                                        statusMessage = "Leaving Child mode requires Adult TOTP in Security tab."
+                                                        statusMessage = "Changing mode requires Primary Phone code in Guard tab."
                                                     }
                                                 }
                                             },
@@ -835,8 +835,8 @@ fun LockoutRoute(
                                                 Text(
                                                     when (role) {
                                                         DeviceRole.STANDALONE -> "Solo"
-                                                        DeviceRole.ADULT_PARENT -> "Adult"
-                                                        DeviceRole.CHILD_MANAGED -> "Child"
+                                                        DeviceRole.ADULT_PARENT -> "Primary"
+                                                        DeviceRole.CHILD_MANAGED -> "Personal"
                                                     }
                                                 )
                                             }
@@ -859,7 +859,7 @@ fun LockoutRoute(
                                 OutlinedButton(onClick = {
                                     autoSetChildAfterScan = true
                                     showQrScanner = true
-                                }) { Text("Scan & Child") }
+                                }) { Text("Scan & Join") }
                                 OutlinedButton(onClick = {
                                     val generated = TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20))
                                     pairedSecretInput = generated
@@ -875,10 +875,10 @@ fun LockoutRoute(
                     item {
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Adult Parent Console", fontWeight = FontWeight.SemiBold)
+                                Text("Primary Phone Console", fontWeight = FontWeight.SemiBold)
                                 if (scannedChildRequest != null) {
                                     StatusPill(
-                                        text = "Child asked +${scannedChildRequest!!.requestedMinutes}m: ${scannedChildRequest!!.reason}",
+                                        text = "Time request: +${scannedChildRequest!!.requestedMinutes}m — ${scannedChildRequest!!.reason}",
                                         tone = StatusTone.INFO
                                     )
                                 }
@@ -899,7 +899,7 @@ fun LockoutRoute(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("Child Unlock Code: $formattedOtp", style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace)
+                                        Text("Pass Code: $formattedOtp", style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace)
                                         StatusPill(text = "${remSec}s", tone = if (remSec <= 5) StatusTone.WARNING else StatusTone.INFO)
                                     }
                                     LinearProgressIndicator(
@@ -951,7 +951,7 @@ fun LockoutRoute(
                                 if (generatedCommandToken != null) {
                                     QrCodeCard(
                                         payload = generatedCommandToken!!,
-                                        label = "Child scans this QR to apply command",
+                                        label = "Scan on paired phone",
                                         sizeDp = 160.dp
                                     )
                                     Text(generatedCommandToken!!, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
@@ -1087,11 +1087,11 @@ fun LockoutRoute(
                     item {
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Child Device Controls", fontWeight = FontWeight.SemiBold)
+                                Text("Device Protection", fontWeight = FontWeight.SemiBold)
                                 OutlinedTextField(
                                     value = commandTokenInput,
                                     onValueChange = { commandTokenInput = it },
-                                    label = { Text("Paste Signed Parent Command Token") },
+                                    label = { Text("Paste Signed Primary Phone Token") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -1103,7 +1103,7 @@ fun LockoutRoute(
                                         commandTokenInput = ""
                                         refreshState()
                                     }
-                                }) { Text("Apply Parent Command") }
+                                }) { Text("Apply Signed Token") }
 
                                 val isOwner = DeviceOwnerEnforcer.isDeviceOwner(context)
                                 Text("Device Owner (T2+ Non-Uninstallable): ${if (isOwner) "ACTIVE" else "Not provisioned"}", fontWeight = FontWeight.Medium)
@@ -1112,7 +1112,7 @@ fun LockoutRoute(
                                         Button(onClick = {
                                             val ok = DeviceOwnerEnforcer.applyChildHardening(context)
                                             statusMessage = if (ok) "Applied uninstall/SafeBoot/ADB blocks." else "Failed."
-                                        }) { Text("Harden Child") }
+                                        }) { Text("Enable Guard") }
                                         OutlinedButton(onClick = {
                                             DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = false)
                                             statusMessage = "Released Device Owner restrictions."
@@ -1157,7 +1157,7 @@ fun ChildSettingsGate(
             modifier = Modifier.fillMaxSize().padding(24.dp),
             verticalArrangement = Arrangement.Center
         ) {
-            Text("Settings Locked (Child Mode)", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("Protected by Focus Guard", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = pinInput,

@@ -457,7 +457,7 @@ fun ToolsTabScreen(
             GroupedSection(title = "Control & Safety") {
                 HubActionRow(
                     title = "Game Lockout & Focus Guard",
-                    subtitle = "Pooled budgets, TOTP unlock, Parent ↔ Child sync & recovery",
+                    subtitle = "Pooled budgets, TOTP unlock, Family sync & recovery",
                     icon = Icons.Outlined.Lock,
                     onClick = { onOpenRoute("lockout") }
                 )
