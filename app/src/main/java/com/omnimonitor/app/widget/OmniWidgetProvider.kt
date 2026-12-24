@@ -9,9 +9,14 @@ import android.widget.RemoteViews
 import com.omnimonitor.app.MainActivity
 import com.omnimonitor.app.R
 import com.omnimonitor.app.core.FormatUtils
+import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.LockPolicyEngine
+import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import com.omnimonitor.app.telemetry.battery.BatteryTelemetry
 import com.omnimonitor.app.telemetry.network.NetworkTelemetry
 import com.omnimonitor.app.telemetry.screentime.ScreenTimeTelemetry
+import kotlinx.coroutines.runBlocking
 
 class OmniWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(
@@ -22,6 +27,22 @@ class OmniWidgetProvider : AppWidgetProvider() {
         val battery = BatteryTelemetry(context).sample()
         val net = NetworkTelemetry(context).sample()
         val screen = ScreenTimeTelemetry(context).collectLast24Hours()
+
+        val focusSummary = runCatching {
+            runBlocking {
+                val dao = AppDatabase.getInstance(context).lockDao()
+                val rule = dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
+                if (rule == null || !rule.enabled) {
+                    "Focus Pool: Paused"
+                } else {
+                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                    val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
+                    val used = dao.getPoolUsage(rule.ruleId, cycleKey)?.usedMs ?: 0L
+                    val leftMin = ((rule.dailyBudgetMs - used).coerceAtLeast(0L)) / 60_000L
+                    "Focus Pool: ${leftMin}m left today"
+                }
+            }
+        }.getOrDefault("Focus Pool: Ready")
 
         val launchIntent = PendingIntent.getActivity(
             context,
@@ -39,6 +60,7 @@ class OmniWidgetProvider : AppWidgetProvider() {
                     if (screen.hasPermission) "Screen Time: ${FormatUtils.formatDuration(screen.totalScreenTimeMs)}"
                     else "Screen Time: Needs Access"
                 )
+                setTextViewText(R.id.widget_focus, focusSummary)
                 setOnClickPendingIntent(R.id.widget_root, launchIntent)
             }
             appWidgetManager.updateAppWidget(widgetId, views)

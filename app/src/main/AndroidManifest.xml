@@ -129,6 +129,18 @@
             </intent-filter>
         </service>
 
+        <!-- Mark Moment Quick Settings Tile -->
+        <service
+            android:name=".core.monitoring.MarkMomentTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_menu_edit"
+            android:label="Mark Moment"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Home-Screen Summary Widget -->
         <receiver
             android:name=".widget.OmniWidgetProvider"

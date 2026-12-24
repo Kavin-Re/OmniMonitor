@@ -95,6 +95,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.omnimonitor.app.core.shortcuts.OmniShortcuts.publish(applicationContext)
+        com.omnimonitor.app.core.notifications.OmniNotificationRouter.ensureChannels(applicationContext)
         val initialRoute = intent?.getStringExtra("navigate_to")
         setContent {
             val vm: OmniViewModel = viewModel()
@@ -117,8 +119,12 @@ fun OmniMonitorApp(
 ) {
     val navController = rememberNavController()
     androidx.compose.runtime.LaunchedEffect(initialRoute) {
-        if (initialRoute == "lockout") {
-            navController.navigate("lockout")
+        when (initialRoute) {
+            "lockout", "timeline", "radio", "settings", "hotspot", "dataplan" -> navController.navigate(initialRoute)
+            "mark_moment" -> {
+                viewModel.addTimelineNote("Marked Moment (Shortcut)")
+                navController.navigate("timeline")
+            }
         }
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()

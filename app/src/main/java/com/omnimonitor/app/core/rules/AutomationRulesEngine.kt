@@ -20,9 +20,38 @@ data class RuleEvalResult(
     val reason: String
 )
 
+data class AutomationRecipe(
+    val id: String,
+    val title: String,
+    val description: String,
+    val defaultEnabled: Boolean
+)
+
 object AutomationRulesEngine {
     @Volatile
     var globalKillSwitch: Boolean = false
+
+    val builtInRecipes: List<AutomationRecipe> = listOf(
+        AutomationRecipe("night_guard", "Night Guard (22:30–06:30)", "Gentle focus guard & bedtime wind-down", true),
+        AutomationRecipe("data_saver", "Data Saver (80% Quota)", "P2 alert + quick Firewall link at 80% mobile quota", true),
+        AutomationRecipe("hotspot_watch", "Hotspot Watch (>30m)", "Notify if AP stays active longer than 30 minutes", false),
+        AutomationRecipe("new_game_catch", "New Game Catch", "Flag newly installed games for Focus Pool review", true),
+        AutomationRecipe("daily_checkin", "Morning / Evening Check-In", "Calm P3 digest summary at 08:30 and 21:00", false)
+    )
+
+    fun getEnabledRecipeIds(context: android.content.Context): Set<String> {
+        val prefs = context.getSharedPreferences("omni_recipes", android.content.Context.MODE_PRIVATE)
+        val saved = prefs.getStringSet("enabled_ids", null)
+        return saved ?: builtInRecipes.filter { it.defaultEnabled }.map { it.id }.toSet()
+    }
+
+    fun setRecipeEnabled(context: android.content.Context, id: String, enabled: Boolean): Set<String> {
+        val current = getEnabledRecipeIds(context).toMutableSet()
+        if (enabled) current.add(id) else current.remove(id)
+        context.getSharedPreferences("omni_recipes", android.content.Context.MODE_PRIVATE)
+            .edit().putStringSet("enabled_ids", current).apply()
+        return current
+    }
 
     fun evaluate(
         rule: AlertRule,

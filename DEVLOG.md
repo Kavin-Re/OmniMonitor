@@ -461,4 +461,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Upgraded `CommandPaletteSheet` (`CommandPaletteSearch` + `CommandPaletteDialog`) with executable action verbs (`focus`, `mark`, `hud`, `probe`, `block`, `export`), installed app dossier search, and `MainActivity` execution wiring.
 - Added `ActionEngineTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
 
-IN PROGRESS: Section 9 A3-A5 (Shortcuts, Mark Moment QS Tile, 3-Channel Notifications & 5 Recipes)
+### 62. Section 9 A3–A5 — Shortcuts, Mark Moment QS Tile, 3-Channel Notifications, Widget & Recipes
+- Added `OmniShortcuts.kt` (`ShortcutManagerCompat` dynamic launcher shortcuts: Focus Guard, Mark Moment, Between X & Y, Network Health) and deep-link handling in `MainActivity.kt`.
+- Added `MarkMomentTileService.kt` (registered in `AndroidManifest.xml`) to log timestamped `NOTE` events into Room directly from Quick Settings.
+- Added `OmniNotificationRouter.kt` with strict 3-channel anti-fatigue tiers (`P1_ACTION_REQUIRED`, `P2_HEADS_UP`, `P3_QUIET_DIGEST`), per-key cooldowns, `setGroup()` bundling, and deep-link actions.
+- Upgraded `OmniWidgetProvider.kt` + `omni_widget.xml` with Charcoal Dark styling and live Focus Pool remaining minutes.
+- Added 5 one-tap recipes (`Night Guard`, `Data Saver`, `Hotspot Watch`, `New Game Catch`, `Morning / Evening Check-In`) to `AutomationRulesEngine.kt` and `SettingsScreen.kt`.
+- Extended `ActionEngineTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

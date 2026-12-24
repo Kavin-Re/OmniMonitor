@@ -140,6 +140,38 @@ fun SettingsScreen(
             }
         }
         item {
+            var enabledRecipes by remember {
+                mutableStateOf(com.omnimonitor.app.core.rules.AutomationRulesEngine.getEnabledRecipeIds(context))
+            }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "1-Tap Automation Recipes",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    com.omnimonitor.app.core.rules.AutomationRulesEngine.builtInRecipes.forEach { recipe ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(recipe.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(recipe.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = recipe.id in enabledRecipes,
+                                onCheckedChange = { on ->
+                                    enabledRecipes = com.omnimonitor.app.core.rules.AutomationRulesEngine.setRecipeEnabled(context, recipe.id, on)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(

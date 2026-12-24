@@ -1,9 +1,12 @@
 package com.omnimonitor.app.core
 
 import com.omnimonitor.app.core.intelligence.IntelligenceEngine
+import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.rules.AutomationRulesEngine
 import com.omnimonitor.app.feature.search.CommandPaletteSearch
 import com.omnimonitor.app.feature.search.PaletteActionType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -33,5 +36,13 @@ class ActionEngineTest {
         )
         val chrome = appResults.firstOrNull { it.actionType == PaletteActionType.OPEN_DOSSIER }
         assertEquals("com.android.chrome", chrome?.actionArg)
+    }
+
+    @Test
+    fun `notification router enforces anti-fatigue cooldowns and 5 built-in recipes exist`() {
+        assertEquals(5, AutomationRulesEngine.builtInRecipes.size)
+        assertTrue(OmniNotificationRouter.shouldNotify("test_key_1", 60_000L, nowMs = 1_000_000L))
+        assertFalse(OmniNotificationRouter.shouldNotify("test_key_1", 60_000L, nowMs = 1_030_000L))
+        assertTrue(OmniNotificationRouter.shouldNotify("test_key_1", 60_000L, nowMs = 1_061_000L))
     }
 }
