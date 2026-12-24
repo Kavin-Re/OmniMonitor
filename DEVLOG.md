@@ -358,5 +358,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `DepthPass3And4Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`).
 - Verified Depth Passes 1–4 on attached Moto G34 5G (`ZA222KLZL3`): `adb install -r` succeeded, `MainActivity` launched with zero crashes in `logcat -s AndroidRuntime:E`.
 
+### 46. Depth Passes 5 & 6 — Binary/ELF/ZIP-Bomb Guard & Sensors/Tracker Tools
+- Added `BinaryAndSecurityDepth.kt` (ZIP-bomb-safe streaming APK/DEX/ELF inspector, `PT_LOAD` 16 KB alignment checker, framework signature detection, permission creep diff with `"Before first snapshot unknown"`).
+- Added `SensorsAndToolsDepth.kt` (ICAO barometric altitude estimator, non-opening URL tracking-parameter stripper).
+- Added `DepthPass5And6Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`).
+
 ## PENDING DEVICE VERIFY
-- (All pending slices verified on `ZA222KLZL3`.)
+- [ ] Depth Passes 5 & 6 (`BinaryAndSecurityDepth`, `SensorsAndToolsDepth`) — verify together with Pass 8 final release check on `ZA222KLZL3`
