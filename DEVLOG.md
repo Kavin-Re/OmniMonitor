@@ -600,3 +600,7 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `Counter +5m` wrap-up pass action and calm `Later` option on incoming time requests in `LockoutScreen.kt`, and reframed stale heartbeat copy to non-accusatory diagnostic wording ("Sync paused — battery saver, offline, or guard stopped").
 - Updated `TrustTier.TRANSITIONAL` description in `FamilyTrustAndPairing.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 83. Custom Time-Proposal Stepper & Non-Begging UX
+- Upgraded `ChildMySpaceScreen.kt` ("Propose Extra Time") and `LockedAppActivity.kt` with a `-5m` / `+5m` custom duration stepper (`5..120m`), quick presets (`10m`–`60m`), `"Trade from tomorrow"` reason chip, and dignified `"Send +Xm"` framing.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

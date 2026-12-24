@@ -459,23 +459,40 @@ fun ChildMySpaceScreen(
                 // TAB 2: ASK / STYLE
                 2 -> {
                     item {
-                        GroupedSection(title = "Ask for Extra Time") {
+                        GroupedSection(title = "Propose Extra Time") {
                             Text(
-                                text = "Choose how much time you need and send a polite request.",
+                                text = "Choose the exact time you need—no back-and-forth needed.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                OutlinedButton(onClick = { askMinutes = (askMinutes - 5).coerceAtLeast(5) }) {
+                                    Text("-5m")
+                                }
+                                Text(
+                                    text = "+${askMinutes} minutes",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                OutlinedButton(onClick = { askMinutes = (askMinutes + 5).coerceAtMost(120) }) {
+                                    Text("+5m")
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(5, 10, 15, 30, 60).forEach { mins ->
+                                listOf(10, 15, 30, 45, 60).forEach { mins ->
                                     FilterChip(
                                         selected = askMinutes == mins,
                                         onClick = { askMinutes = mins },
-                                        label = { Text("+${mins}m") }
+                                        label = { Text("${mins}m") }
                                     )
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("Finishing match", "With friends", "Break time").forEach { r ->
+                                listOf("Finishing match", "With friends", "Trade from tomorrow").forEach { r ->
                                     FilterChip(
                                         selected = askReason == r,
                                         onClick = { askReason = r },
@@ -494,14 +511,14 @@ fun ChildMySpaceScreen(
                                         askQrPayload = req
                                         if (req != null) P2pSyncQueue.enqueue(context, req)
                                         askResult = if (req != null) {
-                                            "Requested +${askMinutes}m — queued for Wi-Fi & QR ready."
+                                            "Proposed +${askMinutes}m — queued for Wi-Fi & QR ready."
                                         } else {
-                                            "Request noted (+${askMinutes}m, $askReason) — ask your primary phone for their 6-digit code."
+                                            "Proposed +${askMinutes}m ($askReason) — enter your Primary Phone's 6-digit code when ready."
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Ask for ${askMinutes}m")
+                                    Text("Send +${askMinutes}m")
                                 }
                                 OutlinedButton(
                                     onClick = { showChildScanner = true },

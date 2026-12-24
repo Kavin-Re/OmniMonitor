@@ -309,13 +309,30 @@ class LockedAppActivity : ComponentActivity() {
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    TextButton(onClick = { askMinutes = (askMinutes - 5).coerceAtLeast(5) }) {
+                                        Text("-5m")
+                                    }
+                                    Text(
+                                        text = "Need +${askMinutes}m",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    TextButton(onClick = { askMinutes = (askMinutes + 5).coerceAtMost(120) }) {
+                                        Text("+5m")
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    listOf(5, 10, 15, 30).forEach { mins ->
+                                    listOf(10, 15, 30, 60).forEach { mins ->
                                         androidx.compose.material3.FilterChip(
                                             selected = askMinutes == mins,
                                             onClick = { askMinutes = mins },
-                                            label = { Text("+${mins}m") },
+                                            label = { Text("${mins}m") },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -344,7 +361,7 @@ class LockedAppActivity : ComponentActivity() {
                                         },
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text("Ask +${askMinutes}m")
+                                        Text("Send +${askMinutes}m")
                                     }
                                 }
                                 if (askQrToken != null) {
