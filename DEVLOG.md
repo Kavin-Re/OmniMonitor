@@ -330,6 +330,11 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `SelfCrashGuard.kt` (3-crashes-in-60s Safe Mode detector), `EncryptedBackupEngine.kt` (PBKDF2WithHmacSHA256 + chunked 64 KB AES-256-GCM AEAD + `sqlite_master` header verification), and `SetupWizardScreen.kt`.
 - Added `SprintB1Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 40. Sprint B2 — QS Tile, Rules Engine, Compare Windows, Safe Reports & App Lock
+- Added `AutomationRulesEngine.kt` (hysteresis enter/clear bands, per-rule cooldown, global kill switch), `TimelineComparisonEngine.kt` (Compare Windows + Ask Your Timeline), `SafeReportExporter.kt` (XSS-escaped HTML, Markdown, formula-neutralized CSV).
+- Added `LiveMonitorTileService.kt` (`PendingIntent` on API 34+ + `unlockAndRun`, registered in `AndroidManifest.xml`) and `AppLockGuard.kt` (`FLAG_SECURE` window helper).
+- Added `SprintB2Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
 - [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
@@ -339,3 +344,4 @@ All architectural decisions, environment setups, builds, and code changes are re
 - [ ] Pass 7A Slice E (`LockoutScreen`, `Release All OmniMonitor Locks`, ADB Recovery Sheet, `LockoutTileService`, `FLAG_SECURE`) — Moto G34 5G verification before enabling Strict Mode
 - [ ] Pass 7B (`PackageChangeReceiver`, `OmniDeviceAdminReceiver`, `ProtectionHealthMonitor`) — Moto G34 5G verification
 - [ ] Sprint B1 (`AppIconCache`, `InteractiveCharts`, `SelfCrashGuard`, `EncryptedBackupEngine`, `SetupWizardScreen`) — Moto G34 5G verification
+- [ ] Sprint B2 (`LiveMonitorTileService`, `AutomationRulesEngine`, `TimelineComparisonEngine`, `SafeReportExporter`, `AppLockGuard`) — Moto G34 5G verification
