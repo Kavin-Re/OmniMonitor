@@ -391,3 +391,7 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Persisted `sleep_enabled`, `study_enabled`, `continuous_session_ms`, and `last_game_active_elapsed_ms` in `SharedPreferences("omnimonitor_lock_state")`, added `startEnforcementService()` auto-start when enabling Games Pool, and `createCustomRule()` in `GameLockoutCoordinator.kt`.
 - Added Enforcement Readiness banner (one-tap Grant Usage Access & Start Live 1.5s Guard), Copy `otpauth://` URI + Open Authenticator buttons, and Create Custom Rule card in `LockoutScreen.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and Moto G34 5G (`ZA222KLZL3`) install + `LockoutRoute` launch with zero crashes.
+
+### 51. Game Lockout Ease-of-Use Redesign
+- Redesigned `LockoutRoute` in `LockoutScreen.kt` into 4 clean tabs (`Overview` | `Games` | `Schedules` | `Security`) with a daily progress bar, 1-tap presets (`Focus Now (0m)`, `30m / day`, `60m / day`), plain-English quick toggles, searchable games list, and one-tap `Unlock All Apps Now`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and Moto G34 5G (`ZA222KLZL3`) install + launch with zero crashes.
