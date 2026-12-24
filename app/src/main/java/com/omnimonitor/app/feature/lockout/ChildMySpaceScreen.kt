@@ -1,0 +1,433 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.datastore.DataPlanSettings
+import com.omnimonitor.app.core.datastore.OmniThemeMode
+import com.omnimonitor.app.ui.components.GroupedSection
+import com.omnimonitor.app.ui.components.StatusPill
+import com.omnimonitor.app.ui.components.StatusTone
+import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Calm 3-tab "My Space" shell shown ONLY inside OmniMonitor when Child Mode is active.
+ * Keeps the phone itself 100% normal; hides all admin/surveillance chrome and jargon.
+ * Quietly opens a Parent TOTP door on long-press of the "My Space" title or footer version.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ChildMySpaceScreen(
+    settings: DataPlanSettings,
+    onSelectThemeMode: (OmniThemeMode) -> Unit,
+    onToggleDynamicColor: (Boolean) -> Unit,
+    onParentUnlocked: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val dao = remember { AppDatabase.getInstance(context).lockDao() }
+    val prefs = remember { context.getSharedPreferences("omni_child_space", Context.MODE_PRIVATE) }
+
+    val rules by dao.observeRules().collectAsState(initial = emptyList())
+    val mainRule = rules.firstOrNull { it.ruleId == GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }
+
+    var usedMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(mainRule) {
+        withContext(Dispatchers.IO) {
+            val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
+            val nowUtc = TrustedTimeClock.now().trustedUtcMs
+            val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
+            usedMs = dao.getPoolUsage(r.ruleId, cycleKey)?.usedMs ?: 0L
+        }
+    }
+
+    val budgetMin = (mainRule?.dailyBudgetMs ?: (60 * 60_000L)) / 60_000L
+    val usedMin = usedMs / 60_000L
+    val leftMin = (budgetMin - usedMin).coerceAtLeast(0L)
+    val progress = if (budgetMin > 0L) (usedMin.toFloat() / budgetMin.toFloat()).coerceIn(0f, 1f) else 0f
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var flexPaused by remember { mutableStateOf(prefs.getBoolean("flex_paused", false)) }
+    var bankedMinutes by remember { mutableIntStateOf(prefs.getInt("banked_min", 0)) }
+    var windDownChoice by remember { mutableIntStateOf(prefs.getInt("wind_down_min", 5)) }
+    var splitChoice by remember { mutableStateOf(prefs.getString("split_choice", "Balanced") ?: "Balanced") }
+    var askReason by remember { mutableStateOf("Finishing match") }
+    var askResult by remember { mutableStateOf<String?>(null) }
+
+    var showParentDoor by remember { mutableStateOf(false) }
+    var parentTotpInput by remember { mutableStateOf("") }
+    var parentDoorError by remember { mutableStateOf<String?>(null) }
+
+    if (showParentDoor) {
+        AlertDialog(
+            onDismissRequest = {
+                showParentDoor = false
+                parentTotpInput = ""
+                parentDoorError = null
+            },
+            title = { Text("Parent Access") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter the 6-digit Parent TOTP code to open full controls.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = parentTotpInput,
+                        onValueChange = { parentTotpInput = it },
+                        label = { Text("6-digit TOTP or Recovery Code") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (parentDoorError != null) {
+                        Text(parentDoorError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    scope.launch {
+                        val outcome = withContext(Dispatchers.IO) {
+                            TotpVerificationService.verifyAndPersist(
+                                dao,
+                                parentTotpInput,
+                                TrustedTimeClock.now().trustedUtcMs,
+                                SystemClock.elapsedRealtime()
+                            )
+                        }
+                        if (outcome.authorized) {
+                            showParentDoor = false
+                            parentTotpInput = ""
+                            parentDoorError = null
+                            onParentUnlocked()
+                        } else {
+                            parentDoorError = outcome.message
+                        }
+                    }
+                }) { Text("Unlock") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showParentDoor = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    val tabItems = listOf(
+        Triple("My Day", Icons.Outlined.WbSunny, Icons.Filled.WbSunny),
+        Triple("My Plan", Icons.Outlined.CalendarToday, Icons.Filled.CalendarToday),
+        Triple("Ask / Style", Icons.Outlined.AutoAwesome, Icons.Filled.AutoAwesome)
+    )
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                tabItems.forEachIndexed { idx, (label, outlined, filled) ->
+                    NavigationBarItem(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        icon = { Icon(if (selectedTab == idx) filled else outlined, contentDescription = label) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = { showParentDoor = true }
+                        )
+                ) {
+                    Text(
+                        text = "My Space",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Your calm daily rhythm and choices",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            when (selectedTab) {
+                // TAB 0: MY DAY
+                0 -> {
+                    item {
+                        val sem = LocalOmniSemanticColors.current
+                        val ringColor = when {
+                            progress >= 0.9f -> sem.warning
+                            else -> sem.good
+                        }
+                        val trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        GroupedSection {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                Box(modifier = Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val stroke = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
+                                        drawArc(color = trackColor, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = stroke)
+                                        drawArc(color = ringColor, startAngle = -90f, sweepAngle = (1f - progress) * 360f, useCenter = false, style = stroke)
+                                    }
+                                    Text("${leftMin}m", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    StatusPill(
+                                        text = if (flexPaused) "Flex Paused" else "Ready",
+                                        tone = if (flexPaused) StatusTone.INFO else StatusTone.GOOD
+                                    )
+                                    Text(
+                                        text = "${leftMin}m left today",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "${usedMin}m used of ${budgetMin}m daily plan",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        GroupedSection(title = "Flex Pause Banking") {
+                            Text(
+                                text = "Need to step away? Pause your timer now and save unused minutes for later today.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusPill(text = "Banked: ${bankedMinutes}m", tone = StatusTone.INFO)
+                                Button(onClick = {
+                                    flexPaused = !flexPaused
+                                    if (flexPaused) {
+                                        bankedMinutes = (bankedMinutes + leftMin.coerceAtMost(15L).toInt()).coerceAtMost(60)
+                                    }
+                                    prefs.edit()
+                                        .putBoolean("flex_paused", flexPaused)
+                                        .putInt("banked_min", bankedMinutes)
+                                        .apply()
+                                }) {
+                                    Text(if (flexPaused) "Resume Session" else "Save Point & Pause")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 1: MY PLAN (Choices inside fixed caps)
+                1 -> {
+                    item {
+                        GroupedSection(title = "Today's Shared Agreement") {
+                            Text(
+                                text = "Daily Play Budget: ${budgetMin} minutes",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Pick how you want your reminders and rhythm set inside your daily plan.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    item {
+                        GroupedSection(title = "Wind-Down Reminder") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(10, 5, 2).forEach { mins ->
+                                    FilterChip(
+                                        selected = windDownChoice == mins,
+                                        onClick = {
+                                            windDownChoice = mins
+                                            prefs.edit().putInt("wind_down_min", mins).apply()
+                                        },
+                                        label = { Text("${mins}m before") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        GroupedSection(title = "My Schedule Preference") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("Afternoon", "Balanced", "Evening").forEach { mode ->
+                                    FilterChip(
+                                        selected = splitChoice == mode,
+                                        onClick = {
+                                            splitChoice = mode
+                                            prefs.edit().putString("split_choice", mode).apply()
+                                        },
+                                        label = { Text(mode) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 2: ASK / STYLE
+                2 -> {
+                    item {
+                        GroupedSection(title = "Ask for +15 Minutes") {
+                            Text(
+                                text = "Send a quick, polite request to your parent for extra time.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("Finishing match", "With friends", "Break time").forEach { r ->
+                                    FilterChip(
+                                        selected = askReason == r,
+                                        onClick = { askReason = r },
+                                        label = { Text(r) }
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                    val req = ParentCommandEngine.buildSignedRequest(context, 15, askReason, nowUtc)
+                                    askResult = if (req != null) {
+                                        "Request ready! Share code:\n${req.take(44)}…"
+                                    } else {
+                                        "Request noted ($askReason) — ask your parent to enter their 6-digit code."
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Ask for 15m")
+                            }
+                            if (askResult != null) {
+                                Text(
+                                    text = askResult!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        GroupedSection(title = "Customize My Look") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OmniThemeMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = settings.themeMode == mode,
+                                        onClick = { onSelectThemeMode(mode) },
+                                        label = { Text(mode.label, maxLines = 1) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Wallpaper Accent Colors", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = settings.useDynamicColor,
+                                    onCheckedChange = onToggleDynamicColor,
+                                    enabled = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "OmniMonitor • Calm Space v1.0",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(onClick = {}, onLongClick = { showParentDoor = true })
+                )
+            }
+        }
+    }
+}

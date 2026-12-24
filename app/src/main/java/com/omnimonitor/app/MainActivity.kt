@@ -132,6 +132,25 @@ fun OmniMonitorApp(
     val currentDestination = backStack?.destination
     val currentRoute = currentDestination?.route ?: TopTab.Today.route
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val initialChildRestricted = remember {
+        com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
+            com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(context),
+            com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(context)
+        )
+    }
+    var parentSessionUnlocked by remember { mutableStateOf(false) }
+
+    if (initialChildRestricted && !parentSessionUnlocked) {
+        com.omnimonitor.app.feature.lockout.ChildMySpaceScreen(
+            settings = uiState.dataPlanSettings,
+            onSelectThemeMode = viewModel::setThemeMode,
+            onToggleDynamicColor = viewModel::setUseDynamicColor,
+            onParentUnlocked = { parentSessionUnlocked = true }
+        )
+        return
+    }
+
     val topTabs = listOf(TopTab.Today, TopTab.Network, TopTab.Device, TopTab.Tools)
     val isTopTab = topTabs.any { it.route == currentRoute }
     val activeCategory = MonitorCategory.entries.firstOrNull { it.route == currentRoute }

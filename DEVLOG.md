@@ -468,3 +468,12 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Upgraded `OmniWidgetProvider.kt` + `omni_widget.xml` with Charcoal Dark styling and live Focus Pool remaining minutes.
 - Added 5 one-tap recipes (`Night Guard`, `Data Saver`, `Hotspot Watch`, `New Game Catch`, `Morning / Evening Check-In`) to `AutomationRulesEngine.kt` and `SettingsScreen.kt`.
 - Extended `ActionEngineTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 63. Sections 10 & 11 — Child Mode "My Space" Shell & Parent ↔ Child Hardening/Trust Loop
+- Added `ChildMySpaceScreen.kt`: calm 3-tab shell (`My Day` with Radial Ring & Flex Pause Banking, `My Plan` with choices inside fixed caps, `Ask / Style` with Ask for +15m & theme personalization), hiding all admin/surveillance chrome while keeping the phone itself 100% normal. Quiet long-press on `"My Space"` title or footer opens Parent TOTP Door.
+- Hardened `ParentCommandEngine.kt`: Android Keystore AES-GCM wrapped pairing secret, `issued <= nowUtcMs + 60s`, `valueMinutes in 0..1440`, `ruleId` regex sanitization, `OMNI_REQ1` & `OMNI_STAT1` signed tokens.
+- Added `FamilyTrustAndPairing.kt` (expiring 2-min QR/6-digit pairing offer, `Approve +15m` / `Counter +5m` / `Talk Later`, Living Family Agreement, Trust Ladder, Parent Pledge, freshness readout, monthly check-in check).
+- Added `WifiP2pSyncManager.kt` (`NsdManager` + `WifiManager.MulticastLock` + pinned TLS 1.3 cert fingerprint with offline fallback) and wired into `LockoutScreen.kt` Family tab.
+- Added `ParentChildHardeningTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+IN PROGRESS: Section 12 (Exhaustive Human-Centric QA on Moto G34 5G)

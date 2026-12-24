@@ -1,8 +1,16 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
 import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
 import javax.crypto.Mac
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 enum class DeviceRole {
@@ -32,6 +40,32 @@ data class SignedParentCommand(
     }
 }
 
+data class SignedChildRequest(
+    val pairId: String,
+    val requestedMinutes: Int,
+    val reason: String,
+    val sequence: Long,
+    val issuedAtUtc: Long,
+    val signatureHex: String
+) {
+    fun toTokenString(): String {
+        return "OMNI_REQ1|$pairId|$requestedMinutes|$reason|$sequence|$issuedAtUtc|$signatureHex"
+    }
+}
+
+data class SignedChildStatus(
+    val pairId: String,
+    val usedMinutes: Int,
+    val budgetMinutes: Int,
+    val isLocked: Boolean,
+    val issuedAtUtc: Long,
+    val signatureHex: String
+) {
+    fun toTokenString(): String {
+        return "OMNI_STAT1|$pairId|$usedMinutes|$budgetMinutes|${if (isLocked) 1 else 0}|$issuedAtUtc|$signatureHex"
+    }
+}
+
 sealed interface CommandVerifyResult {
     data class Valid(val command: SignedParentCommand) : CommandVerifyResult
     data class Rejected(val reason: String) : CommandVerifyResult
@@ -39,6 +73,14 @@ sealed interface CommandVerifyResult {
 
 object ParentCommandEngine {
     private const val PREFS = "omnimonitor_parent_child"
+    private const val KEY_ALIAS = "omni_parent_pair_aes"
+    private const val MAX_FUTURE_SKEW_MS = 60_000L
+    private val RULE_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,48}$")
+
+    fun sanitizeRuleId(raw: String): String {
+        val cleaned = raw.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        return cleaned.take(48).ifEmpty { GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }
+    }
 
     fun getRole(context: Context): DeviceRole {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("role", DeviceRole.STANDALONE.name)
@@ -49,13 +91,40 @@ object ParentCommandEngine {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("role", role.name).apply()
     }
 
+    fun getPairId(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getString("pair_id", null) ?: run {
+            val created = java.util.UUID.randomUUID().toString().take(8).uppercase()
+            prefs.edit().putString("pair_id", created).apply()
+            created
+        }
+    }
+
+    fun setPairId(context: Context, pairId: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString("pair_id", sanitizeRuleId(pairId)).apply()
+    }
+
     fun getPairedSecretBase32(context: Context): String? {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("paired_secret_b32", null)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val wrapped = prefs.getString("paired_secret_b32_enc", null)
+        if (wrapped != null) {
+            decryptFromKeystore(wrapped)?.let { return it }
+        }
+        return prefs.getString("paired_secret_b32", null)
     }
 
     fun setPairedSecretBase32(context: Context, secretBase32: String) {
         val cleaned = secretBase32.trim().uppercase()
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("paired_secret_b32", cleaned).apply()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        val encrypted = encryptWithKeystore(cleaned)
+        if (encrypted != null) {
+            prefs.putString("paired_secret_b32_enc", encrypted)
+            prefs.remove("paired_secret_b32")
+        } else {
+            prefs.putString("paired_secret_b32", cleaned)
+        }
+        prefs.apply()
     }
 
     fun nextParentSequence(context: Context): Long {
@@ -82,10 +151,12 @@ object ParentCommandEngine {
         issuedAtUtc: Long,
         ttlMs: Long = 10 * 60_000L
     ): SignedParentCommand {
+        val safeRuleId = sanitizeRuleId(ruleId)
+        val safeMinutes = valueMinutes.coerceIn(0, 1440)
         val expiresAtUtc = issuedAtUtc + ttlMs
-        val payload = "${type.name}|$ruleId|$valueMinutes|$sequence|$issuedAtUtc|$expiresAtUtc"
+        val payload = "${type.name}|$safeRuleId|$safeMinutes|$sequence|$issuedAtUtc|$expiresAtUtc"
         val sig = hmacSha256Hex(secretBytes, payload)
-        return SignedParentCommand(type, ruleId, valueMinutes, sequence, issuedAtUtc, expiresAtUtc, sig)
+        return SignedParentCommand(type, safeRuleId, safeMinutes, sequence, issuedAtUtc, expiresAtUtc, sig)
     }
 
     fun verifyToken(
@@ -101,11 +172,24 @@ object ParentCommandEngine {
         val type = runCatching { ParentCommandType.valueOf(parts[1]) }.getOrNull()
             ?: return CommandVerifyResult.Rejected("UNKNOWN_COMMAND_TYPE")
         val ruleId = parts[2]
+        if (!RULE_ID_REGEX.matches(ruleId)) {
+            return CommandVerifyResult.Rejected("INVALID_RULE_ID")
+        }
         val valueMinutes = parts[3].toIntOrNull() ?: return CommandVerifyResult.Rejected("INVALID_VALUE")
+        if (valueMinutes !in 0..1440) {
+            return CommandVerifyResult.Rejected("VALUE_OUT_OF_RANGE")
+        }
         val seq = parts[4].toLongOrNull() ?: return CommandVerifyResult.Rejected("INVALID_SEQUENCE")
         val issued = parts[5].toLongOrNull() ?: return CommandVerifyResult.Rejected("INVALID_TIMESTAMP")
         val expires = parts[6].toLongOrNull() ?: return CommandVerifyResult.Rejected("INVALID_EXPIRY")
         val sigHex = parts[7]
+
+        if (issued > nowUtcMs + MAX_FUTURE_SKEW_MS) {
+            return CommandVerifyResult.Rejected("FUTURE_ISSUED_REJECTED")
+        }
+        if (expires < issued) {
+            return CommandVerifyResult.Rejected("INVALID_EXPIRY_WINDOW")
+        }
 
         val payload = "${type.name}|$ruleId|$valueMinutes|$seq|$issued|$expires"
         val expectedSig = hmacSha256Hex(secretBytes, payload)
@@ -122,6 +206,125 @@ object ParentCommandEngine {
             SignedParentCommand(type, ruleId, valueMinutes, seq, issued, expires, sigHex)
         )
     }
+
+    fun buildSignedRequest(
+        context: Context,
+        minutes: Int,
+        reason: String,
+        nowUtcMs: Long
+    ): String? {
+        val secretB32 = getPairedSecretBase32(context) ?: return null
+        val secretBytes = TotpEngine.decodeBase32(secretB32)
+        if (secretBytes.isEmpty()) return null
+        val seq = nextParentSequence(context)
+        return signChildRequest(secretBytes, getPairId(context), minutes, reason, seq, nowUtcMs).toTokenString()
+    }
+
+    fun signChildRequest(
+        secretBytes: ByteArray,
+        pairId: String,
+        minutes: Int,
+        reason: String,
+        sequence: Long,
+        issuedAtUtc: Long
+    ): SignedChildRequest {
+        val safePair = sanitizeRuleId(pairId)
+        val safeMinutes = minutes.coerceIn(1, 240)
+        val safeReason = reason.replace("|", " ").trim().take(48).ifEmpty { "Extra time" }
+        val payload = "REQ|$safePair|$safeMinutes|$safeReason|$sequence|$issuedAtUtc"
+        val sig = hmacSha256Hex(secretBytes, payload)
+        return SignedChildRequest(safePair, safeMinutes, safeReason, sequence, issuedAtUtc, sig)
+    }
+
+    fun verifyChildRequest(
+        secretBytes: ByteArray,
+        token: String,
+        nowUtcMs: Long
+    ): SignedChildRequest? {
+        val parts = token.trim().split("|")
+        if (parts.size != 7 || parts[0] != "OMNI_REQ1") return null
+        val pairId = parts[1]
+        val minutes = parts[2].toIntOrNull()?.takeIf { it in 1..240 } ?: return null
+        val reason = parts[3]
+        val seq = parts[4].toLongOrNull() ?: return null
+        val issued = parts[5].toLongOrNull() ?: return null
+        val sigHex = parts[6]
+        if (issued > nowUtcMs + MAX_FUTURE_SKEW_MS || nowUtcMs - issued > 24 * 3_600_000L) return null
+        val payload = "REQ|$pairId|$minutes|$reason|$seq|$issued"
+        val expected = hmacSha256Hex(secretBytes, payload)
+        if (!MessageDigest.isEqual(expected.toByteArray(), sigHex.toByteArray())) return null
+        return SignedChildRequest(pairId, minutes, reason, seq, issued, sigHex)
+    }
+
+    fun signChildStatus(
+        secretBytes: ByteArray,
+        pairId: String,
+        usedMinutes: Int,
+        budgetMinutes: Int,
+        isLocked: Boolean,
+        issuedAtUtc: Long
+    ): SignedChildStatus {
+        val safePair = sanitizeRuleId(pairId)
+        val payload = "STAT|$safePair|$usedMinutes|$budgetMinutes|${if (isLocked) 1 else 0}|$issuedAtUtc"
+        val sig = hmacSha256Hex(secretBytes, payload)
+        return SignedChildStatus(safePair, usedMinutes, budgetMinutes, isLocked, issuedAtUtc, sig)
+    }
+
+    fun verifyChildStatus(
+        secretBytes: ByteArray,
+        token: String,
+        nowUtcMs: Long
+    ): SignedChildStatus? {
+        val parts = token.trim().split("|")
+        if (parts.size != 7 || parts[0] != "OMNI_STAT1") return null
+        val pairId = parts[1]
+        val used = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+        val budget = parts[3].toIntOrNull()?.takeIf { it in 0..1440 } ?: return null
+        val locked = parts[4] == "1"
+        val issued = parts[5].toLongOrNull() ?: return null
+        val sigHex = parts[6]
+        if (issued > nowUtcMs + MAX_FUTURE_SKEW_MS) return null
+        val payload = "STAT|$pairId|$used|$budget|${if (locked) 1 else 0}|$issued"
+        val expected = hmacSha256Hex(secretBytes, payload)
+        if (!MessageDigest.isEqual(expected.toByteArray(), sigHex.toByteArray())) return null
+        return SignedChildStatus(pairId, used, budget, locked, issued, sigHex)
+    }
+
+    private fun getOrCreateKeystoreKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            gen.init(
+                KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            gen.generateKey()
+        }
+    }.getOrNull()
+
+    private fun encryptWithKeystore(plain: String): String? = runCatching {
+        val key = getOrCreateKeystoreKey() ?: return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
+        "$ivB64:$ctB64"
+    }.getOrNull()
+
+    private fun decryptFromKeystore(packed: String): String? = runCatching {
+        val (ivB64, ctB64) = packed.split(":", limit = 2)
+        val key = getOrCreateKeystoreKey() ?: return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)))
+        String(cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP)), Charsets.UTF_8)
+    }.getOrNull()
 
     private fun hmacSha256Hex(secret: ByteArray, payload: String): String {
         val mac = Mac.getInstance("HmacSHA256")

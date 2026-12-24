@@ -853,8 +853,94 @@ fun LockoutRoute(
                                         statusMessage = "Copied signed command token."
                                     }) { Text("Copy Command Token") }
                                 }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = {
+                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                        val tok = ParentCommandEngine.signCommand(
+                                            TotpEngine.decodeBase32(b),
+                                            ParentCommandType.GRANT_PASS,
+                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                            5,
+                                            ParentCommandEngine.nextParentSequence(context),
+                                            TrustedTimeClock.now().trustedUtcMs
+                                        ).toTokenString()
+                                        generatedCommandToken = tok
+                                        statusMessage = "Countered with +5m pass."
+                                    }) { Text("Counter +5m") }
+                                    OutlinedButton(onClick = {
+                                        statusMessage = "Marked 'Talk later' — let's chat in person."
+                                    }) { Text("Talk Later") }
+                                }
                             }
                         }
+                    }
+                }
+
+                item {
+                    var agreement by remember { mutableStateOf(FamilyTrustAndPairing.loadAgreement(context)) }
+                    var pairingOffer by remember { mutableStateOf<ExpiringPairingOffer?>(null) }
+                    var p2pStatus by remember { mutableStateOf("Idle — offline QR/token ready") }
+                    val p2pMgr = remember { WifiP2pSyncManager(context) }
+                    DisposableEffect(Unit) {
+                        onDispose { p2pMgr.stopDiscovery() }
+                    }
+                    GroupedSection(title = "Family Agreement, Pairing & Wi-Fi P2P") {
+                        val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                        val checkInDue = FamilyTrustAndPairing.isMonthlyCheckInDue(agreement.lastReviewedUtc, nowUtc)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Trust Ladder: ${agreement.trustTier.label}", fontWeight = FontWeight.SemiBold)
+                            StatusPill(
+                                text = if (checkInDue) "Check-in Due" else FamilyTrustAndPairing.formatFreshness(agreement.lastSyncedUtc, nowUtc),
+                                tone = if (checkInDue) StatusTone.WARNING else StatusTone.GOOD
+                            )
+                        }
+                        Text(agreement.trustTier.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TrustTier.entries.forEach { tier ->
+                                FilterChip(
+                                    selected = agreement.trustTier == tier,
+                                    onClick = {
+                                        val updated = agreement.copy(trustTier = tier, lastReviewedUtc = nowUtc)
+                                        agreement = updated
+                                        FamilyTrustAndPairing.saveAgreement(context, updated)
+                                    },
+                                    label = { Text(tier.label) }
+                                )
+                            }
+                        }
+                        Text(
+                            "Parent Pledge: \"${agreement.parentPledge}\"",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                val sec = ParentCommandEngine.getPairedSecretBase32(context)
+                                    ?: TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20)).also {
+                                        pairedSecretInput = it
+                                        ParentCommandEngine.setPairedSecretBase32(context, it)
+                                    }
+                                pairingOffer = FamilyTrustAndPairing.createExpiringPairingOffer(
+                                    ParentCommandEngine.getPairId(context), sec, TrustedTimeClock.now().trustedUtcMs
+                                )
+                            }) { Text("2-Min Pair Code") }
+                            OutlinedButton(onClick = {
+                                p2pMgr.startDiscovery { _, msg -> p2pStatus = msg }
+                            }) { Text("Wi-Fi P2P Sync") }
+                        }
+                        if (pairingOffer != null) {
+                            Text(
+                                "6-Digit Pair PIN: ${pairingOffer!!.pin6Digit} (expires in 2m)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        Text("P2P Status: $p2pStatus", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
