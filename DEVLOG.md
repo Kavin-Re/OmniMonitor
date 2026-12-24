@@ -339,6 +339,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `NetworkDeepToolsC1.kt` (`getConnectionOwnerUid` API 29+, 3s Wi-Fi-bound `NetworkRequest` check, `frequencyToWifiChannel`, `buildWifiQrPayload`, IP-only `/24` LAN enumeration, SSRF-safe `inspectHttpSsrfSafe` blocking RFC 1918/loopback/CGNAT/link-local metadata IPs, and `queryRdap`).
 - Added `SprintC1Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 42. Sprint C2 — Device Snapshots & Diff, Split-Aware APK Export, Protected Freeze & Privacy Hygiene
+- Added `DeviceSnapshotEngine.kt` (named snapshots + package/metric diffing), `ApkExportAndFreeze.kt` (`sourceDir` + `splitSourceDirs` ZIP export, `ProtectedPackageGuard`-checked Shizuku `pm disable-user`/`pm enable`), and `PrivacyHygieneChecklist.kt` (Private DNS, USB Debugging, App Lock, `FLAG_SECURE`, Wi-Fi scanning scoring).
+- Added `SprintC2Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
 - [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
@@ -350,3 +354,4 @@ All architectural decisions, environment setups, builds, and code changes are re
 - [ ] Sprint B1 (`AppIconCache`, `InteractiveCharts`, `SelfCrashGuard`, `EncryptedBackupEngine`, `SetupWizardScreen`) — Moto G34 5G verification
 - [ ] Sprint B2 (`LiveMonitorTileService`, `AutomationRulesEngine`, `TimelineComparisonEngine`, `SafeReportExporter`, `AppLockGuard`) — Moto G34 5G verification
 - [ ] Sprint C1 (`NetworkDeepToolsC1`: `getConnectionOwnerUid`, Wi-Fi-bound check, LAN scan, RDAP, SSRF-safe HTTP) — Moto G34 5G verification
+- [ ] Sprint C2 (`DeviceSnapshotEngine`, `ApkExportAndFreeze`, `PrivacyHygieneChecklist`) — Moto G34 5G verification
