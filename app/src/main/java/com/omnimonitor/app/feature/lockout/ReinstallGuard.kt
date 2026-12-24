@@ -59,7 +59,7 @@ object ReinstallGuard {
     suspend fun evaluateReinstall(
         dao: LockDao,
         identity: PackageIdentityKey,
-        cycleKeyProvider: (ruleId: String) -> String
+        cycleKeyProvider: suspend (ruleId: String) -> String
     ): ReinstallDecision {
         val members = dao.getMembersByPackage(identity.packageName, identity.userSerial)
             .filter { !it.excluded }
@@ -93,7 +93,7 @@ object ReinstallGuard {
         identity: PackageIdentityKey,
         bootId: String,
         elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
-        cycleKeyProvider: (String) -> String
+        cycleKeyProvider: suspend (String) -> String
     ): ReinstallDecision {
         val decision = evaluateReinstall(dao, identity, cycleKeyProvider)
         if (decision.shouldRelock) {
@@ -134,9 +134,25 @@ class PackageChangeReceiver : BroadcastReceiver() {
                 val userSerial = ReinstallGuard.currentUserSerial(context)
                 val signer = ReinstallGuard.getSignerSha256(context, pkg)
                 val identity = PackageIdentityKey(userSerial, pkg, signer)
-                val nowUtc = System.currentTimeMillis()
-                ReinstallGuard.handlePackageReinstalled(dao, identity, "runtime") { ruleId ->
-                    LockPolicyEngine.computeCycleKey(nowUtc, "UTC", 4)
+                val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                val decision = ReinstallGuard.handlePackageReinstalled(dao, identity, "runtime") { ruleId ->
+                    val rule = dao.getRule(ruleId)
+                    LockPolicyEngine.computeCycleKey(
+                        nowUtc,
+                        rule?.zoneId ?: java.time.ZoneId.systemDefault().id,
+                        rule?.resetHour ?: 4
+                    )
+                }
+                if (decision.shouldRelock && ShizukuShellExecutor.isShizukuAvailable()) {
+                    LockoutEnforcer.suspendPackageWithJournal(
+                        context = context,
+                        dao = dao,
+                        ruleId = decision.matchingRuleIds.first(),
+                        packageName = pkg,
+                        userSerial = userSerial,
+                        bootId = "runtime",
+                        executor = ShizukuShellExecutor
+                    )
                 }
             } finally {
                 pending.finish()

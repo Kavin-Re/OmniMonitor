@@ -53,6 +53,9 @@ class TelemetryWorker(
                 activeTransport = radio.activeTransport
             )
             coordinator.checkDataPlanAlerts(net.mobileBytes24h)
+            runCatching {
+                com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(ctx)
+            }
             Result.success()
         } catch (_: Exception) {
             Result.retry()

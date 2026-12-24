@@ -45,6 +45,7 @@ import com.omnimonitor.app.feature.dataplan.DataPlanScreen
 import com.omnimonitor.app.feature.dossier.AppDossierScreen
 import com.omnimonitor.app.feature.forensics.ForensicsScreen
 import com.omnimonitor.app.feature.hotspot.HotspotScreen
+import com.omnimonitor.app.feature.lockout.LockoutRoute
 import com.omnimonitor.app.feature.search.CommandPaletteDialog
 import com.omnimonitor.app.feature.settings.SettingsScreen
 import com.omnimonitor.app.feature.timeline.TimelineScreen
@@ -62,6 +63,8 @@ import com.omnimonitor.app.ui.screens.PrivacyScreen
 import com.omnimonitor.app.ui.screens.RadioScreen
 import com.omnimonitor.app.ui.screens.ScreenTimeScreen
 import com.omnimonitor.app.ui.screens.SensorsScreen
+import com.omnimonitor.app.ui.screens.SetupWizardScreen
+import com.omnimonitor.app.ui.screens.SetupWizardStep
 import com.omnimonitor.app.ui.screens.StorageScreen
 import com.omnimonitor.app.ui.screens.SystemLogsScreen
 import com.omnimonitor.app.ui.screens.TodayTabScreen
@@ -79,9 +82,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val initialRoute = intent?.getStringExtra("navigate_to")
         setContent {
             OmniMonitorTheme {
-                OmniMonitorApp()
+                OmniMonitorApp(initialRoute = initialRoute)
             }
         }
     }
@@ -89,8 +93,16 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
+fun OmniMonitorApp(
+    viewModel: OmniViewModel = viewModel(),
+    initialRoute: String? = null
+) {
     val navController = rememberNavController()
+    androidx.compose.runtime.LaunchedEffect(initialRoute) {
+        if (initialRoute == "lockout") {
+            navController.navigate("lockout")
+        }
+    }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val backStack by navController.currentBackStackEntryAsState()
     val currentDestination = backStack?.destination
@@ -261,6 +273,27 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
                     webCompanion = uiState.webCompanion,
                     onToggleNotificationTitles = viewModel::setStoreNotificationTitles,
                     onToggleWebCompanion = viewModel::toggleWebCompanion
+                )
+            }
+            composable("lockout") {
+                LockoutRoute(
+                    usageAccessGranted = uiState.apiDiagnostics.any {
+                        it.name.contains("Usage", ignoreCase = true) && it.state == CapabilityState.AVAILABLE
+                    }
+                )
+            }
+            composable("setup") {
+                SetupWizardScreen(
+                    steps = uiState.apiDiagnostics.map { cap ->
+                        SetupWizardStep(
+                            id = cap.name,
+                            title = cap.name,
+                            description = cap.detail,
+                            granted = cap.state == CapabilityState.AVAILABLE,
+                            optional = cap.name.contains("Shizuku", ignoreCase = true)
+                        )
+                    },
+                    onGrantStep = { navController.navigate("settings") }
                 )
             }
             composable(MonitorCategory.NETWORK_DATA.route) { NetworkDataScreen(uiState) }

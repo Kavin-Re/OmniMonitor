@@ -370,3 +370,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 
 ## PENDING DEVICE VERIFY
 - (Empty — all sprints and depth passes verified on `ZA222KLZL3`.)
+
+### 48. Audit Remediation & End-to-End Game Lockout Wiring
+- Fixed all 3 `lintDebug` errors (`EncryptedBackupEngine` API-29 bounded `read()` loop replacing `readNBytes()`, `@SuppressLint("StartActivityAndCollapseDeprecated")` on `LiveMonitorTileService` & `LockoutTileService` `< API 34` fallbacks).
+- Added `OmniMonitorApp.kt` (`SelfCrashGuard.install(this)`), `data_extraction_rules.xml`, `url_bar_watcher_config.xml` + `UrlBarGamingWatcherService` in `AndroidManifest.xml`, `ShizukuShellExecutor.kt`, and updated `proguard-rules.pro`.
+- Fixed `PackageChangeReceiver` to resolve each rule's `(zoneId, resetHour)` and re-suspend via `ShizukuShellExecutor`; wired `GameLockoutCoordinator.tickEnforcement(...)` into `LiveMonitorService`, `TelemetryWorker`, and `BootReceiver`.
+- Built full interactive `LockoutRoute` in `LockoutScreen.kt` (Games Pool enable/budget presets, TOTP setup/rotation/Partner Mode `FLAG_SECURE`, detected `CATEGORY_GAME` membership toggles, Gaming Domain Pack switch, Protection Health, Drill Mode, Release All Locks, ADB Recovery Sheet) and routed `"lockout"`, `"setup"`, and `navigate_to` in `MainActivity.kt` & `DashboardScreen.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and launched `navigate_to=lockout` on Moto G34 5G (`ZA222KLZL3`) with zero crashes.

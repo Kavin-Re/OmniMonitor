@@ -1,6 +1,8 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.app.Activity
+import android.content.Intent
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,15 +17,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,10 +38,345 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
 import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
+import com.omnimonitor.app.core.database.entity.TotpConfigEntity
+import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.ZoneId
+
+@Composable
+fun LockoutRoute(
+    usageAccessGranted: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val dao = remember { AppDatabase.getInstance(context).lockDao() }
+
+    val rules by dao.observeRules().collectAsState(initial = emptyList())
+    val events by dao.observeLockEvents(30).collectAsState(initial = emptyList())
+    val firewallState by LocalFirewallVpnService.state.collectAsState()
+    val liveBanner by GameLockoutCoordinator.liveBanner.collectAsState()
+
+    var discoveredGames by remember { mutableStateOf<List<DiscoveredGameApp>>(emptyList()) }
+    var activeSuspensions by remember { mutableStateOf<List<LockSuspensionEntity>>(emptyList()) }
+    var activePipJournals by remember { mutableStateOf<List<PipAppOpJournalEntity>>(emptyList()) }
+    var usages by remember { mutableStateOf<List<LockPoolUsageEntity>>(emptyList()) }
+    var totpConfig by remember { mutableStateOf<TotpConfigEntity?>(null) }
+    var healthStatus by remember { mutableStateOf<ProtectionHealthStatus?>(null) }
+    var drillMode by remember { mutableStateOf(GameLockoutCoordinator.drillModeEnabled) }
+    var setupSecretBase32 by remember { mutableStateOf<String?>(null) }
+    var setupRecoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var totpInput by remember { mutableStateOf("") }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    suspend fun refreshState() {
+        withContext(Dispatchers.IO) {
+            val defaultRule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+            discoveredGames = GameLockoutCoordinator.discoverInstalledGames(context, defaultRule.ruleId)
+            activeSuspensions = dao.getActiveSuspensions()
+            activePipJournals = dao.getActivePipJournals()
+            totpConfig = dao.getTotpConfig()
+            val nowUtc = TrustedTimeClock.now().trustedUtcMs
+            val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, defaultRule.zoneId, defaultRule.resetHour)
+            usages = listOfNotNull(dao.getPoolUsage(defaultRule.ruleId, cycleKey))
+            healthStatus = ProtectionHealthMonitor.evaluate(
+                context = context,
+                usageAccessGranted = usageAccessGranted,
+                accessibilityWatcherEnabled = false,
+                accessibilityExpected = false,
+                heartbeatAgeMs = 0L
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshState()
+    }
+
+    val partnerMode = totpConfig?.partnerMode == true
+    val mainRule = rules.firstOrNull { it.ruleId == GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        LockoutScreen(
+            rules = rules,
+            usages = usages,
+            activeSuspensions = activeSuspensions,
+            activePipJournals = activePipJournals,
+            partnerModeEnabled = partnerMode,
+            drillModeEnabled = drillMode,
+            onToggleDrillMode = { enabled ->
+                drillMode = enabled
+                GameLockoutCoordinator.drillModeEnabled = enabled
+            },
+            onReleaseAllLocks = {
+                scope.launch {
+                    val count = withContext(Dispatchers.IO) { GameLockoutCoordinator.releaseAllLocks(context) }
+                    statusMessage = "Released $count lock/PiP entries."
+                    refreshState()
+                }
+            },
+            headerContent = {
+                if (liveBanner != null) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Active Enforcement: ${liveBanner!!.action.name}", fontWeight = FontWeight.Bold)
+                            Text("Package: ${liveBanner!!.packageName} • Remaining: ${liveBanner!!.remainingBudgetMs / 60_000L} min")
+                        }
+                    }
+                }
+
+                if (statusMessage != null) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Text(statusMessage!!, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                // Rule Controls + TOTP Gate
+                if (mainRule != null) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Enable All Games Pool", fontWeight = FontWeight.SemiBold)
+                                Switch(
+                                    checked = mainRule.enabled,
+                                    onCheckedChange = { wantEnabled ->
+                                        scope.launch {
+                                            val authOk = verifyTotpIfConfigured(totpConfig, totpInput)
+                                            val proposed = mainRule.copy(enabled = wantEnabled, updatedAtUtc = System.currentTimeMillis())
+                                            when (val res = LockPolicyEngine.authorizeLoosening(mainRule, proposed, authOk)) {
+                                                is PolicyMutationResult.Allowed -> {
+                                                    withContext(Dispatchers.IO) { dao.upsertRule(res.rule) }
+                                                    statusMessage = if (wantEnabled) "Games Pool enabled." else "Games Pool paused."
+                                                    refreshState()
+                                                }
+                                                is PolicyMutationResult.Denied -> {
+                                                    statusMessage = "Loosening gated (${res.reasons.joinToString()}): enter valid TOTP code first."
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+
+                            Text("Daily Budget Presets (tightening instant; loosening gated by TOTP):", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(0, 15, 30, 60, 120).forEach { mins ->
+                                    FilterChip(
+                                        selected = mainRule.dailyBudgetMs == mins * 60_000L,
+                                        onClick = {
+                                            scope.launch {
+                                                val authOk = verifyTotpIfConfigured(totpConfig, totpInput)
+                                                val proposed = mainRule.copy(dailyBudgetMs = mins * 60_000L, updatedAtUtc = System.currentTimeMillis())
+                                                when (val res = LockPolicyEngine.authorizeLoosening(mainRule, proposed, authOk)) {
+                                                    is PolicyMutationResult.Allowed -> {
+                                                        withContext(Dispatchers.IO) { dao.upsertRule(res.rule) }
+                                                        statusMessage = "Budget set to ${mins}m/day."
+                                                        refreshState()
+                                                    }
+                                                    is PolicyMutationResult.Denied -> {
+                                                        statusMessage = "Increasing budget requires valid TOTP code."
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        label = { Text("${mins}m") }
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Gaming Domain Pack (VPN DNS Flag)", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = firewallState.gamingDomainPackEnabled,
+                                    onCheckedChange = { LocalFirewallVpnService.setGamingDomainPackEnabled(it) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Cross-Device TOTP Setup & Verification
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Cross-Device TOTP & Partner Mode", fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(
+                            value = totpInput,
+                            onValueChange = { totpInput = it },
+                            label = { Text("6-digit TOTP or Recovery Code") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        val secret = TotpEngine.generateSecretBytes(20)
+                                        val b32 = TotpEngine.encodeBase32(secret)
+                                        val (enc, iv) = TotpEngine.wrapSecretWithKeystore(secret)
+                                        val (plainCodes, entities) = TotpEngine.generateRecoveryCodes(6)
+                                        dao.clearRecoveryCodes()
+                                        dao.insertRecoveryCodes(entities)
+                                        dao.upsertTotpConfig(
+                                            TotpConfigEntity(
+                                                id = 1,
+                                                enabled = true,
+                                                partnerMode = false,
+                                                algorithm = "SHA1",
+                                                digits = 6,
+                                                periodSeconds = 30,
+                                                keystoreAlias = TotpEngine.KEYSTORE_ALIAS,
+                                                encryptedSecretBase64 = enc,
+                                                ivBase64 = iv,
+                                                lastAcceptedStep = -1L,
+                                                failedAttempts = 0,
+                                                lockoutUntilUtc = 0L,
+                                                updatedAtUtc = System.currentTimeMillis()
+                                            )
+                                        )
+                                        setupSecretBase32 = b32
+                                        setupRecoveryCodes = plainCodes
+                                    }
+                                    statusMessage = "TOTP configured! Scan secret on your second device and save recovery codes offline."
+                                    refreshState()
+                                }
+                            }) {
+                                Text(if (totpConfig?.enabled == true) "Rotate TOTP" else "Setup TOTP")
+                            }
+                            if (totpConfig?.enabled == true) {
+                                OutlinedButton(onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            totpConfig?.let { dao.upsertTotpConfig(it.copy(partnerMode = !it.partnerMode)) }
+                                        }
+                                        setupSecretBase32 = null
+                                        refreshState()
+                                    }
+                                }) {
+                                    Text(if (partnerMode) "Partner: ON" else "Partner: OFF")
+                                }
+                            }
+                        }
+
+                        if (!partnerMode && setupSecretBase32 != null) {
+                            Text("Secret (shown once): $setupSecretBase32", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                            Text("Recovery codes: ${setupRecoveryCodes.joinToString(", ")}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+
+                // Protection Health & Detected Games
+                if (healthStatus != null) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Protection Health", fontWeight = FontWeight.SemiBold)
+                            Text("Shizuku T2: ${if (ShizukuShellExecutor.isShizukuAvailable()) "Connected" else "Unavailable (T1 overlay/redirect mode)"}")
+                            if (healthStatus!!.coverageLimitedProfileOnly) {
+                                Text(healthStatus!!.coverageNote!!, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (healthStatus!!.protectionDegraded) {
+                                Text("DEGRADED: ${healthStatus!!.degradedReasons.joinToString()}", color = MaterialTheme.colorScheme.error)
+                            }
+                            Text(healthStatus!!.deviceAdminLabel, style = MaterialTheme.typography.bodySmall)
+                            if (!Settings.canDrawOverlays(context)) {
+                                OutlinedButton(onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }) {
+                                    Text("Grant Display Over Other Apps (T1)")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (discoveredGames.isNotEmpty()) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Detected Games (${discoveredGames.size})", fontWeight = FontWeight.SemiBold)
+                            discoveredGames.take(15).forEach { game ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(game.label, style = MaterialTheme.typography.bodyMedium)
+                                        Text("${game.packageName} • ${game.classification.name}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Switch(
+                                        checked = game.includedInPool,
+                                        onCheckedChange = { include ->
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    GameLockoutCoordinator.setAppPoolMembership(
+                                                        context,
+                                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                        game.packageName,
+                                                        include
+                                                    )
+                                                }
+                                                refreshState()
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (events.isNotEmpty()) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Recent Lock Events (${events.size})", fontWeight = FontWeight.SemiBold)
+                            events.take(8).forEach { ev ->
+                                Text("${ev.eventType}: ${ev.packageName ?: ev.ruleId ?: "system"} — ${ev.detail}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+}
+
+private suspend fun verifyTotpIfConfigured(config: TotpConfigEntity?, code: String): Boolean {
+    if (config == null || !config.enabled) return true
+    if (code.isBlank()) return false
+    return withContext(Dispatchers.IO) {
+        val secret = runCatching { TotpEngine.unwrapSecretWithKeystore(config) }.getOrNull() ?: return@withContext false
+        val algo = if (config.algorithm == "SHA256") TotpAlgorithm.SHA256 else TotpAlgorithm.SHA1
+        val res = TotpEngine.verifyWithGuards(
+            secret = secret,
+            candidateCode = code,
+            nowUtcMs = TrustedTimeClock.now().trustedUtcMs,
+            lastAcceptedStep = config.lastAcceptedStep,
+            failedAttempts = config.failedAttempts,
+            lockoutUntilUtc = config.lockoutUntilUtc,
+            periodSeconds = config.periodSeconds,
+            digits = config.digits,
+            algorithm = algo
+        )
+        res is TotpVerifyResult.Accepted
+    }
+}
 
 @Composable
 fun LockoutScreen(
@@ -46,7 +388,8 @@ fun LockoutScreen(
     drillModeEnabled: Boolean,
     onToggleDrillMode: (Boolean) -> Unit,
     onReleaseAllLocks: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    headerContent: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
     var showAdbRecoverySheet by remember { mutableStateOf(false) }
@@ -81,6 +424,14 @@ fun LockoutScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        if (headerContent != null) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    headerContent()
+                }
+            }
         }
 
         item {

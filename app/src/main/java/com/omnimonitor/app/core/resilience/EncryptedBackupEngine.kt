@@ -82,8 +82,14 @@ object EncryptedBackupEngine {
             val iv = ByteArray(IV_BYTES)
             if (input.read(iv) != IV_BYTES) throw IllegalArgumentException("Truncated chunk IV")
 
-            val encBytes = input.readNBytes(encLen)
-            if (encBytes.size != encLen) throw IllegalArgumentException("Truncated encrypted chunk")
+            val encBytes = ByteArray(encLen)
+            var totalRead = 0
+            while (totalRead < encLen) {
+                val r = input.read(encBytes, totalRead, encLen - totalRead)
+                if (r <= 0) break
+                totalRead += r
+            }
+            if (totalRead != encLen) throw IllegalArgumentException("Truncated encrypted chunk")
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))

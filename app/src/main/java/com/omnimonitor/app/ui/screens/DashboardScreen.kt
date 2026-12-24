@@ -16,9 +16,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -242,6 +244,24 @@ fun ToolsTabScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            HubActionCard(
+                title = "Game Lockout & Focus Guard",
+                subtitle = "Pooled game budgets, TOTP unlock, T2 suspend & recovery",
+                summary = "Restrict games & web-games with cross-device TOTP",
+                icon = Icons.Outlined.Lock,
+                onClick = { onOpenRoute("lockout") }
+            )
+        }
+        item {
+            HubActionCard(
+                title = "Setup Wizard",
+                subtitle = "Guided permissions: Usage Access, Notifications, Shizuku",
+                summary = "Configure device capabilities",
+                icon = Icons.Outlined.Tune,
+                onClick = { onOpenRoute("setup") }
+            )
+        }
         item {
             HubActionCard(
                 title = "Settings & API Diagnostics",

@@ -109,6 +109,9 @@ class LiveMonitorService : Service() {
                     )
                     coordinator.checkBatteryHealthAlert(batt.levelPercent, batt.statusLabel == "Charging")
                 }
+                runCatching {
+                    com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(applicationContext)
+                }
                 tickCount++
                 delay(1500L)
             }

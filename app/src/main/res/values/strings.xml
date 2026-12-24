@@ -5,4 +5,5 @@
     <string name="live_monitor_tile_label">Live Monitor</string>
     <string name="hud_content_description">OmniMonitor 1Hz Telemetry HUD</string>
     <string name="release_all_locks">Release All OmniMonitor Locks</string>
+    <string name="url_watcher_description">Opt-in URL bar watcher for Game Lockout web-game domain limits</string>
 </resources>
