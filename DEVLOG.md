@@ -488,5 +488,12 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Wired `QrCodeCard` & `QrScannerDialog` into `LockoutScreen.kt` (Family tab + 1-tap `Fix Next` Guard Readiness button), `ChildMySpaceScreen.kt` (Ask for +15m QR & Scan Parent QR), and `DiagnosticsHubScreen.kt` (Wi-Fi QR bitmap).
 - Added `OmniQrTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
 
+### 66. QR Security & UX Hardening
+- Hardened `FamilyTrustAndPairing.acceptPairingOffer(...)` with constant-time SHA-256 PIN verification (`computePairingPin`) and minimum Base32 secret length checks.
+- Auto-generated 6 single-use recovery codes in Room during 1-scan `OMNI_PAIR1` setup (`QrPairingAndCommandHandler.kt`).
+- Upgraded `QrScannerDialog` (`OmniQr.kt`) with targeting reticle, CameraX Torch toggle, haptic confirmation on decode, and OEM-safe YUV row-stride compaction.
+- Added `ON_RESUME` lifecycle observer in `LockoutScreen.kt` for instant Guard Readiness refresh after returning from Android Settings, plus automatic `FLAG_SECURE` whenever pairing/command QR codes or the scanner are active.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
 PENDING DEVICE VERIFY:
 - [ ] Moto G34 5G (`ZA222KLZL3`) detached during build: install `app-debug.apk`, test `Scan QR` CameraX preview + `2-Min Pair Code` QR bitmap + `Fix Next` Guard Readiness + `Wi-Fi QR` bitmap.

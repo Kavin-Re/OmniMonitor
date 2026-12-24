@@ -30,11 +30,14 @@ object QrPairingAndCommandHandler {
                 ?: return QrFamilyOutcome.Rejected("Pairing QR expired (>2m) or invalid.")
             ParentCommandEngine.setPairId(context, offer.pairId)
             ParentCommandEngine.setPairedSecretBase32(context, offer.secretBase32)
-            // Zero-friction: also initialize Keystore-wrapped TOTP config if not already configured
+            // Zero-friction: also initialize Keystore-wrapped TOTP config + recovery codes if not already configured
             if (dao.getTotpConfig() == null) {
                 val rawSecret = TotpEngine.decodeBase32(offer.secretBase32)
                 if (rawSecret.isNotEmpty()) {
                     val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
+                    val (_, recoveryEntities) = TotpEngine.generateRecoveryCodes(6)
+                    dao.clearRecoveryCodes()
+                    dao.insertRecoveryCodes(recoveryEntities)
                     dao.upsertTotpConfig(
                         TotpConfigEntity(
                             id = 1,

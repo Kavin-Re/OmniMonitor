@@ -34,19 +34,23 @@ object FamilyTrustAndPairing {
     private const val PAIRING_TTL_MS = 2 * 60_000L
     private const val MONTHLY_MS = 30L * 24 * 3_600_000L
 
-    fun createExpiringPairingOffer(
-        pairId: String,
-        secretBase32: String,
-        nowUtcMs: Long
-    ): ExpiringPairingOffer {
-        val expires = nowUtcMs + PAIRING_TTL_MS
+    private fun computePairingPin(pairId: String, secretBase32: String, expires: Long): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("$pairId|$secretBase32|$expires".toByteArray(Charsets.UTF_8))
         val num = (((digest[0].toInt() and 0x7F) shl 24) or
             ((digest[1].toInt() and 0xFF) shl 16) or
             ((digest[2].toInt() and 0xFF) shl 8) or
             (digest[3].toInt() and 0xFF)) % 1_000_000
-        val pin = "%06d".format(num)
+        return "%06d".format(num)
+    }
+
+    fun createExpiringPairingOffer(
+        pairId: String,
+        secretBase32: String,
+        nowUtcMs: Long
+    ): ExpiringPairingOffer {
+        val expires = nowUtcMs + PAIRING_TTL_MS
+        val pin = computePairingPin(pairId, secretBase32, expires)
         val qr = "OMNI_PAIR1|$pairId|$secretBase32|$expires|$pin"
         return ExpiringPairingOffer(pairId, secretBase32, pin, expires, qr)
     }
@@ -58,7 +62,9 @@ object FamilyTrustAndPairing {
         val secret = parts[2]
         val expires = parts[3].toLongOrNull() ?: return null
         val pin = parts[4]
-        if (nowUtcMs > expires) return null
+        if (pairId.isBlank() || secret.length < 16 || nowUtcMs > expires) return null
+        val expectedPin = computePairingPin(pairId, secret, expires)
+        if (!MessageDigest.isEqual(expectedPin.toByteArray(), pin.toByteArray())) return null
         return ExpiringPairingOffer(pairId, secret, pin, expires, qrPayload)
     }
 

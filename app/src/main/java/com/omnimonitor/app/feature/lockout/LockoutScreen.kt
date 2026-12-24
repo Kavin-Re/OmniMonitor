@@ -145,11 +145,12 @@ fun LockoutRoute(
     val budgetMin = (mainRule?.dailyBudgetMs ?: 0L) / 60_000L
     val progress = if (budgetMin > 0L) (usedMin.toFloat() / budgetMin.toFloat()).coerceIn(0f, 1f) else 1f
 
-    DisposableEffect(partnerMode) {
+    val secureScreen = partnerMode || generatedCommandToken != null || showQrScanner
+    DisposableEffect(secureScreen) {
         val window = (context as? Activity)?.window
-        if (partnerMode) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (secureScreen) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onDispose {
-            if (partnerMode) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (secureScreen) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 
@@ -185,10 +186,22 @@ fun LockoutRoute(
     }
 
     val pmPower = remember { context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager }
-    val ignoringBatteryOpt = remember(selectedTab) {
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+                scope.launch { refreshState() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    val ignoringBatteryOpt = remember(selectedTab, resumeTick) {
         pmPower?.isIgnoringBatteryOptimizations(context.packageName) ?: true
     }
-    val canDrawOverlays = remember(selectedTab) { Settings.canDrawOverlays(context) }
+    val canDrawOverlays = remember(selectedTab, resumeTick) { Settings.canDrawOverlays(context) }
 
     val isOwner = remember(selectedTab) { DeviceOwnerEnforcer.isDeviceOwner(context) }
     val effectiveRole = if (isOwner) DeviceRole.CHILD_MANAGED else deviceRole

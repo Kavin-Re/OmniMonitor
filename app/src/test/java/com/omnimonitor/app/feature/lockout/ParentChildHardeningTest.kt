@@ -58,6 +58,9 @@ class ParentChildHardeningTest {
         assertEquals(6, offer.pin6Digit.length)
         assertNotNull(FamilyTrustAndPairing.acceptPairingOffer(offer.qrPayload, now + 60_000L))
         assertNull(FamilyTrustAndPairing.acceptPairingOffer(offer.qrPayload, now + 180_000L))
+        // Tampered PIN must be rejected even before expiry
+        val tampered = offer.qrPayload.dropLast(1) + if (offer.qrPayload.last() == '0') '1' else '0'
+        assertNull(FamilyTrustAndPairing.acceptPairingOffer(tampered, now + 10_000L))
 
         assertEquals("Synced 5m ago", FamilyTrustAndPairing.formatFreshness(now - 300_000L, now))
         assertFalse(FamilyTrustAndPairing.isMonthlyCheckInDue(now - 10L * 86_400_000L, now))

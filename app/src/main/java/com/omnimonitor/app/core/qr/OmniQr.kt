@@ -8,27 +8,35 @@ import android.net.Uri
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FlashlightOff
+import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,7 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -130,6 +140,7 @@ fun QrScannerDialog(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val haptic = LocalHapticFeedback.current
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -141,6 +152,8 @@ fun QrScannerDialog(
         hasCameraPermission = granted
     }
     var manualText by remember { mutableStateOf("") }
+    var torchOn by remember { mutableStateOf(false) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
     val delivered = remember { AtomicBoolean(false) }
 
     LaunchedEffect(Unit) {
@@ -165,14 +178,18 @@ fun QrScannerDialog(
                 if (hasCameraPermission) {
                     val executor = remember { Executors.newSingleThreadExecutor() }
                     DisposableEffect(Unit) {
-                        onDispose { executor.shutdown() }
+                        onDispose {
+                            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+                            executor.shutdown()
+                        }
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(220.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color.Black)
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
                     ) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
@@ -206,6 +223,7 @@ fun QrScannerDialog(
                                                     decodeQrFromImage(image, reader)?.let { decoded ->
                                                         if (delivered.compareAndSet(false, true)) {
                                                             ContextCompat.getMainExecutor(ctx).execute {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                                 onScanned(decoded)
                                                                 onDismiss()
                                                             }
@@ -215,7 +233,7 @@ fun QrScannerDialog(
                                                 }
                                             }
                                         provider.unbindAll()
-                                        provider.bindToLifecycle(
+                                        boundCamera = provider.bindToLifecycle(
                                             lifecycleOwner,
                                             CameraSelector.DEFAULT_BACK_CAMERA,
                                             preview,
@@ -226,6 +244,35 @@ fun QrScannerDialog(
                                 previewView
                             }
                         )
+                        // Targeting reticle
+                        Box(
+                            modifier = Modifier
+                                .size(148.dp)
+                                .border(
+                                    BorderStroke(2.dp, Color.White.copy(alpha = 0.85f)),
+                                    RoundedCornerShape(14.dp)
+                                )
+                        )
+                        // Torch toggle
+                        if (boundCamera?.cameraInfo?.hasFlashUnit() == true) {
+                            IconButton(
+                                onClick = {
+                                    torchOn = !torchOn
+                                    boundCamera?.cameraControl?.enableTorch(torchOn)
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                            ) {
+                                Icon(
+                                    imageVector = if (torchOn) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
+                                    contentDescription = if (torchOn) "Turn off flashlight" else "Turn on flashlight",
+                                    tint = Color.White
+                                )
+                            }
+                        }
                     }
                 } else {
                     OutlinedButton(
@@ -265,19 +312,26 @@ fun QrScannerDialog(
 
 private fun decodeQrFromImage(image: ImageProxy, reader: MultiFormatReader): String? {
     val plane = image.planes.firstOrNull() ?: return null
+    val width = image.width
+    val height = image.height
+    val rowStride = plane.rowStride
     val buffer = plane.buffer
-    val bytes = ByteArray(buffer.remaining())
-    buffer.get(bytes)
-    val source = PlanarYUVLuminanceSource(
-        bytes,
-        plane.rowStride,
-        image.height,
-        0,
-        0,
-        image.width.coerceAtMost(plane.rowStride),
-        image.height,
-        false
-    )
+    val data = if (rowStride == width) {
+        ByteArray(buffer.remaining()).also { buffer.get(it) }
+    } else {
+        // Compact out row padding so ZXing luminance alignment is exact on all OEMs
+        val compacted = ByteArray(width * height)
+        val row = ByteArray(rowStride)
+        for (y in 0 until height) {
+            val remaining = buffer.remaining()
+            if (remaining <= 0) break
+            val toRead = rowStride.coerceAtMost(remaining)
+            buffer.get(row, 0, toRead)
+            System.arraycopy(row, 0, compacted, y * width, width.coerceAtMost(toRead))
+        }
+        compacted
+    }
+    val source = PlanarYUVLuminanceSource(data, width, height, 0, 0, width, height, false)
     return runCatching {
         reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
     }.getOrNull().also {
