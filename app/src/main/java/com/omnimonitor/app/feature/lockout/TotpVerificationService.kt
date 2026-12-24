@@ -23,12 +23,16 @@ object TotpVerificationService {
         elapsedRealtimeMs: Long
     ): TotpChallengeOutcome {
         if (ParentCommandEngine.hasLocalParentPin(context)) {
-            if (ParentCommandEngine.verifyLocalParentPin(context, candidate)) {
-                return TotpChallengeOutcome(authorized = true, message = "Parent PIN accepted")
+            val pinRes = ParentCommandEngine.verifyLocalParentPinWithGuard(context, candidate, nowUtcMs)
+            if (pinRes.authorized) {
+                return TotpChallengeOutcome(authorized = true, message = pinRes.message)
+            }
+            if (pinRes.lockoutUntilUtc > nowUtcMs) {
+                return TotpChallengeOutcome(authorized = false, message = pinRes.message)
             }
             val cfg = dao.getTotpConfig()
             if (cfg == null || !cfg.enabled) {
-                return TotpChallengeOutcome(authorized = false, message = "Invalid Parent PIN")
+                return TotpChallengeOutcome(authorized = false, message = pinRes.message)
             }
         }
         return verifyAndPersist(dao, candidate, nowUtcMs, elapsedRealtimeMs)

@@ -122,6 +122,7 @@ class BleP2pSyncManager(private val context: Context) {
     private val seenAddresses = mutableSetOf<String>()
     private val serverAssembler = BleChunkAssembler()
     private val clientAssembler = BleChunkAssembler()
+    private val serverReplyQueues = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<ByteArray>>()
 
     fun hasBlePermissions(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -183,14 +184,31 @@ class BleP2pSyncManager(private val context: Context) {
                                 processTokens(env.tokens, onStatus)
                                 val outbound = P2pSyncQueue.peekAll(context)
                                 val reply = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
-                                rxChar.value = reply.toByteArray(Charsets.UTF_8)
+                                val replyChunks = BleChunkCodec.encodeChunks(reply.toByteArray(Charsets.UTF_8))
+                                val q = ArrayDeque<ByteArray>().apply { addAll(replyChunks) }
+                                serverReplyQueues[device.address] = q
                                 P2pSyncQueue.clear(context)
-                                gattServer?.notifyCharacteristicChanged(device, rxChar, false)
                             }
                         }
                     }
                     if (responseNeeded) {
                         gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                    }
+                }
+
+                override fun onCharacteristicReadRequest(
+                    device: BluetoothDevice,
+                    requestId: Int,
+                    offset: Int,
+                    characteristic: BluetoothGattCharacteristic
+                ) {
+                    if (characteristic.uuid == CHAR_RX_UUID) {
+                        val nextChunk = serverReplyQueues[device.address]?.let { q ->
+                            if (q.isEmpty()) ByteArray(0) else q.removeFirst()
+                        } ?: ByteArray(0)
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, nextChunk)
+                    } else {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
                     }
                 }
             })
@@ -249,6 +267,7 @@ class BleP2pSyncManager(private val context: Context) {
             activeGatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
                 private var chunks: List<ByteArray> = emptyList()
                 private var chunkIdx = 0
+                private var negotiatedPayloadSize = BleChunkCodec.DEFAULT_CHUNK_PAYLOAD
                 private var txCharRef: BluetoothGattCharacteristic? = null
                 private var rxCharRef: BluetoothGattCharacteristic? = null
 
@@ -261,6 +280,9 @@ class BleP2pSyncManager(private val context: Context) {
                 }
 
                 override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                    if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) {
+                        negotiatedPayloadSize = (mtu - 5).coerceIn(18, 480)
+                    }
                     gatt.discoverServices()
                 }
 
@@ -270,10 +292,11 @@ class BleP2pSyncManager(private val context: Context) {
                     rxCharRef = svc.getCharacteristic(CHAR_RX_UUID)
                     val tx = txCharRef ?: run { gatt.disconnect(); return }
 
+                    clientAssembler.reset()
                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
                     val outbound = P2pSyncQueue.peekAll(context)
                     val frame = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
-                    chunks = BleChunkCodec.encodeChunks(frame.toByteArray(Charsets.UTF_8))
+                    chunks = BleChunkCodec.encodeChunks(frame.toByteArray(Charsets.UTF_8), negotiatedPayloadSize)
                     chunkIdx = 0
                     if (chunks.isNotEmpty()) {
                         tx.value = chunks[0]
@@ -297,8 +320,13 @@ class BleP2pSyncManager(private val context: Context) {
                 override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
                     val raw = characteristic.value
                     if (status == BluetoothGatt.GATT_SUCCESS && raw != null && raw.isNotEmpty()) {
+                        val merged = clientAssembler.offer(raw)
+                        if (merged == null) {
+                            gatt.readCharacteristic(characteristic)
+                            return
+                        }
                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                        P2pSyncProtocol.decodeAuthenticated(String(raw, Charsets.UTF_8), secretBytes, nowUtc)?.let { env ->
+                        P2pSyncProtocol.decodeAuthenticated(String(merged, Charsets.UTF_8), secretBytes, nowUtc)?.let { env ->
                             if (env.pairId == pairId) {
                                 processTokens(env.tokens, onStatus)
                                 P2pSyncQueue.clear(context)
@@ -347,11 +375,24 @@ class BleP2pSyncManager(private val context: Context) {
         gattServer = null
         serverAssembler.reset()
         clientAssembler.reset()
+        serverReplyQueues.clear()
     }
 
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("7a8b0001-6f2d-4c1a-9e3b-5f0c1d2e3a4b")
         val CHAR_TX_UUID: UUID = UUID.fromString("7a8b0002-6f2d-4c1a-9e3b-5f0c1d2e3a4b")
         val CHAR_RX_UUID: UUID = UUID.fromString("7a8b0003-6f2d-4c1a-9e3b-5f0c1d2e3a4b")
+
+        fun requiredPermissions(): Array<String> {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                arrayOf(
+                    Manifest.permission.BLUETOOTH_SCAN,
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE
+                )
+            } else {
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+        }
     }
 }

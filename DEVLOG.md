@@ -634,3 +634,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Implemented `BleChunkCodec`, `BleChunkAssembler`, and `BleP2pSyncManager` (advertising OmniMonitor's BLE service UUID + `pairId` tag and exchanging HMAC-SHA256 authenticated `OMNI_FRAME_V2` payloads over GATT with zero OS Bluetooth pairing).
 - Wired `BleP2pSyncManager` into `LiveMonitorService` on both `ACTION_FLUSH_P2P` and the periodic sync tick alongside `WifiP2pSyncManager`.
 - Added unit tests for `BleChunkCodec` and `BleChunkAssembler` in `WifiP2pSyncTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 89. Quick PIN Cooldown, Neutral Copy & BLE GATT Reply Chunking
+- Added persistent escalating brute-force cooldown (5 fails → 5m, 10 fails → 30m, 15+ fails → 2h) to `ParentCommandEngine.verifyLocalParentPinWithGuard(...)` and wired it into `TotpVerificationService.verifyWithPinOrTotp(...)`.
+- Scrubbed user-visible `"Parent + Child"` / `"Parent PIN"` strings in `LockoutScreen.kt` and `LockedAppActivity.kt` back to `"Shared Phone Mode"` / `"Quick PIN"`.
+- Upgraded `BleP2pSyncManager.kt` with adaptive MTU chunking, chunked `CHAR_RX_UUID` GATT server/client read loops (`onCharacteristicReadRequest` + `onCharacteristicRead`), and a runtime `BLUETOOTH_SCAN`/`CONNECT`/`ADVERTISE` permission launcher in `LockoutScreen.kt`.
+- Added 23-byte MTU (`18B` payload) unit test for full `OMNI1` + `OMNI_REQ1` + `OMNI_STAT1` bundles in `WifiP2pSyncTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

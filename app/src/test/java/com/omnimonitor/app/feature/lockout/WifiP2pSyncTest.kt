@@ -100,4 +100,24 @@ class WifiP2pSyncTest {
         // Reject out-of-range totalChunks
         assertNull(assembler.offer(byteArrayOf(0, 99, 1, 2)))
     }
+
+    @Test
+    fun `BleChunkCodec handles 23-byte MTU (18B payload) for full signed OMNI1 + OMNI_REQ1 + OMNI_STAT1 bundle`() {
+        val secret = "0123456789ABCDEF0123".toByteArray()
+        val now = 1_700_000_000_000L
+        val cmd = ParentCommandEngine.signCommand(secret, ParentCommandType.GRANT_PASS, "games_pool", 30, 1L, now).toTokenString()
+        val req = ParentCommandEngine.signChildRequest(secret, "PAIR1", 30, "Holiday grace", 2L, now).toTokenString()
+        val stat = ParentCommandEngine.signChildStatus(secret, "PAIR1", 45, 90, false, now).toTokenString()
+
+        val frame = P2pSyncProtocol.encodeAuthenticated("PAIR1", listOf(cmd, req, stat), secret, now)
+        val chunks = BleChunkCodec.encodeChunks(frame.toByteArray(Charsets.UTF_8), chunkPayloadSize = 18)
+        assertTrue(chunks.size in 10..64)
+
+        val assembler = BleChunkAssembler()
+        var merged: ByteArray? = null
+        chunks.forEach { merged = assembler.offer(it) }
+        assertNotNull(merged)
+        val decoded = P2pSyncProtocol.decodeAuthenticated(String(merged!!, Charsets.UTF_8), secret, now)
+        assertEquals(listOf(cmd, req, stat), decoded?.tokens)
+    }
 }

@@ -468,6 +468,12 @@ object ParentCommandEngine {
         return tok
     }
 
+    data class LocalPinCheckResult(
+        val authorized: Boolean,
+        val message: String,
+        val lockoutUntilUtc: Long = 0L
+    )
+
     fun setLocalParentPin(context: Context, pin: String): Boolean {
         val cleaned = pin.trim()
         if (cleaned.length < 4 || !cleaned.all { it.isDigit() }) return false
@@ -476,6 +482,8 @@ object ParentCommandEngine {
         val hashHex = sha256Hex("$saltHex:$cleaned")
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("local_parent_pin_hash", "$saltHex:$hashHex")
+            .putInt("local_pin_fails", 0)
+            .putLong("local_pin_lockout_until", 0L)
             .apply()
         return true
     }
@@ -485,19 +493,59 @@ object ParentCommandEngine {
             .getString("local_parent_pin_hash", null).isNullOrBlank()
     }
 
-    fun verifyLocalParentPin(context: Context, candidate: String): Boolean {
-        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString("local_parent_pin_hash", null) ?: return false
+    fun verifyLocalParentPinWithGuard(
+        context: Context,
+        candidate: String,
+        nowUtcMs: Long = TrustedTimeClock.now().trustedUtcMs
+    ): LocalPinCheckResult {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val lockoutUntil = prefs.getLong("local_pin_lockout_until", 0L)
+        if (nowUtcMs < lockoutUntil) {
+            val waitSec = ((lockoutUntil - nowUtcMs) / 1000L).coerceAtLeast(1L)
+            return LocalPinCheckResult(false, "Locked for ${waitSec}s after failed PIN attempts", lockoutUntil)
+        }
+        val stored = prefs.getString("local_parent_pin_hash", null)
+            ?: return LocalPinCheckResult(false, "No Quick PIN configured")
         val parts = stored.split(":", limit = 2)
-        if (parts.size != 2) return false
+        if (parts.size != 2) return LocalPinCheckResult(false, "Invalid stored PIN format")
         val expected = parts[1]
         val actual = sha256Hex("${parts[0]}:${candidate.trim()}")
-        return MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))
+        if (MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))) {
+            prefs.edit()
+                .putInt("local_pin_fails", 0)
+                .putLong("local_pin_lockout_until", 0L)
+                .apply()
+            return LocalPinCheckResult(true, "Quick PIN accepted")
+        }
+        val fails = prefs.getInt("local_pin_fails", 0) + 1
+        val cooldownMs = when {
+            fails >= 15 -> 2L * 3_600_000L
+            fails >= 10 -> 30L * 60_000L
+            fails >= 5 -> 5L * 60_000L
+            else -> 0L
+        }
+        val nextLockUntil = if (cooldownMs > 0L) nowUtcMs + cooldownMs else 0L
+        prefs.edit()
+            .putInt("local_pin_fails", fails)
+            .putLong("local_pin_lockout_until", nextLockUntil)
+            .apply()
+        val msg = if (cooldownMs > 0L) {
+            "Invalid Quick PIN ($fails fails) — locked for ${cooldownMs / 60_000L}m"
+        } else {
+            "Invalid Quick PIN (attempt $fails/5)"
+        }
+        return LocalPinCheckResult(false, msg, nextLockUntil)
+    }
+
+    fun verifyLocalParentPin(context: Context, candidate: String): Boolean {
+        return verifyLocalParentPinWithGuard(context, candidate).authorized
     }
 
     fun clearLocalParentPin(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove("local_parent_pin_hash")
+            .putInt("local_pin_fails", 0)
+            .putLong("local_pin_lockout_until", 0L)
             .apply()
     }
 

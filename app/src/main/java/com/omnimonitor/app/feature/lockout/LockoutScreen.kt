@@ -513,7 +513,7 @@ fun LockoutRoute(
                                                 )
                                             }
                                             if (!ok.authorized) {
-                                                statusMessage = "Enter Parent PIN in Guard tab first to unlock all apps."
+                                                statusMessage = "Enter Quick PIN in Guard tab first to unlock all apps."
                                                 return@launch
                                             }
                                         }
@@ -533,14 +533,14 @@ fun LockoutRoute(
                         var sharedPinInput by remember { mutableStateOf("") }
                         var includeSpotify by remember { mutableStateOf(true) }
                         var pinConfigured by remember { mutableStateOf(ParentCommandEngine.hasLocalParentPin(context)) }
-                        GroupedSection(title = "Shared Phone Mode (1 Device: Parent + Child)") {
+                        GroupedSection(title = "Shared Phone Mode (1 Device)") {
                             Text(
-                                text = "Use one phone together: Calls, Messages, Banking & Work stay open for you, while Games & Spotify stay locked behind your Parent PIN & Night Quiet.",
+                                text = "Share one phone cleanly: Calls, Messages, Banking & Work stay open, while Games & Spotify stay locked behind a Quick PIN & Night Quiet.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             StatusPill(
-                                text = if (pinConfigured) "Parent PIN active" else "No Parent PIN set yet",
+                                text = if (pinConfigured) "Quick PIN active" else "No Quick PIN set yet",
                                 tone = if (pinConfigured) StatusTone.GOOD else StatusTone.WARNING
                             )
                             Row(
@@ -554,7 +554,7 @@ fun LockoutRoute(
                             OutlinedTextField(
                                 value = sharedPinInput,
                                 onValueChange = { sharedPinInput = it.filter { c -> c.isDigit() }.take(8) },
-                                label = { Text(if (pinConfigured) "New / Current Parent PIN (4–8 digits)" else "Set 4–8 Digit Parent PIN") },
+                                label = { Text(if (pinConfigured) "New / Current Quick PIN (4–8 digits)" else "Set 4–8 Digit Quick PIN") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -562,14 +562,17 @@ fun LockoutRoute(
                                 Button(onClick = {
                                     scope.launch {
                                         if (sharedPinInput.length >= 4) {
-                                            if (pinConfigured && !ParentCommandEngine.verifyLocalParentPin(context, sharedPinInput)) {
-                                                statusMessage = "Enter your current Parent PIN to re-apply or change."
-                                                return@launch
+                                            if (pinConfigured) {
+                                                val check = ParentCommandEngine.verifyLocalParentPinWithGuard(context, sharedPinInput)
+                                                if (!check.authorized) {
+                                                    statusMessage = check.message
+                                                    return@launch
+                                                }
                                             }
                                             ParentCommandEngine.setLocalParentPin(context, sharedPinInput)
                                             pinConfigured = true
                                         } else if (!pinConfigured) {
-                                            statusMessage = "Enter at least 4 digits for the Parent PIN."
+                                            statusMessage = "Enter at least 4 digits for the Quick PIN."
                                             return@launch
                                         }
                                         withContext(Dispatchers.IO) {
@@ -585,13 +588,14 @@ fun LockoutRoute(
                                 }
                                 if (pinConfigured) {
                                     OutlinedButton(onClick = {
-                                        if (ParentCommandEngine.verifyLocalParentPin(context, sharedPinInput)) {
+                                        val check = ParentCommandEngine.verifyLocalParentPinWithGuard(context, sharedPinInput)
+                                        if (check.authorized) {
                                             ParentCommandEngine.clearLocalParentPin(context)
                                             pinConfigured = false
                                             sharedPinInput = ""
-                                            statusMessage = "Parent PIN cleared."
+                                            statusMessage = "Quick PIN cleared."
                                         } else {
-                                            statusMessage = "Enter current Parent PIN to clear it."
+                                            statusMessage = check.message
                                         }
                                     }) { Text("Clear PIN") }
                                 }
@@ -1238,6 +1242,17 @@ fun LockoutRoute(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val bleMgr = remember { BleP2pSyncManager(context) }
+                        val blePermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                            androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+                        ) { grants ->
+                            if (grants.values.all { it }) {
+                                bleMgr.startSyncSession(onStatus = { msg -> statusMessage = msg })
+                                p2pStatus = "BLE & Wi-Fi sync active"
+                            } else {
+                                p2pStatus = "BLE permission denied — Wi-Fi & QR still ready"
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 val sec = ParentCommandEngine.getPairedSecretBase32(context)
@@ -1260,7 +1275,12 @@ fun LockoutRoute(
                                         scope.launch { refreshState() }
                                     }
                                 )
-                            }) { Text("Wi-Fi P2P Sync") }
+                                if (bleMgr.hasBlePermissions()) {
+                                    bleMgr.startSyncSession(onStatus = { msg -> statusMessage = msg })
+                                } else {
+                                    blePermLauncher.launch(BleP2pSyncManager.requiredPermissions())
+                                }
+                            }) { Text("Wi-Fi / BLE Sync") }
                         }
                         if (pairingOffer != null) {
                             var pairRemSec by remember(pairingOffer) {

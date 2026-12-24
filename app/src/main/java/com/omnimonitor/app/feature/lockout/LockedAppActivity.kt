@@ -261,7 +261,7 @@ class LockedAppActivity : ComponentActivity() {
                                 if (!useRecoveryText) {
                                     val hasLocalPin = remember { ParentCommandEngine.hasLocalParentPin(applicationContext) }
                                     Text(
-                                        text = if (hasLocalPin) "Enter Parent PIN or 6-digit TOTP for a 15m pass"
+                                        text = if (hasLocalPin) "Enter Quick PIN or 6-digit TOTP for a 15m pass"
                                         else "Enter 6-digit Primary Phone TOTP for a 15m pass",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
