@@ -335,6 +335,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `LiveMonitorTileService.kt` (`PendingIntent` on API 34+ + `unlockAndRun`, registered in `AndroidManifest.xml`) and `AppLockGuard.kt` (`FLAG_SECURE` window helper).
 - Added `SprintB2Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 41. Sprint C1 — Deep Network Tools (UID Owner, Wi-Fi QR, LAN Scan, RDAP & SSRF-Safe HTTP)
+- Added `NetworkDeepToolsC1.kt` (`getConnectionOwnerUid` API 29+, 3s Wi-Fi-bound `NetworkRequest` check, `frequencyToWifiChannel`, `buildWifiQrPayload`, IP-only `/24` LAN enumeration, SSRF-safe `inspectHttpSsrfSafe` blocking RFC 1918/loopback/CGNAT/link-local metadata IPs, and `queryRdap`).
+- Added `SprintC1Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
 - [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
@@ -345,3 +349,4 @@ All architectural decisions, environment setups, builds, and code changes are re
 - [ ] Pass 7B (`PackageChangeReceiver`, `OmniDeviceAdminReceiver`, `ProtectionHealthMonitor`) — Moto G34 5G verification
 - [ ] Sprint B1 (`AppIconCache`, `InteractiveCharts`, `SelfCrashGuard`, `EncryptedBackupEngine`, `SetupWizardScreen`) — Moto G34 5G verification
 - [ ] Sprint B2 (`LiveMonitorTileService`, `AutomationRulesEngine`, `TimelineComparisonEngine`, `SafeReportExporter`, `AppLockGuard`) — Moto G34 5G verification
+- [ ] Sprint C1 (`NetworkDeepToolsC1`: `getConnectionOwnerUid`, Wi-Fi-bound check, LAN scan, RDAP, SSRF-safe HTTP) — Moto G34 5G verification
