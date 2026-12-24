@@ -467,7 +467,7 @@ fun LockoutRoute(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Sleep Block (22:30–06:30)")
+                                Text(GameLockoutCoordinator.sleepSchedule.name)
                                 Switch(checked = sleepEnabled, onCheckedChange = {
                                     sleepEnabled = it
                                     GameLockoutCoordinator.setScheduleEnabled(context, "sleep", it)
@@ -614,12 +614,30 @@ fun LockoutRoute(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Focus Schedules", fontWeight = FontWeight.SemiBold)
+                            var sleepLabel by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.name) }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Sleep Lockout (22:30–06:30)")
+                                Text(sleepLabel)
                                 Switch(checked = sleepEnabled, onCheckedChange = {
                                     sleepEnabled = it
                                     GameLockoutCoordinator.setScheduleEnabled(context, "sleep", it)
                                 })
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    Triple("22:00–06:30", 22 * 60, 6 * 60 + 30),
+                                    Triple("22:30–06:30", 22 * 60 + 30, 6 * 60 + 30),
+                                    Triple("23:00–07:00", 23 * 60, 7 * 60)
+                                ).forEach { (lbl, startMin, endMin) ->
+                                    FilterChip(
+                                        selected = GameLockoutCoordinator.sleepSchedule.startMinuteOfDay == startMin &&
+                                            GameLockoutCoordinator.sleepSchedule.endMinuteOfDay == endMin,
+                                        onClick = {
+                                            GameLockoutCoordinator.setSleepWindow(context, startMin, endMin)
+                                            sleepLabel = GameLockoutCoordinator.sleepSchedule.name
+                                        },
+                                        label = { Text(lbl) }
+                                    )
+                                }
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Study Lockout (09:00–12:00)")

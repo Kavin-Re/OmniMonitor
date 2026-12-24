@@ -33,6 +33,25 @@ object GameClassifier {
         "com.google.android.instantapps."
     )
 
+    private val SUGGESTED_GAME_PREFIXES = listOf(
+        "com.supercell.",
+        "com.mojang.",
+        "com.roblox.",
+        "com.tencent.ig",
+        "com.pubg.",
+        "com.riotgames.",
+        "com.garena.",
+        "com.activision.",
+        "com.gameloft.",
+        "com.mihoyo.",
+        "com.epicgames."
+    )
+
+    fun isSuggestedGame(packageName: String): Boolean {
+        if (packageName in NEVER_AUTO_LOCK_PACKAGES) return false
+        return SUGGESTED_GAME_PREFIXES.any { packageName.startsWith(it, ignoreCase = true) }
+    }
+
     fun classify(info: GameCandidateInfo): GameClassification {
         if (info.packageName in NEVER_AUTO_LOCK_PACKAGES) {
             return GameClassification.NEVER_AUTO_LOCK

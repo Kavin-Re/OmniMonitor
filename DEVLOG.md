@@ -417,6 +417,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `ParentCommandEngine.kt` (Standalone / Adult Parent / Child Managed roles, HMAC-SHA256 signed + sequence-checked `OMNI1|...` command tokens, replay/expiry/tamper rejection) and `DeviceOwnerEnforcer.kt` (`DISALLOW_UNINSTALL_APPS`, `DISALLOW_SAFE_BOOT`, `DISALLOW_DEBUGGING_FEATURES`, `DISALLOW_FACTORY_RESET`, native `setPackagesSuspended`).
 - Wired `DeviceOwnerEnforcer` & `applySignedParentCommand(...)` into `GameLockoutCoordinator.kt` and added the `Family` tab + `Allow Overlay` CTA in `LockoutScreen.kt`; added `ParentCommandAndDeviceOwnerTest.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 72. Pass 8 CI Hygiene & Adaptive/Monochrome Launcher Icons
 - Verified on Moto G34 5G (`ZA222KLZL3`): `GET_USAGE_STATS = allow`, auto-discovered 2 `CATEGORY_GAME` apps (`com.mobirix.swipebrick2`, `com.riotgames.mobile.leagueconnect`), verified `cmd package suspend --user 0 com.mobirix.swipebrick2` sets `suspended=true` and `unsuspend` restores `suspended=false`, and launched `MainActivity` (`navigate_to=lockout`) with zero crashes. Noted `SYSTEM_ALERT_WINDOW` and `Accessibility` are not yet granted by user on `ZA222KLZL3` (exposed in `Quick Setup Needed`).
 
 ### 54. Child Mode Settings & Role Lockdown
@@ -520,12 +522,22 @@ PENDING DEVICE VERIFY:
 - Added `USE_BIOMETRIC` permission to `AndroidManifest.xml` and "App Lock & Screen Privacy" switches to `SettingsScreen.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
+### 72. Pass 8 CI Hygiene & Adaptive/Monochrome Launcher Icons
+
 ### 71. AutomationReceiver Token Gate & FGS Exception Guard
 - Gated `AutomationReceiver` behind opt-in `automation_enabled` (disabled by default) and constant-time `MessageDigest.isEqual` verification of `extra_token` (`24-byte` `SecureRandom` hex).
 - Caught `ForegroundServiceStartNotAllowedException` on Android 12+ (`API 31+`) in `ACTION_TOGGLE_LIVE_MONITOR`, returning structured JSON error instead of crashing.
 - Added "Automation Broadcast Contract" toggle in `SettingsScreen.kt` and `AutomationReceiverTest.kt`; verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
+### 73. Night Quiet (23:00–07:00), Wind-Down Cues, Focus Streak & Game Heuristic
+- Updated `GameLockoutCoordinator.kt` default Night Quiet schedule to `23:00–07:00` (`setSleepWindow` persisted in `omnimonitor_lock_state`), wired user-chosen `wind_down_min` pre-bedtime P2 warning via `OmniNotificationRouter`, and included `resumes at HH:mm` in `LockedAppActivity` lock reason.
+- Added `SUGGESTED_GAME_PREFIXES` (`isSuggestedGame`) to `GameClassifier.kt` for uncategorized/sideloaded games while preserving `NEVER_AUTO_LOCK_PACKAGES`.
+- Wired `FocusStreakTracker` competence pill into `ChildMySpaceScreen.kt` (`My Day`) + Night Quiet schedule display in `My Plan`, and added 1-tap Night Quiet presets (`22:00–06:30`, `22:30–06:30`, `23:00–07:00`) in `LockoutScreen.kt` (`Rules`).
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
 ### 72. Pass 8 CI Hygiene & Adaptive/Monochrome Launcher Icons
 - Added `.github/workflows/ci.yml` running `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` on pushes & PRs.
 - Added adaptive & monochrome launcher icons (`mipmap-anydpi-v26/ic_launcher.xml`, `ic_launcher_round.xml`, `drawable/ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`) and wired `android:icon` / `android:roundIcon` in `AndroidManifest.xml`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 72. Pass 8 CI Hygiene & Adaptive/Monochrome Launcher Icons

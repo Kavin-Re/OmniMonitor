@@ -76,9 +76,9 @@ object GameLockoutCoordinator {
     @Volatile
     var sleepSchedule: LockScheduleWindow = LockScheduleWindow(
         id = "sleep",
-        name = "Sleep (22:30–06:30)",
-        startMinuteOfDay = 22 * 60 + 30,
-        endMinuteOfDay = 6 * 60 + 30,
+        name = "Night Quiet (23:00–07:00)",
+        startMinuteOfDay = 23 * 60,
+        endMinuteOfDay = 7 * 60,
         zoneId = ZoneId.systemDefault().id,
         enabled = false
     )
@@ -93,13 +93,39 @@ object GameLockoutCoordinator {
         enabled = false
     )
 
+    fun formatMinuteOfDay(min: Int): String {
+        val m = ((min % 1440) + 1440) % 1440
+        return "%02d:%02d".format(m / 60, m % 60)
+    }
+
     fun loadPersistedState(context: Context) {
         val prefs = context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE)
-        sleepSchedule = sleepSchedule.copy(enabled = prefs.getBoolean("sleep_enabled", false))
+        val startMin = prefs.getInt("sleep_start_min", 23 * 60)
+        val endMin = prefs.getInt("sleep_end_min", 7 * 60)
+        sleepSchedule = sleepSchedule.copy(
+            startMinuteOfDay = startMin,
+            endMinuteOfDay = endMin,
+            name = "Night Quiet (${formatMinuteOfDay(startMin)}–${formatMinuteOfDay(endMin)})",
+            enabled = prefs.getBoolean("sleep_enabled", false)
+        )
         studySchedule = studySchedule.copy(enabled = prefs.getBoolean("study_enabled", false))
         mindfulPauseEnabled = prefs.getBoolean("mindful_pause_enabled", false)
         continuousSessionMs = prefs.getLong("continuous_session_ms", 0L)
         lastGameActiveElapsedMs = prefs.getLong("last_game_active_elapsed_ms", 0L)
+    }
+
+    fun setSleepWindow(context: Context, startMinuteOfDay: Int, endMinuteOfDay: Int) {
+        val s = startMinuteOfDay.coerceIn(0, 1439)
+        val e = endMinuteOfDay.coerceIn(0, 1439)
+        sleepSchedule = sleepSchedule.copy(
+            startMinuteOfDay = s,
+            endMinuteOfDay = e,
+            name = "Night Quiet (${formatMinuteOfDay(s)}–${formatMinuteOfDay(e)})"
+        )
+        context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE).edit()
+            .putInt("sleep_start_min", s)
+            .putInt("sleep_end_min", e)
+            .apply()
     }
 
     fun setMindfulPauseEnabled(context: Context, enabled: Boolean) {
@@ -400,8 +426,28 @@ object GameLockoutCoordinator {
                 )
             }
 
-            val isScheduledLock = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc) ||
-                ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
+            val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
+            val isScheduledLock = isSleepNow || ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
+
+            // User-chosen wind-down cue before Night Quiet starts (SDT autonomy-supportive warning)
+            if (sleepSchedule.enabled && !isSleepNow && tickResult.triggeringPackage != null) {
+                val windDownMin = context.getSharedPreferences("omni_child_space", Context.MODE_PRIVATE)
+                    .getInt("wind_down_min", 5).coerceIn(1, 30)
+                val zdt = java.time.Instant.ofEpochMilli(nowUtc).atZone(ZoneId.of(sleepSchedule.zoneId))
+                val curMin = zdt.hour * 60 + zdt.minute
+                val diff = ((sleepSchedule.startMinuteOfDay - curMin) + 1440) % 1440
+                if (diff in 1..windDownMin) {
+                    com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+                        context = context,
+                        tier = com.omnimonitor.app.core.notifications.NotificationTier.P2_HEADS_UP,
+                        dedupKey = "night_winddown_${zdt.toLocalDate()}",
+                        title = "Night Quiet in ${diff}m",
+                        body = "Wrap up your round and hit Save Point — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}.",
+                        targetRoute = "lockout",
+                        cooldownMs = 12 * 3_600_000L
+                    )
+                }
+            }
 
             val launchBurstTriggered = if (foregroundPkg != null && foregroundPkg != lastObservedForegroundPkg && foregroundPkg in members) {
                 ScheduleAndBurstEngine.recordLaunchAndCheckBurst(foregroundPkg, nowElapsed)
@@ -416,7 +462,10 @@ object GameLockoutCoordinator {
                 lockedNowSet += members
                 val targetPkg = tickResult.triggeringPackage ?: foregroundPkg
                 if (!drillModeEnabled && targetPkg != null) {
-                    enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc)
+                    val customReason = if (isSleepNow) {
+                        "${sleepSchedule.name} — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}"
+                    } else null
+                    enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc, customReason)
                 }
             }
         }
@@ -433,7 +482,8 @@ object GameLockoutCoordinator {
         context: Context,
         ruleId: String,
         packageName: String,
-        nowUtc: Long
+        nowUtc: Long,
+        reasonOverride: String? = null
     ) {
         val dao = AppDatabase.getInstance(context).lockDao()
         val userSerial = ReinstallGuard.currentUserSerial(context)
@@ -497,7 +547,7 @@ object GameLockoutCoordinator {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(LockedAppActivity.EXTRA_RULE_ID, ruleId)
                 putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
-                putExtra(LockedAppActivity.EXTRA_REASON, "Budget or schedule limit reached")
+                putExtra(LockedAppActivity.EXTRA_REASON, reasonOverride ?: "Budget or schedule limit reached")
             }
             runCatching { context.startActivity(intent) }
             enforcementDetail = "T1_REDIRECT"

@@ -90,12 +90,18 @@ fun ChildMySpaceScreen(
     val mainRule = rules.firstOrNull { it.ruleId == GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }
 
     var usedMs by remember { mutableLongStateOf(0L) }
+    var streakDays by remember { mutableIntStateOf(0) }
+    var streakSavedMin by remember { mutableLongStateOf(0L) }
     LaunchedEffect(mainRule) {
         withContext(Dispatchers.IO) {
             val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
             val nowUtc = TrustedTimeClock.now().trustedUtcMs
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
-            usedMs = dao.getPoolUsage(r.ruleId, cycleKey)?.usedMs ?: 0L
+            val usage = dao.getPoolUsage(r.ruleId, cycleKey)
+            usedMs = usage?.usedMs ?: 0L
+            val streak = FocusStreakTracker.compute(listOfNotNull(usage), r.dailyBudgetMs)
+            streakDays = streak.streakDays
+            streakSavedMin = streak.totalMinutesSaved
         }
     }
 
@@ -288,6 +294,12 @@ fun ChildMySpaceScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (streakDays > 0) {
+                                        StatusPill(
+                                            text = "Streak: ${streakDays}d (${streakSavedMin}m saved)",
+                                            tone = StatusTone.GOOD
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -331,6 +343,14 @@ fun ChildMySpaceScreen(
                                 text = "Daily Play Budget: ${budgetMin} minutes",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (GameLockoutCoordinator.sleepSchedule.enabled)
+                                    "${GameLockoutCoordinator.sleepSchedule.name} is active."
+                                else
+                                    "Default Night Quiet: ${GameLockoutCoordinator.sleepSchedule.name}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
                             )
                             Text(
                                 text = "Pick how you want your reminders and rhythm set inside your daily plan.",
