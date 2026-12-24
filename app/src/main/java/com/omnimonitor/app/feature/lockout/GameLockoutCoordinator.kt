@@ -64,6 +64,29 @@ object GameLockoutCoordinator {
 
     private val sentWarnings = mutableSetOf<String>()
 
+    @Volatile
+    private var lastObservedForegroundPkg: String? = null
+
+    @Volatile
+    var sleepSchedule: LockScheduleWindow = LockScheduleWindow(
+        id = "sleep",
+        name = "Sleep (22:30–06:30)",
+        startMinuteOfDay = 22 * 60 + 30,
+        endMinuteOfDay = 6 * 60 + 30,
+        zoneId = ZoneId.systemDefault().id,
+        enabled = false
+    )
+
+    @Volatile
+    var studySchedule: LockScheduleWindow = LockScheduleWindow(
+        id = "study",
+        name = "Study (09:00–12:00)",
+        startMinuteOfDay = 9 * 60,
+        endMinuteOfDay = 12 * 60,
+        zoneId = ZoneId.systemDefault().id,
+        enabled = false
+    )
+
     suspend fun ensureDefaultGamesPool(context: Context): LockRuleEntity {
         val dao = AppDatabase.getInstance(context).lockDao()
         val existing = dao.getRule(DEFAULT_GAMES_POOL_ID)
@@ -309,15 +332,26 @@ object GameLockoutCoordinator {
                 )
             }
 
+            val isScheduledLock = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc) ||
+                ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
+
+            val launchBurstTriggered = if (foregroundPkg != null && foregroundPkg != lastObservedForegroundPkg && foregroundPkg in members) {
+                ScheduleAndBurstEngine.recordLaunchAndCheckBurst(foregroundPkg, nowElapsed)
+            } else false
+
             val isLocked = tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
-                tickResult.action == EnforcementAction.LOCKED_SESSION_COOLDOWN
+                tickResult.action == EnforcementAction.LOCKED_SESSION_COOLDOWN ||
+                (isScheduledLock && tickResult.triggeringPackage != null) ||
+                launchBurstTriggered
             if (isLocked) {
                 snoozedSet += members
-                if (!drillModeEnabled && tickResult.triggeringPackage != null) {
-                    enforceLockOnPackage(context, rule.ruleId, tickResult.triggeringPackage, nowUtc)
+                val targetPkg = tickResult.triggeringPackage ?: foregroundPkg
+                if (!drillModeEnabled && targetPkg != null) {
+                    enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc)
                 }
             }
         }
+        lastObservedForegroundPkg = foregroundPkg
         NotificationSnoozeRegistry.snoozedPackages = snoozedSet
     }
 

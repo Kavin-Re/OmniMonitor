@@ -74,6 +74,9 @@ fun LockoutRoute(
     var setupSecretBase32 by remember { mutableStateOf<String?>(null) }
     var setupRecoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
     var totpInput by remember { mutableStateOf("") }
+    var manualPkgInput by remember { mutableStateOf("") }
+    var sleepEnabled by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.enabled) }
+    var studyEnabled by remember { mutableStateOf(GameLockoutCoordinator.studySchedule.enabled) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     suspend fun refreshState() {
@@ -236,6 +239,66 @@ fun LockoutRoute(
                                     checked = firewallState.gamingDomainPackEnabled,
                                     onCheckedChange = { LocalFirewallVpnService.setGamingDomainPackEnabled(it) }
                                 )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Sleep Lockout (22:30–06:30)", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = sleepEnabled,
+                                    onCheckedChange = { on ->
+                                        sleepEnabled = on
+                                        GameLockoutCoordinator.sleepSchedule = GameLockoutCoordinator.sleepSchedule.copy(enabled = on)
+                                    }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Study Lockout (09:00–12:00)", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = studyEnabled,
+                                    onCheckedChange = { on ->
+                                        studyEnabled = on
+                                        GameLockoutCoordinator.studySchedule = GameLockoutCoordinator.studySchedule.copy(enabled = on)
+                                    }
+                                )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = manualPkgInput,
+                                    onValueChange = { manualPkgInput = it },
+                                    label = { Text("Add package (e.g. com.example.game)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(onClick = {
+                                    val pkg = manualPkgInput.trim()
+                                    if (pkg.isNotEmpty()) {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                GameLockoutCoordinator.setAppPoolMembership(
+                                                    context,
+                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                    pkg,
+                                                    true
+                                                )
+                                            }
+                                            manualPkgInput = ""
+                                            statusMessage = "Added $pkg to Games Pool (if non-protected)."
+                                            refreshState()
+                                        }
+                                    }
+                                }) {
+                                    Text("Add")
+                                }
                             }
                         }
                     }
