@@ -156,6 +156,24 @@ object GameLockoutCoordinator {
         startEnforcementService(context)
     }
 
+    /**
+     * Activates Shared Phone Mode (1 device used by Parent + Child where Parent doesn't play games/Spotify):
+     * enables games_pool, syncs installed games, optionally includes Spotify, enables Night Quiet (23:00–07:00),
+     * and starts LiveMonitorService while keeping all Parent apps (Calls/Messages/Banking/Work) untouched.
+     */
+    suspend fun activateSharedDeviceDefaults(context: Context, includeSpotify: Boolean = true) {
+        activateChildProtectionDefaults(context)
+        if (includeSpotify) {
+            val installed = runCatching {
+                context.packageManager.getPackageInfo("com.spotify.music", 0)
+                true
+            }.getOrDefault(false)
+            if (installed) {
+                setAppPoolMembership(context, DEFAULT_GAMES_POOL_ID, "com.spotify.music", included = true)
+            }
+        }
+    }
+
     fun startEnforcementService(context: Context) {
         val intent = Intent(context, com.omnimonitor.app.core.monitoring.LiveMonitorService::class.java)
         runCatching {

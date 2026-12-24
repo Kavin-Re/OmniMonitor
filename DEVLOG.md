@@ -622,3 +622,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `ParentCommandEngine.savePendingChildRequest` / `getPendingChildRequest` / `clearPendingChildRequest` / `grantExtraTimeFromPrimary`, `TimeRequestActionReceiver`, and `OmniNotificationRouter.postTimeRequestWithActions(...)` with inline **Approve +Xm** and **Give +5m** notification buttons on the Primary Phone.
 - Updated `LockedAppActivity.kt` to poll Room every 2s for incoming Wi-Fi/Relay passes and auto-unlock without scanning QR codes.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 87. Shared Phone Mode (1 Device: Parent + Child with Parent PIN & Spotify)
+- Added salted SHA-256 local Parent PIN helpers (`setLocalParentPin`, `hasLocalParentPin`, `verifyLocalParentPin`, `clearLocalParentPin`) in `ParentCommandEngine.kt` and `TotpVerificationService.verifyWithPinOrTotp(...)`.
+- Added `GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify)` to enable `games_pool`, sync installed games, optionally include Spotify (`com.spotify.music`), enable `Night Quiet (23:00–07:00)`, and start `LiveMonitorService` while keeping Parent apps untouched.
+- Added the "Shared Phone Mode (1 Device: Parent + Child)" card to `LockoutScreen.kt` (`STANDALONE` role) and gated `Unlock All Apps Now`, rule loosening, and `LockedAppActivity` `+15m` passes behind the Parent PIN.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

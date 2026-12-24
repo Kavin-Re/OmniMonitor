@@ -171,7 +171,7 @@ fun LockoutRoute(
             refreshState()
         } else {
             val challenge = withContext(Dispatchers.IO) {
-                TotpVerificationService.verifyAndPersist(dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime())
+                TotpVerificationService.verifyWithPinOrTotp(context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime())
             }
             if (challenge.authorized) {
                 val allowed = LockPolicyEngine.authorizeLoosening(rule, proposed, authGranted = true)
@@ -506,6 +506,17 @@ fun LockoutRoute(
                             if (!isChildLocked) {
                                 OutlinedButton(onClick = {
                                     scope.launch {
+                                        if (ParentCommandEngine.hasLocalParentPin(context)) {
+                                            val ok = withContext(Dispatchers.IO) {
+                                                TotpVerificationService.verifyWithPinOrTotp(
+                                                    context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+                                                )
+                                            }
+                                            if (!ok.authorized) {
+                                                statusMessage = "Enter Parent PIN in Guard tab first to unlock all apps."
+                                                return@launch
+                                            }
+                                        }
                                         val count = withContext(Dispatchers.IO) { GameLockoutCoordinator.releaseAllLocks(context) }
                                         statusMessage = "Unlocked all ($count entries restored)."
                                         refreshState()
@@ -514,6 +525,78 @@ fun LockoutRoute(
                                     Text("Unlock All Apps Now")
                                 }
                             }
+                    }
+                }
+
+                if (deviceRole == DeviceRole.STANDALONE) {
+                    item {
+                        var sharedPinInput by remember { mutableStateOf("") }
+                        var includeSpotify by remember { mutableStateOf(true) }
+                        var pinConfigured by remember { mutableStateOf(ParentCommandEngine.hasLocalParentPin(context)) }
+                        GroupedSection(title = "Shared Phone Mode (1 Device: Parent + Child)") {
+                            Text(
+                                text = "Use one phone together: Calls, Messages, Banking & Work stay open for you, while Games & Spotify stay locked behind your Parent PIN & Night Quiet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            StatusPill(
+                                text = if (pinConfigured) "Parent PIN active" else "No Parent PIN set yet",
+                                tone = if (pinConfigured) StatusTone.GOOD else StatusTone.WARNING
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Include Spotify in Shared Lock", style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = includeSpotify, onCheckedChange = { includeSpotify = it })
+                            }
+                            OutlinedTextField(
+                                value = sharedPinInput,
+                                onValueChange = { sharedPinInput = it.filter { c -> c.isDigit() }.take(8) },
+                                label = { Text(if (pinConfigured) "New / Current Parent PIN (4–8 digits)" else "Set 4–8 Digit Parent PIN") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    scope.launch {
+                                        if (sharedPinInput.length >= 4) {
+                                            if (pinConfigured && !ParentCommandEngine.verifyLocalParentPin(context, sharedPinInput)) {
+                                                statusMessage = "Enter your current Parent PIN to re-apply or change."
+                                                return@launch
+                                            }
+                                            ParentCommandEngine.setLocalParentPin(context, sharedPinInput)
+                                            pinConfigured = true
+                                        } else if (!pinConfigured) {
+                                            statusMessage = "Enter at least 4 digits for the Parent PIN."
+                                            return@launch
+                                        }
+                                        withContext(Dispatchers.IO) {
+                                            GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify)
+                                        }
+                                        totpInput = sharedPinInput
+                                        sharedPinInput = ""
+                                        statusMessage = "Shared Phone Mode active (Games${if (includeSpotify) " + Spotify" else ""} & Night Quiet locked)."
+                                        refreshState()
+                                    }
+                                }) {
+                                    Text(if (pinConfigured) "Activate Shared Mode" else "Set PIN & Activate")
+                                }
+                                if (pinConfigured) {
+                                    OutlinedButton(onClick = {
+                                        if (ParentCommandEngine.verifyLocalParentPin(context, sharedPinInput)) {
+                                            ParentCommandEngine.clearLocalParentPin(context)
+                                            pinConfigured = false
+                                            sharedPinInput = ""
+                                            statusMessage = "Parent PIN cleared."
+                                        } else {
+                                            statusMessage = "Enter current Parent PIN to clear it."
+                                        }
+                                    }) { Text("Clear PIN") }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -767,7 +850,7 @@ fun LockoutRoute(
                                         scope.launch {
                                             val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                             val challenge = withContext(Dispatchers.IO) {
-                                                TotpVerificationService.verifyAndPersist(dao, totpInput, nowUtc, SystemClock.elapsedRealtime())
+                                                TotpVerificationService.verifyWithPinOrTotp(context, dao, totpInput, nowUtc, SystemClock.elapsedRealtime())
                                             }
                                             if (challenge.authorized) {
                                                 withContext(Dispatchers.IO) { dao.upsertTimer(TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, nowUtc, "runtime")) }

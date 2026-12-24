@@ -468,6 +468,45 @@ object ParentCommandEngine {
         return tok
     }
 
+    fun setLocalParentPin(context: Context, pin: String): Boolean {
+        val cleaned = pin.trim()
+        if (cleaned.length < 4 || !cleaned.all { it.isDigit() }) return false
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val hashHex = sha256Hex("$saltHex:$cleaned")
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("local_parent_pin_hash", "$saltHex:$hashHex")
+            .apply()
+        return true
+    }
+
+    fun hasLocalParentPin(context: Context): Boolean {
+        return !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("local_parent_pin_hash", null).isNullOrBlank()
+    }
+
+    fun verifyLocalParentPin(context: Context, candidate: String): Boolean {
+        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("local_parent_pin_hash", null) ?: return false
+        val parts = stored.split(":", limit = 2)
+        if (parts.size != 2) return false
+        val expected = parts[1]
+        val actual = sha256Hex("${parts[0]}:${candidate.trim()}")
+        return MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))
+    }
+
+    fun clearLocalParentPin(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("local_parent_pin_hash")
+            .apply()
+    }
+
+    private fun sha256Hex(input: String): String {
+        return MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
     private fun getOrCreateKeystoreKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {

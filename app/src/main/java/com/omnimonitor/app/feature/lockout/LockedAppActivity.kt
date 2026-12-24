@@ -259,8 +259,10 @@ class LockedAppActivity : ComponentActivity() {
                                 }
                             } else {
                                 if (!useRecoveryText) {
+                                    val hasLocalPin = remember { ParentCommandEngine.hasLocalParentPin(applicationContext) }
                                     Text(
-                                        text = "Enter 6-digit Primary Phone TOTP for a 15m pass",
+                                        text = if (hasLocalPin) "Enter Parent PIN or 6-digit TOTP for a 15m pass"
+                                        else "Enter 6-digit Primary Phone TOTP for a 15m pass",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -307,8 +309,8 @@ class LockedAppActivity : ComponentActivity() {
                                                 val dao = AppDatabase.getInstance(applicationContext).lockDao()
                                                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                 val outcome = withContext(Dispatchers.IO) {
-                                                    TotpVerificationService.verifyAndPersist(
-                                                        dao, totpCode, nowUtc, SystemClock.elapsedRealtime()
+                                                    TotpVerificationService.verifyWithPinOrTotp(
+                                                        applicationContext, dao, totpCode, nowUtc, SystemClock.elapsedRealtime()
                                                     )
                                                 }
                                                 if (outcome.authorized) {

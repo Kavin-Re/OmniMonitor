@@ -12,6 +12,29 @@ data class TotpChallengeOutcome(
 
 object TotpVerificationService {
     /**
+     * Checks local Shared-Device Parent PIN first (if configured), then falls back to
+     * RFC 6238 TOTP / single-use recovery code verification.
+     */
+    suspend fun verifyWithPinOrTotp(
+        context: android.content.Context,
+        dao: LockDao,
+        candidate: String,
+        nowUtcMs: Long,
+        elapsedRealtimeMs: Long
+    ): TotpChallengeOutcome {
+        if (ParentCommandEngine.hasLocalParentPin(context)) {
+            if (ParentCommandEngine.verifyLocalParentPin(context, candidate)) {
+                return TotpChallengeOutcome(authorized = true, message = "Parent PIN accepted")
+            }
+            val cfg = dao.getTotpConfig()
+            if (cfg == null || !cfg.enabled) {
+                return TotpChallengeOutcome(authorized = false, message = "Invalid Parent PIN")
+            }
+        }
+        return verifyAndPersist(dao, candidate, nowUtcMs, elapsedRealtimeMs)
+    }
+
+    /**
      * Verifies a 6/8-digit TOTP code OR a single-use 80-bit recovery code,
      * persisting replay guard (lastAcceptedStep), escalating brute-force lockout,
      * and recovery code consumption in LockDao.
