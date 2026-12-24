@@ -6,7 +6,16 @@ import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.asImageBitmap
+import com.omnimonitor.app.ui.components.AppIconCache
+import com.omnimonitor.app.ui.components.ChartPoint
+import com.omnimonitor.app.ui.components.ScrubbableLineChart
+import com.omnimonitor.app.ui.components.TapToZoomTreemap
+import com.omnimonitor.app.ui.components.TreemapNode
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -167,10 +176,27 @@ fun ScreenTimeScreen(state: OmniUiState) {
             val ratio = if (st.totalScreenTimeMs > 0) {
                 (app.foregroundTimeMs.toFloat() / st.totalScreenTimeMs.toFloat()).coerceIn(0f, 1f)
             } else 0f
+            var iconBmp by remember(app.packageName) { mutableStateOf<android.graphics.Bitmap?>(null) }
+            androidx.compose.runtime.LaunchedEffect(app.packageName) {
+                iconBmp = AppIconCache.loadIcon(context, app.packageName)
+            }
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    KeyValueRow(app.appName, FormatUtils.formatDuration(app.foregroundTimeMs))
-                    LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (iconBmp != null) {
+                        Image(
+                            bitmap = iconBmp!!.asImageBitmap(),
+                            contentDescription = app.appName,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        KeyValueRow(app.appName, FormatUtils.formatDuration(app.foregroundTimeMs))
+                        LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
         }
@@ -226,6 +252,30 @@ fun StorageScreen(
                         KeyValueRow("Large Files (>25MB)", state.storageCleaner.largeFiles.size.toString())
                         KeyValueRow("Duplicate Groups", state.storageCleaner.duplicateGroups.size.toString())
                     }
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    val mediaChildren = listOf(
+                        TreemapNode("img", "Images", storage.mediaBreakdown.imagesBytes),
+                        TreemapNode("vid", "Videos", storage.mediaBreakdown.videoBytes),
+                        TreemapNode("aud", "Audio", storage.mediaBreakdown.audioBytes)
+                    )
+                    val appChildren = storage.topApps.take(6).map {
+                        TreemapNode(it.packageName, it.appName, it.totalBytes)
+                    }
+                    val rootNode = TreemapNode(
+                        id = "root",
+                        label = "Storage",
+                        sizeBytes = storage.usedBytes,
+                        children = listOf(
+                            TreemapNode("media", "Media", mediaChildren.sumOf { it.sizeBytes }, mediaChildren),
+                            TreemapNode("apps", "Top Apps", appChildren.sumOf { it.sizeBytes }, appChildren)
+                        )
+                    )
+                    TapToZoomTreemap(root = rootNode)
                 }
             }
         }
@@ -400,6 +450,16 @@ fun BatteryScreen(state: OmniUiState) {
                         minY = 0f,
                         maxY = 100f
                     )
+                    if (state.batteryHistoryLevels.size >= 2) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        ScrubbableLineChart(
+                            title = "Scrub Battery Samples",
+                            points = state.batteryHistoryLevels.mapIndexed { idx, v ->
+                                ChartPoint("#${idx + 1}", v)
+                            },
+                            unit = "%"
+                        )
+                    }
                 }
             }
         }

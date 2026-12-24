@@ -255,6 +255,15 @@ fun ToolsTabScreen(
         }
         item {
             HubActionCard(
+                title = "Diagnostics & Active Tools Hub",
+                subtitle = "Hardware Self-Test, 1Hz HUD, Net C1, Snapshots, APK Export & Hygiene",
+                summary = "All active utilities & hardware probes",
+                icon = Icons.Outlined.Speed,
+                onClick = { onOpenRoute("tools_hub") }
+            )
+        }
+        item {
+            HubActionCard(
                 title = "Setup Wizard",
                 subtitle = "Guided permissions: Usage Access, Notifications, Shizuku",
                 summary = "Configure device capabilities",

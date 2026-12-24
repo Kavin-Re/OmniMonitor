@@ -396,6 +396,13 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Redesigned `LockoutRoute` in `LockoutScreen.kt` into 4 clean tabs (`Overview` | `Games` | `Schedules` | `Security`) with a daily progress bar, 1-tap presets (`Focus Now (0m)`, `30m / day`, `60m / day`), plain-English quick toggles, searchable games list, and one-tap `Unlock All Apps Now`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and Moto G34 5G (`ZA222KLZL3`) install + launch with zero crashes.
 
+### 55. Full UI & Feature Wiring Polish (Zero Orphaned Modules)
+- Wired `AppIconCache` into `ScreenTimeScreen`, `TapToZoomTreemap` into `StorageScreen`, and `ScrubbableLineChart` into `BatteryScreen` (`CategoryScreens.kt`).
+- Wired `TimelineComparisonEngine` (Ask Your Timeline & Compare Halves) and `SafeReportExporter` (HTML & Markdown) into `TimelineScreen.kt`.
+- Added `DiagnosticsHubScreen.kt` (`tools_hub` route in `MainActivity.kt` & `DashboardScreen.kt`) exposing `HardwareSelfTestSuite`, `FloatingHudService` (1Hz HUD), `NetworkDeepToolsC1` (SSRF-safe HTTP, RDAP, 3s Wi-Fi-bound probe, Wi-Fi QR, IP-only LAN scan), `DeviceSnapshotEngine` + Diff, `ApkExportAndFreeze` (split-aware APK ZIP export), and `PrivacyHygieneChecklist`.
+- Wired `EncryptedBackupEngine` (Create & Verify `.ombk`) and `SelfCrashGuard` Safe Mode banner into `SettingsScreen.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors, 73 tests passed) and Moto G34 5G (`ZA222KLZL3`) install + launch with zero crashes in `logcat`.
+
 ### 52. 10-Cycle Research-Backed Game Lockout & Ease-of-Use Polish
 - **Cycle 1 (`dcfe6f1`):** Added `App Info (Restricted)` (`ACTION_APPLICATION_DETAILS_SETTINGS`) and `Unrestricted Battery` (`ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`) CTAs for Android 14/15 sideloaded Restricted Settings in `LockoutScreen.kt`.
 - **Cycle 2 (`4ccfd55`):** Added instant `<100ms` Accessibility app-launch interception (`UrlBarGamingWatcher.shouldInterceptPackage` + `GameLockoutCoordinator.currentlyLockedPackages`) launching `LockedAppActivity`; added `AccessibilityBlockerTest.kt`.
@@ -416,3 +423,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `ChildModePolicy.kt` (`isChildRestricted`, `canSwitchRole` gated by Adult TOTP & Device Owner, `isSensitiveSettingsPage`) and `ChildLockdownPolicyTest.kt`.
 - Added `DISALLOW_CONFIG_DATE_TIME` to `DeviceOwnerEnforcer.kt`, `ChildSettingsGate` in `MainActivity.kt` / `LockoutScreen.kt` (locking OmniMonitor `SettingsScreen`, Role Switch, `Practice Mode`, `24h Break-Glass`, `15m Pass`, and `Unlock All Apps Now` in Child mode), and sensitive Android Settings interception (`App Info`, `Accessibility`, `Usage Access`, `Date & Time`, `Developer Options`) in `UrlBarGamingWatcher.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and Moto G34 5G (`ZA222KLZL3`) install + launch with zero crashes.
+
+### 55. Full UI & Feature Wiring Polish (Zero Orphaned Modules)
+- Wired `AppIconCache` into `ScreenTimeScreen`, `TapToZoomTreemap` into `StorageScreen`, and `ScrubbableLineChart` into `BatteryScreen` (`CategoryScreens.kt`).
+- Wired `TimelineComparisonEngine` (Ask Your Timeline & Compare Halves) and `SafeReportExporter` (HTML & Markdown) into `TimelineScreen.kt`.
+- Added `DiagnosticsHubScreen.kt` (`tools_hub` route in `MainActivity.kt` & `DashboardScreen.kt`) exposing `HardwareSelfTestSuite`, `FloatingHudService` (1Hz HUD), `NetworkDeepToolsC1` (SSRF-safe HTTP, RDAP, 3s Wi-Fi-bound probe, Wi-Fi QR, IP-only LAN scan), `DeviceSnapshotEngine` + Diff, `ApkExportAndFreeze` (split-aware APK ZIP export), and `PrivacyHygieneChecklist`.
+- Wired `EncryptedBackupEngine` (Create & Verify `.ombk`) and `SelfCrashGuard` Safe Mode banner into `SettingsScreen.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors, 73 tests passed) and Moto G34 5G (`ZA222KLZL3`) install + launch with zero crashes in `logcat`.

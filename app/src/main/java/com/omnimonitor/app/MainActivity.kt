@@ -284,6 +284,11 @@ fun OmniMonitorApp(
                     }
                 )
             }
+            composable("tools_hub") {
+                com.omnimonitor.app.core.diagnostics.DiagnosticsHubScreen(
+                    batteryPercent = uiState.battery.levelPercent
+                )
+            }
             composable("setup") {
                 SetupWizardScreen(
                     steps = uiState.apiDiagnostics.map { cap ->
