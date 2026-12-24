@@ -84,8 +84,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val initialRoute = intent?.getStringExtra("navigate_to")
         setContent {
-            OmniMonitorTheme {
-                OmniMonitorApp(initialRoute = initialRoute)
+            val vm: OmniViewModel = viewModel()
+            val rootState by vm.uiState.collectAsStateWithLifecycle()
+            OmniMonitorTheme(
+                themeMode = rootState.dataPlanSettings.themeMode,
+                useDynamicColor = rootState.dataPlanSettings.useDynamicColor
+            ) {
+                OmniMonitorApp(viewModel = vm, initialRoute = initialRoute)
             }
         }
     }
@@ -273,7 +278,9 @@ fun OmniMonitorApp(
                         shizuku = uiState.shizukuStatus,
                         webCompanion = uiState.webCompanion,
                         onToggleNotificationTitles = viewModel::setStoreNotificationTitles,
-                        onToggleWebCompanion = viewModel::toggleWebCompanion
+                        onToggleWebCompanion = viewModel::toggleWebCompanion,
+                        onSelectThemeMode = viewModel::setThemeMode,
+                        onToggleDynamicColor = viewModel::setUseDynamicColor
                     )
                 }
             }

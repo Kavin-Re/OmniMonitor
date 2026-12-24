@@ -5,10 +5,23 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+
+enum class OmniThemeMode(val key: String, val label: String) {
+    SYSTEM("system", "System"),
+    LIGHT("light", "Light"),
+    CHARCOAL_DARK("charcoal", "Charcoal"),
+    AMOLED_DARK("amoled", "AMOLED");
+
+    companion object {
+        fun fromKey(key: String?): OmniThemeMode =
+            entries.firstOrNull { it.key == key } ?: CHARCOAL_DARK
+    }
+}
 
 private val Context.dataStore by preferencesDataStore(name = "omnimonitor_prefs")
 
@@ -22,7 +35,9 @@ data class DataPlanSettings(
     val usageIngestionCheckpointUtc: Long = 0L,
     val storeNotificationTitles: Boolean = false,
     val notificationRetentionDays: Int = 14,
-    val pinnedRoutes: Set<String> = emptySet()
+    val pinnedRoutes: Set<String> = emptySet(),
+    val themeMode: OmniThemeMode = OmniThemeMode.CHARCOAL_DARK,
+    val useDynamicColor: Boolean = false
 )
 
 class DataPlanPreferences(private val context: Context) {
@@ -37,6 +52,8 @@ class DataPlanPreferences(private val context: Context) {
         val STORE_NOTIF_TITLES = booleanPreferencesKey("store_notif_titles")
         val NOTIF_RETENTION_DAYS = intPreferencesKey("notif_retention_days")
         val PINNED_ROUTES = stringSetPreferencesKey("pinned_routes")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
     }
 
     val settings: Flow<DataPlanSettings> = context.dataStore.data.map { prefs ->
@@ -50,7 +67,9 @@ class DataPlanPreferences(private val context: Context) {
             usageIngestionCheckpointUtc = prefs[Keys.USAGE_CHECKPOINT_UTC] ?: 0L,
             storeNotificationTitles = prefs[Keys.STORE_NOTIF_TITLES] ?: false,
             notificationRetentionDays = prefs[Keys.NOTIF_RETENTION_DAYS] ?: 14,
-            pinnedRoutes = prefs[Keys.PINNED_ROUTES] ?: emptySet()
+            pinnedRoutes = prefs[Keys.PINNED_ROUTES] ?: emptySet(),
+            themeMode = OmniThemeMode.fromKey(prefs[Keys.THEME_MODE]),
+            useDynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false
         )
     }
 
@@ -90,5 +109,13 @@ class DataPlanPreferences(private val context: Context) {
             prefs[Keys.STORE_NOTIF_TITLES] = storeTitles
             prefs[Keys.NOTIF_RETENTION_DAYS] = retentionDays.coerceIn(1, 90)
         }
+    }
+
+    suspend fun setThemeMode(mode: OmniThemeMode) {
+        context.dataStore.edit { it[Keys.THEME_MODE] = mode.key }
+    }
+
+    suspend fun setUseDynamicColor(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
     }
 }

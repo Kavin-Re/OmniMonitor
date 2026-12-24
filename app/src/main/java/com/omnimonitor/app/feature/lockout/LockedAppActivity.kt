@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +48,12 @@ class LockedAppActivity : ComponentActivity() {
         val isMindfulPause = intent.getBooleanExtra(EXTRA_MINDFUL_PAUSE, false)
 
         setContent {
-            OmniMonitorTheme {
+            val prefs = remember { com.omnimonitor.app.core.datastore.DataPlanPreferences(applicationContext) }
+            val planSettings by prefs.settings.collectAsState(initial = com.omnimonitor.app.core.datastore.DataPlanSettings())
+            OmniMonitorTheme(
+                themeMode = planSettings.themeMode,
+                useDynamicColor = planSettings.useDynamicColor
+            ) {
                 val scope = rememberCoroutineScope()
                 var totpCode by remember { mutableStateOf("") }
                 var feedback by remember { mutableStateOf<String?>(null) }

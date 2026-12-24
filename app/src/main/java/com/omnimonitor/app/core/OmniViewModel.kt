@@ -16,6 +16,7 @@ import com.omnimonitor.app.core.database.entity.SignalDeadzoneEntity
 import com.omnimonitor.app.core.database.entity.TimelineNoteEntity
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
+import com.omnimonitor.app.core.datastore.OmniThemeMode
 import com.omnimonitor.app.core.diagnostics.ApiCapabilityChecker
 import com.omnimonitor.app.core.diagnostics.ApiDiagnosticItem
 import com.omnimonitor.app.core.intelligence.IntelligenceEngine
@@ -235,6 +236,18 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     fun togglePinnedRoute(route: String) {
         viewModelScope.launch(Dispatchers.IO) {
             prefs.togglePinnedRoute(route)
+        }
+    }
+
+    fun setThemeMode(mode: OmniThemeMode) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.setThemeMode(mode)
+        }
+    }
+
+    fun setUseDynamicColor(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.setUseDynamicColor(enabled)
         }
     }
 

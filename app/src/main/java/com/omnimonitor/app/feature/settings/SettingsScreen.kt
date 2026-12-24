@@ -40,6 +40,7 @@ import java.io.File
 import com.omnimonitor.app.core.database.entity.BootSessionEntity
 import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
 import com.omnimonitor.app.core.datastore.DataPlanSettings
+import com.omnimonitor.app.core.datastore.OmniThemeMode
 import com.omnimonitor.app.core.diagnostics.ApiDiagnosticItem
 import com.omnimonitor.app.core.diagnostics.CapabilityState
 import com.omnimonitor.app.core.monitoring.FailureDetection
@@ -58,7 +59,9 @@ fun SettingsScreen(
     shizuku: ShizukuStatus = ShizukuStatus(),
     webCompanion: WebCompanionState = WebCompanionState(),
     onToggleNotificationTitles: (Boolean) -> Unit,
-    onToggleWebCompanion: (Boolean) -> Unit = {}
+    onToggleWebCompanion: (Boolean) -> Unit = {},
+    onSelectThemeMode: (OmniThemeMode) -> Unit = {},
+    onToggleDynamicColor: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -83,6 +86,55 @@ fun SettingsScreen(
                             SelfCrashGuard.clearCrashHistory(context)
                             backupStatus = "Crash history cleared."
                         }) { Text("Exit Safe Mode") }
+                    }
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Appearance",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Charcoal Dark (#0F1114) is the default instrument panel. AMOLED uses pure #000000 with softened #E6E8EB ink.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OmniThemeMode.entries.forEach { mode ->
+                            androidx.compose.material3.FilterChip(
+                                selected = settings.themeMode == mode,
+                                onClick = { onSelectThemeMode(mode) },
+                                label = { Text(mode.label, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Dynamic Color (Material You)", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
+                                    "Use wallpaper accent palette" else "Requires Android 12+",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.useDynamicColor,
+                            onCheckedChange = onToggleDynamicColor,
+                            enabled = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+                        )
                     }
                 }
             }

@@ -430,3 +430,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `DiagnosticsHubScreen.kt` (`tools_hub` route in `MainActivity.kt` & `DashboardScreen.kt`) exposing `HardwareSelfTestSuite`, `FloatingHudService` (1Hz HUD), `NetworkDeepToolsC1` (SSRF-safe HTTP, RDAP, 3s Wi-Fi-bound probe, Wi-Fi QR, IP-only LAN scan), `DeviceSnapshotEngine` + Diff, `ApkExportAndFreeze` (split-aware APK ZIP export), and `PrivacyHygieneChecklist`.
 - Wired `EncryptedBackupEngine` (Create & Verify `.ombk`) and `SelfCrashGuard` Safe Mode banner into `SettingsScreen.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors, 73 tests passed) and Moto G34 5G (`ZA222KLZL3`) install + launch with zero crashes in `logcat`.
+
+### 56. Section 8 U1 — Tokens & Theme v2 ("Calm Instrument Panel")
+- Replaced `Theme.kt` with `OmniColors`, `OmniSemanticColors` (`LocalOmniSemanticColors`), `OmniType` (`fontFeatureSettings = "tnum"`), `OmniShapes`, and `OmniMotion` (spatial & effects springs).
+- Added `OmniThemeMode` (`SYSTEM`, `LIGHT`, `CHARCOAL_DARK` `#0F1114` default, `AMOLED_DARK` `#000000` with softened `#E6E8EB` ink) and `useDynamicColor` to `DataPlanPreferences`, `OmniViewModel`, `MainActivity`, `LockedAppActivity`, and `SettingsScreen`.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
