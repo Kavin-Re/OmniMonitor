@@ -6,7 +6,13 @@ import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,29 +20,61 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.datastore.DataPlanPreferences
+import com.omnimonitor.app.core.datastore.DataPlanSettings
+import com.omnimonitor.app.ui.components.GroupedSection
+import com.omnimonitor.app.ui.components.StatusPill
+import com.omnimonitor.app.ui.components.StatusTone
+import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
 import com.omnimonitor.app.ui.theme.OmniMonitorTheme
+import com.omnimonitor.app.ui.theme.OmniMotion
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Full-screen overlay activity shown when a locked or paused package comes to the foreground.
+ * Protected with FLAG_SECURE so TOTP inputs and recovery codes cannot be captured by screenshots.
+ */
 class LockedAppActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,27 +82,48 @@ class LockedAppActivity : ComponentActivity() {
 
         val ruleId = intent.getStringExtra(EXTRA_RULE_ID) ?: GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID
         val pkgName = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: "unknown"
-        val reason = intent.getStringExtra(EXTRA_REASON) ?: "Limit reached"
+        val reason = intent.getStringExtra(EXTRA_REASON) ?: "Daily time budget reached"
         val isMindfulPause = intent.getBooleanExtra(EXTRA_MINDFUL_PAUSE, false)
 
         setContent {
-            val prefs = remember { com.omnimonitor.app.core.datastore.DataPlanPreferences(applicationContext) }
-            val planSettings by prefs.settings.collectAsState(initial = com.omnimonitor.app.core.datastore.DataPlanSettings())
+            val prefs = remember { DataPlanPreferences(applicationContext) }
+            val planSettings by prefs.settings.collectAsState(initial = DataPlanSettings())
             OmniMonitorTheme(
                 themeMode = planSettings.themeMode,
                 useDynamicColor = planSettings.useDynamicColor
             ) {
                 val scope = rememberCoroutineScope()
                 var totpCode by remember { mutableStateOf("") }
+                var useRecoveryText by remember { mutableStateOf(false) }
                 var feedback by remember { mutableStateOf<String?>(null) }
-                var countdownSec by remember { mutableStateOf(if (isMindfulPause) 10 else 0) }
+                var countdownSec by remember { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
+                val sem = LocalOmniSemanticColors.current
 
-                androidx.compose.runtime.LaunchedEffect(isMindfulPause) {
+                val context = LocalContext.current
+                val (appLabel, appIconBitmap) = remember(pkgName) {
+                    try {
+                        val pm = context.packageManager
+                        val info = pm.getApplicationInfo(pkgName, 0)
+                        val label = pm.getApplicationLabel(info).toString()
+                        val bmp = pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap()
+                        label to bmp
+                    } catch (_: Throwable) {
+                        pkgName to null
+                    }
+                }
+
+                LaunchedEffect(isMindfulPause) {
                     while (countdownSec > 0) {
-                        kotlinx.coroutines.delay(1_000L)
+                        delay(1_000L)
                         countdownSec--
                     }
                 }
+
+                val breathScale by animateFloatAsState(
+                    targetValue = if (countdownSec % 2 == 0) 1.12f else 0.90f,
+                    animationSpec = OmniMotion.spatialSpring,
+                    label = "breathingHalo"
+                )
 
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(
@@ -74,52 +133,123 @@ class LockedAppActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(
-                            text = if (isMindfulPause) "Take a Breath" else "App Restricted",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isMindfulPause) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        Box(
+                            modifier = Modifier
+                                .size(if (isMindfulPause) 110.dp else 80.dp)
+                                .then(if (isMindfulPause) Modifier.scale(breathScale) else Modifier)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isMindfulPause) sem.infoContainer else sem.warningContainer
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (appIconBitmap != null) {
+                                Image(
+                                    bitmap = appIconBitmap,
+                                    contentDescription = appLabel,
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
+                            } else {
+                                Text(
+                                    text = appLabel.take(1).uppercase(),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(16.dp))
+                        StatusPill(
+                            text = if (isMindfulPause) "Mindful Pause" else "Saved for Later",
+                            tone = if (isMindfulPause) StatusTone.INFO else StatusTone.WARNING
                         )
-                        Spacer(Modifier.height(8.dp))
-                        Text(pkgName, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(10.dp))
                         Text(
-                            if (isMindfulPause) "Wait ${countdownSec}s — still want to open this game?" else reason,
-                            style = MaterialTheme.typography.bodyMedium
+                            text = if (isMindfulPause) "Take a 10-Second Breath" else "$appLabel is Resting",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (isMindfulPause)
+                                "Inhale slowly… ${countdownSec}s remaining before deciding."
+                            else
+                                reason,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
 
-                        Spacer(Modifier.height(20.dp))
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (isMindfulPause) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(onClick = {
-                                            val home = Intent(Intent.ACTION_MAIN).apply {
-                                                addCategory(Intent.CATEGORY_HOME)
-                                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                            }
-                                            startActivity(home)
-                                            finish()
-                                        }) { Text("Keep Focus (Go Home)") }
-                                        OutlinedButton(
-                                            enabled = countdownSec == 0,
-                                            onClick = { finish() }
-                                        ) {
-                                            Text(if (countdownSec > 0) "Wait ${countdownSec}s" else "Continue Anyway")
-                                        }
+                        Spacer(Modifier.height(22.dp))
+                        GroupedSection {
+                            if (isMindfulPause) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = { goHome() },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Keep Focus")
                                     }
+                                    OutlinedButton(
+                                        enabled = countdownSec == 0,
+                                        onClick = { finish() },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(if (countdownSec > 0) "Wait ${countdownSec}s" else "Open Anyway")
+                                    }
+                                }
+                            } else {
+                                if (!useRecoveryText) {
+                                    Text(
+                                        text = "Enter 6-digit Parent / Guardian TOTP for a 15m pass",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    SegmentedOtpRow(
+                                        code = totpCode,
+                                        onCodeChange = { next ->
+                                            totpCode = next.filter { it.isDigit() }.take(6)
+                                        }
+                                    )
                                 } else {
                                     OutlinedTextField(
                                         value = totpCode,
                                         onValueChange = { totpCode = it },
-                                        label = { Text("Enter TOTP or Recovery Code for 15m Pass") },
+                                        label = { Text("Recovery Code (e.g. ABCD-1234)") },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    if (feedback != null) {
-                                        Text(feedback!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        useRecoveryText = !useRecoveryText
+                                        totpCode = ""
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(onClick = {
+                                ) {
+                                    Text(if (useRecoveryText) "Use 6-digit TOTP instead" else "Use a recovery code instead")
+                                }
+
+                                if (feedback != null) {
+                                    Text(
+                                        text = feedback!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = sem.critical
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
                                             scope.launch {
                                                 val dao = AppDatabase.getInstance(applicationContext).lockDao()
                                                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
@@ -136,19 +266,16 @@ class LockedAppActivity : ComponentActivity() {
                                                     feedback = outcome.message
                                                 }
                                             }
-                                        }) {
-                                            Text("Unlock 15m")
-                                        }
-                                        OutlinedButton(onClick = {
-                                            val home = Intent(Intent.ACTION_MAIN).apply {
-                                                addCategory(Intent.CATEGORY_HOME)
-                                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                            }
-                                            startActivity(home)
-                                            finish()
-                                        }) {
-                                            Text("Go Home")
-                                        }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Unlock 15m")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { goHome() },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Go Home")
                                     }
                                 }
                             }
@@ -159,10 +286,72 @@ class LockedAppActivity : ComponentActivity() {
         }
     }
 
+    private fun goHome() {
+        val home = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        startActivity(home)
+        finish()
+    }
+
     companion object {
         const val EXTRA_RULE_ID = "extra_rule_id"
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
         const val EXTRA_REASON = "extra_reason"
         const val EXTRA_MINDFUL_PAUSE = "extra_mindful_pause"
+    }
+}
+
+@Composable
+private fun SegmentedOtpRow(
+    code: String,
+    onCodeChange: (String) -> Unit
+) {
+    val focusRequester = remember { FocusRequester() }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { focusRequester.requestFocus() }
+            .semantics { contentDescription = "6-digit TOTP code input" }
+    ) {
+        BasicTextField(
+            value = code,
+            onValueChange = onCodeChange,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester),
+            decorationBox = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    repeat(6) { index ->
+                        val ch = code.getOrNull(index)?.toString() ?: ""
+                        val focused = index == code.length.coerceAtMost(5)
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                width = if (focused) 2.dp else 1.dp,
+                                color = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = ch,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        )
     }
 }

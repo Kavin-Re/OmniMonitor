@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.monitoring.FloatingHudService
 import com.omnimonitor.app.core.security.AppLockGuard
 import com.omnimonitor.app.telemetry.network.NetworkDeepToolsC1
+import com.omnimonitor.app.ui.components.SegmentedPillTabs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,15 +69,11 @@ fun DiagnosticsHubScreen(
     ) {
         item {
             Text("Diagnostics & Active Tools Hub", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                tabs.forEachIndexed { idx, title ->
-                    FilterChip(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        label = { Text(title) }
-                    )
-                }
-            }
+            SegmentedPillTabs(
+                tabs = tabs,
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it }
+            )
         }
 
         when (selectedTab) {

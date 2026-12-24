@@ -9,7 +9,11 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
@@ -41,10 +46,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.omnimonitor.app.ui.components.GroupedSection
+import com.omnimonitor.app.ui.components.SegmentedPillTabs
+import com.omnimonitor.app.ui.components.StatusPill
+import com.omnimonitor.app.ui.components.StatusTone
+import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
@@ -73,7 +85,8 @@ fun LockoutRoute(
     val liveServiceRunning by LiveMonitorService.isRunning.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Overview", "Games", "Schedules", "Security", "Family")
+    val tabs = listOf("Overview", "Games", "Rules", "Guard", "Family")
+    var readinessExpanded by remember { mutableStateOf(false) }
     var deviceRole by remember { mutableStateOf(ParentCommandEngine.getRole(context)) }
     var pairedSecretInput by remember { mutableStateOf(ParentCommandEngine.getPairedSecretBase32(context).orEmpty()) }
     var commandTokenInput by remember { mutableStateOf("") }
@@ -197,70 +210,86 @@ fun LockoutRoute(
             )
         }
 
-        // Compact Tab Bar
+        // Pill Tab Bar
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                tabs.forEachIndexed { idx, title ->
-                    FilterChip(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        label = { Text(title) }
-                    )
-                }
-            }
+            SegmentedPillTabs(
+                tabs = tabs,
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it }
+            )
         }
 
         if (statusMessage != null) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(statusMessage!!, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                GroupedSection {
+                    Text(statusMessage!!, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
 
-        if (!usageAccessGranted || !liveServiceRunning || !ignoringBatteryOpt || !canDrawOverlays) {
+        val pendingChecks = listOf(!usageAccessGranted, !liveServiceRunning, !ignoringBatteryOpt, !canDrawOverlays).count { it }
+        if (pendingChecks > 0) {
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Quick Setup Needed", fontWeight = FontWeight.Bold)
-                        Text(
-                            "For Android 14/15 sideloaded installs: open App Info -> ⋮ -> Allow restricted settings to enable Accessibility.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!usageAccessGranted) {
-                                OutlinedButton(onClick = {
-                                    context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                }) { Text("Usage Access") }
-                            }
-                            if (!canDrawOverlays) {
-                                Button(onClick = {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                }) { Text("Allow Overlay") }
-                            }
-                            if (!liveServiceRunning) {
-                                Button(onClick = {
-                                    GameLockoutCoordinator.startEnforcementService(context)
-                                    statusMessage = "Live guard started."
-                                }) { Text("Start Guard") }
-                            }
+                GroupedSection {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { readinessExpanded = !readinessExpanded },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Guard Readiness", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (readinessExpanded) "Tap to collapse setup checks" else "Tap to review $pendingChecks pending permission(s)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                val appInfo = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(appInfo)
-                            }) { Text("App Info (Restricted)") }
-                            if (!ignoringBatteryOpt) {
+                        StatusPill(text = "$pendingChecks Pending", tone = StatusTone.WARNING)
+                    }
+                    if (readinessExpanded) {
+                        Column(
+                            modifier = Modifier.animateContentSize(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "For Android 14/15 sideloaded installs: App Info -> ⋮ -> Allow restricted settings to enable Accessibility.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!usageAccessGranted) {
+                                    OutlinedButton(onClick = {
+                                        context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }) { Text("Usage Access") }
+                                }
+                                if (!canDrawOverlays) {
+                                    Button(onClick = {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }) { Text("Allow Overlay") }
+                                }
+                                if (!liveServiceRunning) {
+                                    Button(onClick = {
+                                        GameLockoutCoordinator.startEnforcementService(context)
+                                        statusMessage = "Live guard started."
+                                    }) { Text("Start Guard") }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = {
-                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                }) { Text("Unrestricted Battery") }
+                                    val appInfo = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(appInfo)
+                                }) { Text("App Info") }
+                                if (!ignoringBatteryOpt) {
+                                    OutlinedButton(onClick = {
+                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }) { Text("Unrestricted Battery") }
+                                }
                             }
                         }
                     }
@@ -272,41 +301,65 @@ fun LockoutRoute(
             // TAB 0: OVERVIEW
             0 -> {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                    val sem = LocalOmniSemanticColors.current
+                    val left = (budgetMin - usedMin).coerceAtLeast(0L)
+                    val ringColor = when {
+                        progress >= 0.95f -> sem.critical
+                        progress >= 0.75f -> sem.warning
+                        else -> sem.good
+                    }
+                    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    GroupedSection {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.size(72.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Column {
-                                    Text(
-                                        text = if (mainRule?.enabled == true) "Protection Active" else "Protection Paused",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    val left = (budgetMin - usedMin).coerceAtLeast(0L)
-                                    Text("${usedMin}m used • ${left}m left today (${budgetMin}m limit)", style = MaterialTheme.typography.bodySmall)
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val stroke = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                                    drawArc(color = trackColor, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = stroke)
+                                    drawArc(color = ringColor, startAngle = -90f, sweepAngle = (1f - progress) * 360f, useCenter = false, style = stroke)
                                 }
-                                Switch(
-                                    checked = mainRule?.enabled == true,
-                                    onCheckedChange = { on -> scope.launch { applyQuickPreset(budgetMin.toInt(), on) } }
-                                )
-                            }
-
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth().height(8.dp)
-                            )
-
-                            val streak = FocusStreakTracker.compute(usages, mainRule?.dailyBudgetMs ?: 0L)
-                            if (streak.streakDays > 0) {
                                 Text(
-                                    "Focus Streak: ${streak.streakDays} day(s) under budget (${streak.totalMinutesSaved}m saved)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    text = "${left}m",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = if (mainRule?.enabled == true) "Focus Guard Active" else "Focus Guard Paused",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${usedMin}m used • ${left}m left (${budgetMin}m cap)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = mainRule?.enabled == true,
+                                onCheckedChange = { on -> scope.launch { applyQuickPreset(budgetMin.toInt(), on) } }
+                            )
+                        }
+
+                        val streak = FocusStreakTracker.compute(usages, mainRule?.dailyBudgetMs ?: 0L)
+                        if (streak.streakDays > 0) {
+                            StatusPill(
+                                text = "Focus Streak: ${streak.streakDays}d under budget (${streak.totalMinutesSaved}m saved)",
+                                tone = StatusTone.GOOD
+                            )
+                        }
 
                             Text("1-Tap Focus Presets", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -316,7 +369,6 @@ fun LockoutRoute(
                             }
                         }
                     }
-                }
 
                 if (liveBanner != null) {
                     item {

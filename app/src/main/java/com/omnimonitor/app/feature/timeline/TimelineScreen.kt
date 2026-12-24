@@ -36,6 +36,7 @@ import com.omnimonitor.app.core.export.TelemetryExporter
 import com.omnimonitor.app.core.timeline.BetweenWindowSummary
 import com.omnimonitor.app.core.timeline.TimelineComparisonEngine
 import com.omnimonitor.app.ui.components.KeyValueRow
+import com.omnimonitor.app.ui.components.SegmentedPillTabs
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -91,8 +92,20 @@ fun TimelineScreen(
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(modifier = Modifier.height(6.dp))
+            val hourChoices = listOf(1, 6, 24, 168)
+            val labels = listOf("1h", "6h", "24h", "7d")
+            SegmentedPillTabs(
+                tabs = labels,
+                selectedIndex = hourChoices.indexOf(selectedHours).coerceAtLeast(0),
+                onSelect = { idx ->
+                    isCustomMode = false
+                    selectedHours = hourChoices[idx]
+                    onSelectHoursWindow(hourChoices[idx])
+                }
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1, 6, 24, 168).forEach { hours ->
+                if (false) listOf(1, 6, 24, 168).forEach { hours ->
                     val label = if (hours == 168) "Last 7d" else "Last ${hours}h"
                     FilterChip(
                         selected = !isCustomMode && selectedHours == hours,

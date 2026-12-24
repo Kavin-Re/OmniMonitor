@@ -445,3 +445,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Upgraded `MainActivity.kt` with Outlined→Filled active bottom navigation icons, collapsing `LargeTopAppBar` (`exitUntilCollapsedScrollBehavior`), and prominent Command Palette search trigger.
 - Rebuilt `DashboardScreen.kt` (`TodayTabScreen`, `NetworkTabScreen`, `DeviceTabScreen`, `ToolsTabScreen`) using `HeroMetricCard` + animated `HealthRingGauge`, 2×2 `BentoTile` grid, GlassWire-style scrubbable `ProLineChart` activity strip, and `GroupedSection` containers.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 59. Section 8 U4 — Flagship Screens Polish
+- Upgraded `LockedAppActivity.kt`: real app icon & label, One Sec-style animated breathing halo (`animateFloatAsState` + `OmniMotion.spatialSpring`), calm copy ("Take a 10-Second Breath" / "Saved for Later"), segmented 6-digit OTP box input (`SegmentedOtpRow`) with recovery code fallback, and `DataPlanPreferences` theme sync.
+- Upgraded `LockoutScreen.kt`: `SegmentedPillTabs` ("Overview", "Games", "Rules", "Guard", "Family"), collapsible Guard Readiness (`animateContentSize()` + `StatusPill`), and Radial Budget Ring in Overview.
+- Upgraded `DiagnosticsHubScreen.kt` and `TimelineScreen.kt` with `SegmentedPillTabs`.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
