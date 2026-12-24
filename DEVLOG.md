@@ -395,3 +395,13 @@ All architectural decisions, environment setups, builds, and code changes are re
 ### 51. Game Lockout Ease-of-Use Redesign
 - Redesigned `LockoutRoute` in `LockoutScreen.kt` into 4 clean tabs (`Overview` | `Games` | `Schedules` | `Security`) with a daily progress bar, 1-tap presets (`Focus Now (0m)`, `30m / day`, `60m / day`), plain-English quick toggles, searchable games list, and one-tap `Unlock All Apps Now`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and Moto G34 5G (`ZA222KLZL3`) install + launch with zero crashes.
+
+### 52. 10-Cycle Research-Backed Game Lockout & Ease-of-Use Polish
+- **Cycle 1 (`dcfe6f1`):** Added `App Info (Restricted)` (`ACTION_APPLICATION_DETAILS_SETTINGS`) and `Unrestricted Battery` (`ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`) CTAs for Android 14/15 sideloaded Restricted Settings in `LockoutScreen.kt`.
+- **Cycle 2 (`4ccfd55`):** Added instant `<100ms` Accessibility app-launch interception (`UrlBarGamingWatcher.shouldInterceptPackage` + `GameLockoutCoordinator.currentlyLockedPackages`) launching `LockedAppActivity`; added `AccessibilityBlockerTest.kt`.
+- **Cycle 3 (`4735316`):** Added 10s Mindful Pause mode (`EXTRA_MINDFUL_PAUSE`) in `LockedAppActivity.kt` + persisted toggle in `GameLockoutCoordinator.kt` and `LockoutScreen.kt`.
+- **Cycle 4 (`63ef33a`):** Updated `LockoutEnforcer.kt` to use `cmd package suspend` / `cmd package unsuspend` (with `pm` fallback) for Android 14–16 compatibility; added `LockoutEnforcerCmdTest.kt`.
+- **Cycle 5 (`3cb23cf`):** Added bulk `Select All` / `Clear All` buttons and `PWA_HEURISTIC_CANDIDATE` confirmation labels on the `Games` tab in `LockoutScreen.kt`.
+- **Cycles 6 & 7 (`1a6d464`):** Wired live `LockDao` rule/lock counts into `LockoutTileService.onStartListening()` and rate-limited `TAMPER_ATTEMPT_DETECTED` Settings-access logging in `UrlBarGamingWatcherService`.
+- **Cycles 8 & 9 (`4214ee5`):** Added `FocusStreakTracker.kt` (streak days + minutes saved badge on `Overview`) and `LockRuleBackup.kt` (pure-Kotlin rule export/import gated by `LockPolicyEngine.authorizeBackupMerge`); added `StreakAndBackupTest.kt`.
+- **Cycle 10:** Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and Moto G34 5G (`ZA222KLZL3`) install + `LockoutRoute` launch with zero crashes in `logcat`.
