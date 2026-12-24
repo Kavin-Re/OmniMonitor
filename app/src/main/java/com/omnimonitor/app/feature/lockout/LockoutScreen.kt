@@ -162,6 +162,11 @@ fun LockoutRoute(
         }
     }
 
+    val pmPower = remember { context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager }
+    val ignoringBatteryOpt = remember(selectedTab) {
+        pmPower?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -194,7 +199,7 @@ fun LockoutRoute(
             }
         }
 
-        if (!usageAccessGranted || !liveServiceRunning) {
+        if (!usageAccessGranted || !liveServiceRunning || !ignoringBatteryOpt) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -202,17 +207,33 @@ fun LockoutRoute(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Quick Setup Needed", fontWeight = FontWeight.Bold)
+                        Text(
+                            "For Android 14/15 sideloaded installs: open App Info -> ⋮ -> Allow restricted settings to enable Accessibility.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!usageAccessGranted) {
                                 OutlinedButton(onClick = {
                                     context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                }) { Text("Grant Usage Access") }
+                                }) { Text("Usage Access") }
                             }
                             if (!liveServiceRunning) {
                                 Button(onClick = {
                                     GameLockoutCoordinator.startEnforcementService(context)
                                     statusMessage = "Live guard started."
-                                }) { Text("Start Live Guard") }
+                                }) { Text("Start Guard") }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                val appInfo = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(appInfo)
+                            }) { Text("App Info (Restricted)") }
+                            if (!ignoringBatteryOpt) {
+                                OutlinedButton(onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }) { Text("Unrestricted Battery") }
                             }
                         }
                     }
