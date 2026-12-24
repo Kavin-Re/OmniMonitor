@@ -451,3 +451,7 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Upgraded `LockoutScreen.kt`: `SegmentedPillTabs` ("Overview", "Games", "Rules", "Guard", "Family"), collapsible Guard Readiness (`animateContentSize()` + `StatusPill`), and Radial Budget Ring in Overview.
 - Upgraded `DiagnosticsHubScreen.kt` and `TimelineScreen.kt` with `SegmentedPillTabs`.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 60. Section 8 U5 — Modularized CategoryScreens
+- Split monolithic `CategoryScreens.kt` (1,071 lines) into 4 per-domain files: `NetworkCategoryScreens.kt`, `DeviceCategoryScreens.kt`, `ActivityCategoryScreens.kt`, and `RadioSensorLogScreens.kt`.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
