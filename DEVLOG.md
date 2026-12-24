@@ -584,3 +584,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Expanded `UrlBarGamingWatcher.scanNodeForUrl()` to check `location_bar` / `search_box` (Samsung Internet & Chrome) and `contentDescription`, guard on `pkg in BROWSER_PACKAGES`, and immediately trigger `GameLockoutCoordinator.tickEnforcement(...)`.
 - Updated `GamingDomainPack.matchesGamingDomain()` to strip trailing page titles after spaces (`substringBefore(" ")`).
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 80. Fix Stale Browser Block, Post-Unlock Re-Lock Race & Live Usage Refresh
+- Fixed `UrlBarGamingWatcher.inspectUrlText()` to clear `_lastMatch` when a browser URL bar navigates to a non-gaming domain (preventing 15s false-positive blocks on normal sites).
+- Fixed `LockedAppActivity.kt` to clear `GameLockoutCoordinator.currentlyLockedPackages` and run `tickEnforcement()` immediately on valid TOTP or Pass QR unlock before calling `finish()`.
+- Updated `ChildMySpaceScreen.kt` to poll live `poolUsage` every 10s, display real `Night Quiet` vs `Ready` status instead of the cosmetic `flexPaused` toggle, and clean up remaining `"Parent"` labels to `"Primary Phone"`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

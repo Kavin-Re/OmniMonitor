@@ -93,15 +93,18 @@ fun ChildMySpaceScreen(
     var streakDays by remember { mutableIntStateOf(0) }
     var streakSavedMin by remember { mutableLongStateOf(0L) }
     LaunchedEffect(mainRule) {
-        withContext(Dispatchers.IO) {
-            val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
-            val nowUtc = TrustedTimeClock.now().trustedUtcMs
-            val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
-            val usage = dao.getPoolUsage(r.ruleId, cycleKey)
-            usedMs = usage?.usedMs ?: 0L
-            val streak = FocusStreakTracker.compute(listOfNotNull(usage), r.dailyBudgetMs)
-            streakDays = streak.streakDays
-            streakSavedMin = streak.totalMinutesSaved
+        while (true) {
+            withContext(Dispatchers.IO) {
+                val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
+                val usage = dao.getPoolUsage(r.ruleId, cycleKey)
+                usedMs = usage?.usedMs ?: 0L
+                val streak = FocusStreakTracker.compute(listOfNotNull(usage), r.dailyBudgetMs)
+                streakDays = streak.streakDays
+                streakSavedMin = streak.totalMinutesSaved
+            }
+            kotlinx.coroutines.delay(10_000L)
         }
     }
 
@@ -130,8 +133,8 @@ fun ChildMySpaceScreen(
 
     if (showChildScanner) {
         QrScannerDialog(
-            title = "Scan Parent QR",
-            hint = "Scan your parent's pairing QR or +15m pass QR.",
+            title = "Scan Primary Phone QR",
+            hint = "Scan your Primary Phone's pairing QR or +15m pass QR.",
             onScanned = { raw ->
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
@@ -158,11 +161,11 @@ fun ChildMySpaceScreen(
                 parentTotpInput = ""
                 parentDoorError = null
             },
-            title = { Text("Parent Access") },
+            title = { Text("Primary Phone Access") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Enter the 6-digit Parent TOTP code to open full controls.",
+                        "Enter the 6-digit Primary Phone TOTP code to open full controls.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(
@@ -279,9 +282,13 @@ fun ChildMySpaceScreen(
                                     Text("${leftMin}m", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                                 }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    val isNightQuiet = ScheduleAndBurstEngine.isWithinSchedule(
+                                        GameLockoutCoordinator.sleepSchedule,
+                                        TrustedTimeClock.now().trustedUtcMs
+                                    )
                                     StatusPill(
-                                        text = if (flexPaused) "Flex Paused" else "Ready",
-                                        tone = if (flexPaused) StatusTone.INFO else StatusTone.GOOD
+                                        text = if (isNightQuiet) "Night Quiet" else "Ready",
+                                        tone = if (isNightQuiet) StatusTone.WARNING else StatusTone.GOOD
                                     )
                                     Text(
                                         text = "${leftMin}m left today",
@@ -317,15 +324,9 @@ fun ChildMySpaceScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 StatusPill(
-                                    text = if (flexPaused) "On Break" else "${leftMin}m Safe",
-                                    tone = if (flexPaused) StatusTone.INFO else StatusTone.GOOD
+                                    text = "${leftMin}m Safe Today",
+                                    tone = StatusTone.GOOD
                                 )
-                                Button(onClick = {
-                                    flexPaused = !flexPaused
-                                    prefs.edit().putBoolean("flex_paused", flexPaused).apply()
-                                }) {
-                                    Text(if (flexPaused) "Back to Day" else "Log Break")
-                                }
                             }
                         }
                     }
@@ -471,7 +472,7 @@ fun ChildMySpaceScreen(
                                     onClick = { showChildScanner = true },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Scan Parent QR")
+                                    Text("Scan Pass QR")
                                 }
                             }
                             if (askQrPayload != null) {

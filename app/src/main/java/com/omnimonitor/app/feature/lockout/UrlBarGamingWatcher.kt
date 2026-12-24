@@ -41,7 +41,13 @@ object UrlBarGamingWatcher {
         elapsedMs: Long = UrlMatchObservation.safeElapsedRealtime()
     ): UrlMatchObservation? {
         if (browserPackage !in BROWSER_PACKAGES || text.isNullOrBlank()) return null
-        val matched = GamingDomainPack.matchesGamingDomain(text.toString(), customDomains) ?: return null
+        val matched = GamingDomainPack.matchesGamingDomain(text.toString(), customDomains)
+        if (matched == null) {
+            if (_lastMatch.value?.browserPackage == browserPackage) {
+                _lastMatch.value = null
+            }
+            return null
+        }
         return UrlMatchObservation(
             browserPackage = browserPackage,
             matchedDomain = matched,

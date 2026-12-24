@@ -284,7 +284,11 @@ class LockedAppActivity : ComponentActivity() {
                                                 }
                                                 if (outcome.authorized) {
                                                     val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "runtime")
-                                                    withContext(Dispatchers.IO) { dao.upsertTimer(pass) }
+                                                    withContext(Dispatchers.IO) {
+                                                        dao.upsertTimer(pass)
+                                                        GameLockoutCoordinator.currentlyLockedPackages = emptySet()
+                                                        GameLockoutCoordinator.tickEnforcement(applicationContext)
+                                                    }
                                                     finish()
                                                 } else {
                                                     feedback = outcome.message
@@ -359,6 +363,10 @@ class LockedAppActivity : ComponentActivity() {
                                     )
                                 }
                                 if (outcome is QrFamilyOutcome.CommandApplied) {
+                                    withContext(Dispatchers.IO) {
+                                        GameLockoutCoordinator.currentlyLockedPackages = emptySet()
+                                        GameLockoutCoordinator.tickEnforcement(applicationContext)
+                                    }
                                     finish()
                                 } else if (outcome is QrFamilyOutcome.Rejected) {
                                     feedback = outcome.reason
