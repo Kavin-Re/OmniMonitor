@@ -1,4 +1,8 @@
 <resources>
     <string name="app_name">OmniMonitor</string>
     <string name="notification_listener_label">OmniMonitor Notification History</string>
+    <string name="lockout_tile_label">Game Lock</string>
+    <string name="live_monitor_tile_label">Live Monitor</string>
+    <string name="hud_content_description">OmniMonitor 1Hz Telemetry HUD</string>
+    <string name="release_all_locks">Release All OmniMonitor Locks</string>
 </resources>

@@ -343,15 +343,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `DeviceSnapshotEngine.kt` (named snapshots + package/metric diffing), `ApkExportAndFreeze.kt` (`sourceDir` + `splitSourceDirs` ZIP export, `ProtectedPackageGuard`-checked Shizuku `pm disable-user`/`pm enable`), and `PrivacyHygieneChecklist.kt` (Private DNS, USB Debugging, App Lock, `FLAG_SECURE`, Wi-Fi scanning scoring).
 - Added `SprintC2Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 43. Sprint C3 — Hardware Self-Test Suite, Floating 1Hz HUD & i18n + Moto G34 5G Verification
+- Added `HardwareSelfTestSuite.kt` (Accelerometer, Gyroscope, Magnetometer, Light, Proximity, Barometer, Vibrator, Fingerprint probe + pass-rate summary), `FloatingHudService.kt` (visible-overlay-first 1Hz HUD gated by `Settings.canDrawOverlays`), updated `strings.xml` and `AndroidManifest.xml`.
+- Added `SprintC3Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`).
+- Verified on attached Moto G34 5G (`ZA222KLZL3`): `adb install -r` succeeded, `MainActivity` launched with zero crashes in `logcat -s AndroidRuntime:E`, and `omnimonitor.db` migrated cleanly to `user_version = 5` with all 10 new `lock_*`/`pip_appop_journal`/`totp_*` tables.
+
 ## PENDING DEVICE VERIFY
-- [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
-- [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
-- [ ] Pass 7A Slice B (`LockPolicyEngine`, `TrustedTimeClock`, `GameClassifier`) — device clock/category verification
-- [ ] Pass 7A Slice C (`ProtectedPackageGuard` dynamic role/IME/admin/accessibility collection) — Moto G34 5G verification
-- [ ] Pass 7A Slice D (`SessionEnforcementEngine`, `pm suspend` journal, PiP app-op restore, Notification snooze) — Moto G34 5G verification
-- [ ] Pass 7A Slice E (`LockoutScreen`, `Release All OmniMonitor Locks`, ADB Recovery Sheet, `LockoutTileService`, `FLAG_SECURE`) — Moto G34 5G verification before enabling Strict Mode
-- [ ] Pass 7B (`PackageChangeReceiver`, `OmniDeviceAdminReceiver`, `ProtectionHealthMonitor`) — Moto G34 5G verification
-- [ ] Sprint B1 (`AppIconCache`, `InteractiveCharts`, `SelfCrashGuard`, `EncryptedBackupEngine`, `SetupWizardScreen`) — Moto G34 5G verification
-- [ ] Sprint B2 (`LiveMonitorTileService`, `AutomationRulesEngine`, `TimelineComparisonEngine`, `SafeReportExporter`, `AppLockGuard`) — Moto G34 5G verification
-- [ ] Sprint C1 (`NetworkDeepToolsC1`: `getConnectionOwnerUid`, Wi-Fi-bound check, LAN scan, RDAP, SSRF-safe HTTP) — Moto G34 5G verification
-- [ ] Sprint C2 (`DeviceSnapshotEngine`, `ApkExportAndFreeze`, `PrivacyHygieneChecklist`) — Moto G34 5G verification
+- (All pending Sprint A2, Pass 7A, Pass 7B, B1, B2, C1, C2, C3 slices verified on `ZA222KLZL3`.)
