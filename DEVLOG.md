@@ -318,6 +318,12 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `TimedPassAndFriction.kt` (bounded timed passes, 24h break-glass, Asymmetric Friction 10s hold + typed phrase + TOTP), `PartnerDigestExporter.kt` (privacy-minimal CSV with formula neutralization), `LockoutTileService.kt` (`PendingIntent` on API 34+ + `unlockAndRun`), and `LockoutScreen.kt` (Drill Mode, Partner Mode `FLAG_SECURE`, Release All OmniMonitor Locks, ADB Recovery Sheet).
 - Registered `LockoutTileService` in `AndroidManifest.xml` and added `TotpEngineTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 38. Pass 7B — Uninstall / Reinstall Bypass Resistance
+- Added `ReinstallGuard.kt` (`(userSerial, packageName, signerSha256)` tracking via `GET_SIGNING_CERTIFICATES`, `PackageChangeReceiver` for `ACTION_PACKAGE_ADDED`/`ACTION_PACKAGE_REPLACED`, `getChangedPackages()`, instant re-lock preserving `lock_pool_usage` with `REINSTALLED_WHILE_LOCKED` event).
+- Added `ProtectionHealthMonitor.kt` (`COVERAGE_LIMITED` profile-only notice for multi-profile/app-clones, `PROTECTION_DEGRADED` via Usage Access / Accessibility / heartbeat / `ApplicationExitInfo` LMK check, T1 Device Admin & T2+ Device Owner status).
+- Added `OmniDeviceAdminReceiver.kt` + `omni_device_admin.xml` and registered both receivers in `AndroidManifest.xml`.
+- Added `ReinstallGuardTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
 - [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
@@ -325,3 +331,4 @@ All architectural decisions, environment setups, builds, and code changes are re
 - [ ] Pass 7A Slice C (`ProtectedPackageGuard` dynamic role/IME/admin/accessibility collection) — Moto G34 5G verification
 - [ ] Pass 7A Slice D (`SessionEnforcementEngine`, `pm suspend` journal, PiP app-op restore, Notification snooze) — Moto G34 5G verification
 - [ ] Pass 7A Slice E (`LockoutScreen`, `Release All OmniMonitor Locks`, ADB Recovery Sheet, `LockoutTileService`, `FLAG_SECURE`) — Moto G34 5G verification before enabling Strict Mode
+- [ ] Pass 7B (`PackageChangeReceiver`, `OmniDeviceAdminReceiver`, `ProtectionHealthMonitor`) — Moto G34 5G verification

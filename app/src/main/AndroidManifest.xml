@@ -144,5 +144,29 @@
                 <action android:name="com.omnimonitor.app.ACTION_TOGGLE_LIVE_MONITOR" />
             </intent-filter>
         </receiver>
+
+        <!-- Uninstall / Reinstall Bypass Resistance -->
+        <receiver
+            android:name=".feature.lockout.PackageChangeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REPLACED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Opt-in T1 Device Admin Uninstall Friction -->
+        <receiver
+            android:name=".feature.lockout.OmniDeviceAdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/omni_device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
