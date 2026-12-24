@@ -628,3 +628,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify)` to enable `games_pool`, sync installed games, optionally include Spotify (`com.spotify.music`), enable `Night Quiet (23:00–07:00)`, and start `LiveMonitorService` while keeping Parent apps untouched.
 - Added the "Shared Phone Mode (1 Device: Parent + Child)" card to `LockoutScreen.kt` (`STANDALONE` role) and gated `Unlock All Apps Now`, rule loosening, and `LockedAppActivity` `+15m` passes behind the Parent PIN.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 88. Zero-Pairing BLE GATT + Advertising Sync (`BleP2pSyncManager`)
+- Added `BLUETOOTH_ADVERTISE` and `android.hardware.bluetooth_le` (`required="false"`) to `AndroidManifest.xml`.
+- Implemented `BleChunkCodec`, `BleChunkAssembler`, and `BleP2pSyncManager` (advertising OmniMonitor's BLE service UUID + `pairId` tag and exchanging HMAC-SHA256 authenticated `OMNI_FRAME_V2` payloads over GATT with zero OS Bluetooth pairing).
+- Wired `BleP2pSyncManager` into `LiveMonitorService` on both `ACTION_FLUSH_P2P` and the periodic sync tick alongside `WifiP2pSyncManager`.
+- Added unit tests for `BleChunkCodec` and `BleChunkAssembler` in `WifiP2pSyncTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

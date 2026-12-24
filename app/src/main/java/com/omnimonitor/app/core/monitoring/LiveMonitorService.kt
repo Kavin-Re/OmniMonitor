@@ -33,6 +33,7 @@ class LiveMonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitorJob: Job? = null
     private var p2pManager: com.omnimonitor.app.feature.lockout.WifiP2pSyncManager? = null
+    private var bleManager: com.omnimonitor.app.feature.lockout.BleP2pSyncManager? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -51,6 +52,10 @@ class LiveMonitorService : Service() {
                         p2pManager = it
                     }
                     mgr.startSyncSession(onState = { _, _ -> })
+                    val ble = bleManager ?: com.omnimonitor.app.feature.lockout.BleP2pSyncManager(applicationContext).also {
+                        bleManager = it
+                    }
+                    ble.startSyncSession()
                 }
             }
         }
@@ -61,6 +66,8 @@ class LiveMonitorService : Service() {
         _isRunning.value = false
         p2pManager?.stopDiscovery()
         p2pManager = null
+        bleManager?.stopSync()
+        bleManager = null
         monitorJob?.cancel()
         scope.cancel()
         super.onDestroy()
@@ -149,6 +156,10 @@ class LiveMonitorService : Service() {
                                 )
                             }
                         )
+                        val ble = bleManager ?: com.omnimonitor.app.feature.lockout.BleP2pSyncManager(applicationContext).also {
+                            bleManager = it
+                        }
+                        ble.startSyncSession()
                     }
                     if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(applicationContext)) {
                         runCatching {

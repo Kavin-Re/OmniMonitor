@@ -75,4 +75,29 @@ class WifiP2pSyncTest {
         assertNull(P2pSyncProtocol.decodeAuthenticated(frame.replace("10|60", "99|60"), secret, now + 5_000L))
         assertNull(P2pSyncProtocol.decodeAuthenticated(P2pSyncProtocol.encode("PAIR1", tokens), secret, now))
     }
+
+    @Test
+    fun `BleChunkCodec and BleChunkAssembler round-trip multi-chunk authenticated frames and reject bad chunks`() {
+        val secret = "0123456789ABCDEF0123".toByteArray()
+        val now = 1_700_000_000_000L
+        val tokens = (1..5).map { "OMNI1|GRANT_PASS|games_pool|15|$it|1000|2000|abcd" }
+        val frame = P2pSyncProtocol.encodeAuthenticated("PAIR1", tokens, secret, now)
+
+        val chunks = BleChunkCodec.encodeChunks(frame.toByteArray(Charsets.UTF_8), chunkPayloadSize = 64)
+        assertTrue(chunks.size > 1)
+
+        val assembler = BleChunkAssembler()
+        var merged: ByteArray? = null
+        // Feed in reverse order to verify out-of-order reassembly
+        for (chunk in chunks.reversed()) {
+            merged = assembler.offer(chunk)
+        }
+        assertNotNull(merged)
+        val decoded = P2pSyncProtocol.decodeAuthenticated(String(merged!!, Charsets.UTF_8), secret, now)
+        assertNotNull(decoded)
+        assertEquals(tokens, decoded?.tokens)
+
+        // Reject out-of-range totalChunks
+        assertNull(assembler.offer(byteArrayOf(0, 99, 1, 2)))
+    }
 }
