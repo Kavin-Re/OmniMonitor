@@ -572,3 +572,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Hardened `GameLockoutCoordinator.kt` with persisted `MonotonicTimeAnchor`, widened `UsageEvents` query bounds against backward clock tampering, and multi-window/split-screen `queryVisiblePackages()` tracking.
 - Added `onNewIntent()` and `BackHandler { goHome() }` to `LockedAppActivity.kt`.
 - Added unit tests in `WifiP2pSyncTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 78. Anti-Uninstall, Settings/Secure Folder Guard & Heartbeat Visibility
+- Hardened `DeviceOwnerEnforcer.kt` with `UserManager.DISALLOW_APPS_CONTROL` (blocks Force Stop & Clear Data) and `UserManager.DISALLOW_ADD_USER` (blocks secondary/guest profiles).
+- Hardened `ChildModePolicy.kt` & `UrlBarGamingWatcher.kt` to inspect `rootInActiveWindow` text and intercept `com.android.packageinstaller` / `com.google.android.packageinstaller` / `com.samsung.android.packageinstaller` (when `omnimonitor` is shown), `com.samsung.android.securefolder`, and `secure folder` / `dual messenger` Settings sub-pages.
+- Added `ParentCommandEngine.getLastChildStatusAgeMinutes` and Guard Heartbeat Freshness / Stale `StatusPill` on the Primary Phone console in `LockoutScreen.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

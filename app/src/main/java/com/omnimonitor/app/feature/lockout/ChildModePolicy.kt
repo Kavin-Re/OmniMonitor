@@ -9,7 +9,15 @@ object ChildModePolicy {
         "restricted settings",
         "date & time",
         "developer options",
-        "usb debugging"
+        "usb debugging",
+        "secure folder",
+        "dual messenger"
+    )
+
+    private val PACKAGE_INSTALLER_PACKAGES = setOf(
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.samsung.android.packageinstaller"
     )
 
     fun isChildRestricted(role: DeviceRole, isDeviceOwner: Boolean): Boolean {
@@ -30,8 +38,12 @@ object ChildModePolicy {
     }
 
     fun isSensitiveSettingsPage(packageName: String, windowText: String): Boolean {
-        if (packageName != "com.android.settings") return false
         val lower = windowText.lowercase()
+        if (packageName == "com.samsung.android.securefolder") return true
+        if (packageName in PACKAGE_INSTALLER_PACKAGES) {
+            return "omnimonitor" in lower
+        }
+        if (packageName != "com.android.settings") return false
         return SENSITIVE_SETTINGS_KEYWORDS.any { it in lower }
     }
 }

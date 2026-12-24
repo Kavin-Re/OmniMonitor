@@ -54,10 +54,19 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             ParentCommandEngine.getRole(applicationContext),
             DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
         )
-        if (pkg == "com.android.settings" &&
+        val watchedSystemPkgs = setOf(
+            "com.android.settings",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.samsung.android.packageinstaller",
+            "com.samsung.android.securefolder"
+        )
+        if (pkg in watchedSystemPkgs &&
             (isChildDevice || GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty())
         ) {
-            val text = event.text.joinToString(" ")
+            val sb = StringBuilder(event.text.joinToString(" "))
+            rootInActiveWindow?.let { collectWindowText(it, sb, depth = 0, limit = 30) }
+            val text = sb.toString()
             if (ChildModePolicy.isSensitiveSettingsPage(pkg, text)) {
                 val now = System.currentTimeMillis()
                 if (now - lastTamperLogMs > 60_000L) {
@@ -115,6 +124,19 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
         val root = rootInActiveWindow ?: return
         scanNodeForUrl(pkg, root)
+    }
+
+    private fun collectWindowText(node: AccessibilityNodeInfo, out: StringBuilder, depth: Int, limit: Int) {
+        if (depth > 6 || out.length > 1000) return
+        node.text?.let { if (it.isNotBlank()) out.append(' ').append(it) }
+        node.contentDescription?.let { if (it.isNotBlank()) out.append(' ').append(it) }
+        val count = node.childCount.coerceAtMost(limit)
+        for (i in 0 until count) {
+            val child = node.getChild(i) ?: continue
+            collectWindowText(child, out, depth + 1, limit)
+            @Suppress("DEPRECATION")
+            child.recycle()
+        }
     }
 
     private fun scanNodeForUrl(pkg: String, node: AccessibilityNodeInfo) {

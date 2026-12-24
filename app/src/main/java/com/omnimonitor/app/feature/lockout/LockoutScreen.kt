@@ -1080,8 +1080,19 @@ fun LockoutRoute(
 
                     item {
                         val pairedStat = ParentCommandEngine.getLastChildStatusSummary(context)
+                        val pairedAgeMin = ParentCommandEngine.getLastChildStatusAgeMinutes(context, TrustedTimeClock.now().trustedUtcMs)
                         val pairedApps = ParentCommandEngine.getLastRestrictedApps(context)
                         GroupedSection(title = "Paired Phone • Restricted Apps & Usage") {
+                            if (pairedAgeMin != null) {
+                                StatusPill(
+                                    text = if (pairedAgeMin >= 30L) {
+                                        "Heartbeat stale (${pairedAgeMin}m ago) — check if guard was stopped"
+                                    } else {
+                                        "Guard active (${pairedAgeMin}m ago)"
+                                    },
+                                    tone = if (pairedAgeMin >= 30L) StatusTone.WARNING else StatusTone.GOOD
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,

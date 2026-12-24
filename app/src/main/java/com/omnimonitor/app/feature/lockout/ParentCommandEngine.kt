@@ -390,6 +390,12 @@ object ParentCommandEngine {
         return "${used}m / ${budget}m used • ${if (locked) "Resting" else "Active"}"
     }
 
+    fun getLastChildStatusAgeMinutes(context: Context, nowUtcMs: Long): Long? {
+        val ts = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_stat_utc", 0L)
+        if (ts <= 0L) return null
+        return ((nowUtcMs - ts) / 60_000L).coerceAtLeast(0L)
+    }
+
     fun saveLastRestrictedApps(context: Context, appsCsv: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("last_restricted_apps_csv", appsCsv)
