@@ -389,6 +389,32 @@ fun LockoutRoute(
                 val filteredGames = discoveredGames.filter {
                     gameSearch.isBlank() || it.label.contains(gameSearch, ignoreCase = true) || it.packageName.contains(gameSearch, ignoreCase = true)
                 }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    filteredGames.forEach { g ->
+                                        GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, g.packageName, true)
+                                    }
+                                }
+                                statusMessage = "Included ${filteredGames.size} games."
+                                refreshState()
+                            }
+                        }) { Text("Select All (${filteredGames.size})") }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    filteredGames.forEach { g ->
+                                        GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, g.packageName, false)
+                                    }
+                                }
+                                statusMessage = "Excluded ${filteredGames.size} games."
+                                refreshState()
+                            }
+                        }) { Text("Clear All") }
+                    }
+                }
                 items(filteredGames, key = { it.packageName }) { game ->
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -398,7 +424,10 @@ fun LockoutRoute(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(game.label, fontWeight = FontWeight.Medium)
-                                Text(game.packageName, style = MaterialTheme.typography.bodySmall)
+                                val sub = if (game.classification == GameClassification.PWA_HEURISTIC_CANDIDATE) {
+                                    "${game.packageName} • WebAPK/Instant Game (tap to confirm)"
+                                } else game.packageName
+                                Text(sub, style = MaterialTheme.typography.bodySmall)
                             }
                             Switch(
                                 checked = game.includedInPool,
