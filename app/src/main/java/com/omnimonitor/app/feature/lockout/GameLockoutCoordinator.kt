@@ -462,7 +462,24 @@ object GameLockoutCoordinator {
             return
         }
 
-        if (!isWebGame && ShizukuShellExecutor.isShizukuAvailable()) {
+        val enforcementDetail: String
+        if (!isWebGame && DeviceOwnerEnforcer.isDeviceOwner(context)) {
+            val failed = DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(packageName), true)
+            if (failed.isEmpty()) {
+                dao.upsertSuspension(
+                    com.omnimonitor.app.core.database.entity.LockSuspensionEntity(
+                        packageName = packageName,
+                        userSerial = userSerial,
+                        ruleId = ruleId,
+                        suspendedAtUtc = nowUtc,
+                        priorFlagSuspended = false,
+                        restoredAtUtc = null,
+                        status = "SUSPENDED"
+                    )
+                )
+            }
+            enforcementDetail = if (failed.isEmpty()) "T2_DEVICE_OWNER_SUSPEND" else "T2_DEVICE_OWNER_FAILED"
+        } else if (!isWebGame && ShizukuShellExecutor.isShizukuAvailable()) {
             LockoutEnforcer.suspendPackageWithJournal(
                 context = context,
                 dao = dao,
@@ -473,6 +490,7 @@ object GameLockoutCoordinator {
                 executor = ShizukuShellExecutor
             )
             LockoutEnforcer.forceStopAfterGrace(dao, ruleId, packageName, userSerial, "runtime", ShizukuShellExecutor)
+            enforcementDetail = "T2_SHIZUKU_SUSPEND"
         } else if (Settings.canDrawOverlays(context)) {
             // T1 fallback: launch dedicated full-screen LockedAppActivity blocker
             val intent = Intent(context, LockedAppActivity::class.java).apply {
@@ -482,6 +500,9 @@ object GameLockoutCoordinator {
                 putExtra(LockedAppActivity.EXTRA_REASON, "Budget or schedule limit reached")
             }
             runCatching { context.startActivity(intent) }
+            enforcementDetail = "T1_REDIRECT"
+        } else {
+            enforcementDetail = "NO_OVERLAY_OR_SHIZUKU"
         }
         dao.insertLockEvent(
             LockEventEntity(
@@ -492,7 +513,7 @@ object GameLockoutCoordinator {
                 packageName = packageName,
                 userSerial = userSerial,
                 eventType = "ENFORCEMENT_APPLIED",
-                detail = if (ShizukuShellExecutor.isShizukuAvailable()) "T2_SUSPEND" else "T1_REDIRECT",
+                detail = enforcementDetail,
                 metadataJson = null
             )
         )
@@ -502,7 +523,11 @@ object GameLockoutCoordinator {
         val dao = AppDatabase.getInstance(context).lockDao()
         var released = 0
         for (susp in dao.getActiveSuspensions()) {
-            if (ShizukuShellExecutor.isShizukuAvailable()) {
+            if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
+                DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(susp.packageName), false)
+                dao.markSuspensionRestored(susp.packageName, susp.userSerial, System.currentTimeMillis())
+                released++
+            } else if (ShizukuShellExecutor.isShizukuAvailable()) {
                 if (LockoutEnforcer.unsuspendPackageWithJournal(dao, susp.packageName, susp.userSerial, "runtime", ShizukuShellExecutor)) {
                     released++
                 }
@@ -641,6 +666,53 @@ object GameLockoutCoordinator {
                 LockoutEnforcer.suspendPackageWithJournal(
                     context, dao, decision.matchingRuleIds.first(), pkg, userSerial, "sync", ShizukuShellExecutor
                 )
+            }
+        }
+    }
+
+    suspend fun applySignedParentCommand(context: Context, token: String): String {
+        val secretB32 = ParentCommandEngine.getPairedSecretBase32(context)
+            ?: return "Child not paired with a Parent secret yet."
+        val secretBytes = TotpEngine.decodeBase32(secretB32)
+        val nowUtc = TrustedTimeClock.now().trustedUtcMs
+        val lastSeq = ParentCommandEngine.getLastAcceptedChildSequence(context)
+
+        return when (val res = ParentCommandEngine.verifyToken(secretBytes, token, nowUtc, lastSeq)) {
+            is CommandVerifyResult.Rejected -> "Command rejected: ${res.reason}"
+            is CommandVerifyResult.Valid -> {
+                val cmd = res.command
+                ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
+                val dao = AppDatabase.getInstance(context).lockDao()
+                when (cmd.type) {
+                    ParentCommandType.SET_BUDGET -> {
+                        val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
+                        dao.upsertRule(rule.copy(dailyBudgetMs = cmd.valueMinutes * 60_000L, enabled = true, updatedAtUtc = nowUtc))
+                    }
+                    ParentCommandType.GRANT_PASS -> {
+                        dao.upsertTimer(TimedPassAndFriction.createTimedPass(cmd.ruleId, cmd.valueMinutes, nowUtc, "parent_cmd"))
+                    }
+                    ParentCommandType.LOCK_NOW -> {
+                        val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
+                        dao.upsertRule(rule.copy(dailyBudgetMs = 0L, enabled = true, updatedAtUtc = nowUtc))
+                    }
+                    ParentCommandType.UNLOCK_ALL -> {
+                        releaseAllLocks(context)
+                    }
+                }
+                dao.insertLockEvent(
+                    LockEventEntity(
+                        timestampUtc = nowUtc,
+                        elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                        bootId = "runtime",
+                        ruleId = cmd.ruleId,
+                        packageName = null,
+                        userSerial = null,
+                        eventType = "PARENT_COMMAND_APPLIED",
+                        detail = "${cmd.type.name} (${cmd.valueMinutes}m) seq=${cmd.sequence}",
+                        metadataJson = null
+                    )
+                )
+                "Applied Parent Command: ${cmd.type.name} (${cmd.valueMinutes}m)"
             }
         }
     }

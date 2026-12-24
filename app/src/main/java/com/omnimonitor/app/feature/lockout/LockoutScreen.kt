@@ -73,7 +73,11 @@ fun LockoutRoute(
     val liveServiceRunning by LiveMonitorService.isRunning.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Overview", "Games", "Schedules", "Security")
+    val tabs = listOf("Overview", "Games", "Schedules", "Security", "Family")
+    var deviceRole by remember { mutableStateOf(ParentCommandEngine.getRole(context)) }
+    var pairedSecretInput by remember { mutableStateOf(ParentCommandEngine.getPairedSecretBase32(context).orEmpty()) }
+    var commandTokenInput by remember { mutableStateOf("") }
+    var generatedCommandToken by remember { mutableStateOf<String?>(null) }
 
     var discoveredGames by remember { mutableStateOf<List<DiscoveredGameApp>>(emptyList()) }
     var activeSuspensions by remember { mutableStateOf<List<LockSuspensionEntity>>(emptyList()) }
@@ -167,6 +171,7 @@ fun LockoutRoute(
     val ignoringBatteryOpt = remember(selectedTab) {
         pmPower?.isIgnoringBatteryOptimizations(context.packageName) ?: true
     }
+    val canDrawOverlays = remember(selectedTab) { Settings.canDrawOverlays(context) }
 
     LazyColumn(
         modifier = modifier
@@ -200,7 +205,7 @@ fun LockoutRoute(
             }
         }
 
-        if (!usageAccessGranted || !liveServiceRunning || !ignoringBatteryOpt) {
+        if (!usageAccessGranted || !liveServiceRunning || !ignoringBatteryOpt || !canDrawOverlays) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -217,6 +222,14 @@ fun LockoutRoute(
                                 OutlinedButton(onClick = {
                                     context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                 }) { Text("Usage Access") }
+                            }
+                            if (!canDrawOverlays) {
+                                Button(onClick = {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }) { Text("Allow Overlay") }
                             }
                             if (!liveServiceRunning) {
                                 Button(onClick = {
@@ -522,7 +535,7 @@ fun LockoutRoute(
             }
 
             // TAB 3: SECURITY, TOTP & RECOVERY
-            else -> {
+            3 -> {
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -638,6 +651,168 @@ fun LockoutRoute(
                             if (showAdbSheet) {
                                 Text("adb shell pm unsuspend --user 0 <package>", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                                 Text("adb shell cmd appops set --uid <uid> PICTURE_IN_PICTURE allow", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // TAB 4: FAMILY (ADULT / CHILD 2-PHONE CONTROL & DEVICE OWNER)
+            else -> {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("2-Phone Role (Adult ↔ Child)", fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DeviceRole.entries.forEach { role ->
+                                    FilterChip(
+                                        selected = deviceRole == role,
+                                        onClick = {
+                                            deviceRole = role
+                                            ParentCommandEngine.setRole(context, role)
+                                        },
+                                        label = {
+                                            Text(
+                                                when (role) {
+                                                    DeviceRole.STANDALONE -> "Solo"
+                                                    DeviceRole.ADULT_PARENT -> "Adult"
+                                                    DeviceRole.CHILD_MANAGED -> "Child"
+                                                }
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = pairedSecretInput,
+                                onValueChange = { pairedSecretInput = it },
+                                label = { Text("Shared Pairing Secret (Base32)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    val generated = TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20))
+                                    pairedSecretInput = generated
+                                    ParentCommandEngine.setPairedSecretBase32(context, generated)
+                                    statusMessage = "Generated shared pairing secret. Enter this same secret on the other phone."
+                                }) { Text("New Secret") }
+                                OutlinedButton(onClick = {
+                                    ParentCommandEngine.setPairedSecretBase32(context, pairedSecretInput)
+                                    statusMessage = "Saved shared pairing secret."
+                                }) { Text("Save Pairing") }
+                            }
+                        }
+                    }
+                }
+
+                if (deviceRole == DeviceRole.ADULT_PARENT) {
+                    item {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Adult Parent Console", fontWeight = FontWeight.SemiBold)
+                                val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+                                if (!b32.isNullOrBlank()) {
+                                    val nowSec = TrustedTimeClock.now().trustedUtcMs / 1000L
+                                    val liveOtp = TotpEngine.generateCodeAtTime(TotpEngine.decodeBase32(b32), nowSec)
+                                    Text("Child Unlock Code: $liveOtp", style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace)
+                                } else {
+                                    Text("Save a shared pairing secret above first.", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Text("Issue Signed Remote Command Token:", fontWeight = FontWeight.Medium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@Button
+                                        val tok = ParentCommandEngine.signCommand(
+                                            TotpEngine.decodeBase32(b),
+                                            ParentCommandType.LOCK_NOW,
+                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                            0,
+                                            ParentCommandEngine.nextParentSequence(context),
+                                            TrustedTimeClock.now().trustedUtcMs
+                                        ).toTokenString()
+                                        generatedCommandToken = tok
+                                    }) { Text("Lock Now") }
+                                    OutlinedButton(onClick = {
+                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                        val tok = ParentCommandEngine.signCommand(
+                                            TotpEngine.decodeBase32(b),
+                                            ParentCommandType.GRANT_PASS,
+                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                            15,
+                                            ParentCommandEngine.nextParentSequence(context),
+                                            TrustedTimeClock.now().trustedUtcMs
+                                        ).toTokenString()
+                                        generatedCommandToken = tok
+                                    }) { Text("+15m Pass") }
+                                    OutlinedButton(onClick = {
+                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                        val tok = ParentCommandEngine.signCommand(
+                                            TotpEngine.decodeBase32(b),
+                                            ParentCommandType.UNLOCK_ALL,
+                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                            0,
+                                            ParentCommandEngine.nextParentSequence(context),
+                                            TrustedTimeClock.now().trustedUtcMs
+                                        ).toTokenString()
+                                        generatedCommandToken = tok
+                                    }) { Text("Unlock All") }
+                                }
+                                if (generatedCommandToken != null) {
+                                    Text(generatedCommandToken!!, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                    OutlinedButton(onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("OmniMonitor Parent Command", generatedCommandToken))
+                                        statusMessage = "Copied signed command token."
+                                    }) { Text("Copy Command Token") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (deviceRole == DeviceRole.CHILD_MANAGED) {
+                    item {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Child Device Controls", fontWeight = FontWeight.SemiBold)
+                                OutlinedTextField(
+                                    value = commandTokenInput,
+                                    onValueChange = { commandTokenInput = it },
+                                    label = { Text("Paste Signed Parent Command Token") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(onClick = {
+                                    scope.launch {
+                                        statusMessage = withContext(Dispatchers.IO) {
+                                            GameLockoutCoordinator.applySignedParentCommand(context, commandTokenInput)
+                                        }
+                                        commandTokenInput = ""
+                                        refreshState()
+                                    }
+                                }) { Text("Apply Parent Command") }
+
+                                val isOwner = DeviceOwnerEnforcer.isDeviceOwner(context)
+                                Text("Device Owner (T2+ Non-Uninstallable): ${if (isOwner) "ACTIVE" else "Not provisioned"}", fontWeight = FontWeight.Medium)
+                                if (isOwner) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = {
+                                            val ok = DeviceOwnerEnforcer.applyChildHardening(context)
+                                            statusMessage = if (ok) "Applied uninstall/SafeBoot/ADB blocks." else "Failed."
+                                        }) { Text("Harden Child") }
+                                        OutlinedButton(onClick = {
+                                            DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = false)
+                                            statusMessage = "Released Device Owner restrictions."
+                                        }) { Text("Release Hardening") }
+                                    }
+                                } else {
+                                    Text(
+                                        "Provision once via PC ADB (accounts temporarily removed):\nadb shell dpm set-device-owner com.omnimonitor.app/.feature.lockout.OmniDeviceAdminReceiver",
+                                        fontFamily = FontFamily.Monospace,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
                             }
                         }
                     }
