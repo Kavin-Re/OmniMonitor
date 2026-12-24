@@ -34,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -963,85 +964,83 @@ fun LockoutRoute(
                                 } else {
                                     Text("Save a shared pairing secret above first.", style = MaterialTheme.typography.bodySmall)
                                 }
-                                Text("1-Tap Grant Extra Time (Wi-Fi + QR):", fontWeight = FontWeight.Medium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Grant Extra Time (1 Tap — Wi-Fi + QR):", fontWeight = FontWeight.Medium)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf(5, 15, 30, 60).forEach { mins ->
-                                        OutlinedButton(onClick = {
-                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                        OutlinedButton(
+                                            onClick = {
+                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                                val tok = ParentCommandEngine.signCommand(
+                                                    TotpEngine.decodeBase32(b),
+                                                    ParentCommandType.GRANT_PASS,
+                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                    mins,
+                                                    ParentCommandEngine.nextParentSequence(context),
+                                                    TrustedTimeClock.now().trustedUtcMs
+                                                ).toTokenString()
+                                                generatedCommandToken = tok
+                                                P2pSyncQueue.enqueue(context, tok)
+                                                statusMessage = "+${mins}m pass ready (Wi-Fi queued + QR below)."
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("+${mins}m", maxLines = 1) }
+                                    }
+                                }
+                                var showMoreControls by remember { mutableStateOf(false) }
+                                TextButton(onClick = { showMoreControls = !showMoreControls }) {
+                                    Text(if (showMoreControls) "Hide extra controls ▴" else "More controls (Daily Cap, Lock Now, Unlock All) ▾")
+                                }
+                                if (showMoreControls) {
+                                    Text("Set Paired Daily Cap:", fontWeight = FontWeight.Medium)
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf(30, 60, 90, 120).forEach { capMins ->
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                                    val tok = ParentCommandEngine.signCommand(
+                                                        TotpEngine.decodeBase32(b),
+                                                        ParentCommandType.SET_BUDGET,
+                                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                        capMins,
+                                                        ParentCommandEngine.nextParentSequence(context),
+                                                        TrustedTimeClock.now().trustedUtcMs
+                                                    ).toTokenString()
+                                                    generatedCommandToken = tok
+                                                    P2pSyncQueue.enqueue(context, tok)
+                                                    statusMessage = "Set ${capMins}m/day cap (Wi-Fi queued + QR below)."
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("${capMins}m", maxLines = 1) }
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = {
+                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@Button
                                             val tok = ParentCommandEngine.signCommand(
                                                 TotpEngine.decodeBase32(b),
-                                                ParentCommandType.GRANT_PASS,
+                                                ParentCommandType.LOCK_NOW,
                                                 GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                mins,
+                                                0,
                                                 ParentCommandEngine.nextParentSequence(context),
                                                 TrustedTimeClock.now().trustedUtcMs
                                             ).toTokenString()
                                             generatedCommandToken = tok
                                             P2pSyncQueue.enqueue(context, tok)
-                                            statusMessage = "+${mins}m pass ready (Wi-Fi queued + QR below)."
-                                        }) { Text("+${mins}m") }
-                                    }
-                                }
-                                Text("Set Paired Daily Cap:", fontWeight = FontWeight.Medium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf(30, 60, 90, 120).forEach { capMins ->
+                                        }) { Text("Lock Now") }
                                         OutlinedButton(onClick = {
                                             val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
                                             val tok = ParentCommandEngine.signCommand(
                                                 TotpEngine.decodeBase32(b),
-                                                ParentCommandType.SET_BUDGET,
+                                                ParentCommandType.UNLOCK_ALL,
                                                 GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                capMins,
+                                                0,
                                                 ParentCommandEngine.nextParentSequence(context),
                                                 TrustedTimeClock.now().trustedUtcMs
                                             ).toTokenString()
                                             generatedCommandToken = tok
                                             P2pSyncQueue.enqueue(context, tok)
-                                            statusMessage = "Set ${capMins}m/day cap (Wi-Fi queued + QR below)."
-                                        }) { Text("${capMins}m") }
+                                        }) { Text("Unlock All") }
                                     }
-                                }
-                                Text("Issue Signed Remote Command Token:", fontWeight = FontWeight.Medium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = {
-                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@Button
-                                        val tok = ParentCommandEngine.signCommand(
-                                            TotpEngine.decodeBase32(b),
-                                            ParentCommandType.LOCK_NOW,
-                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                            0,
-                                            ParentCommandEngine.nextParentSequence(context),
-                                            TrustedTimeClock.now().trustedUtcMs
-                                        ).toTokenString()
-                                        generatedCommandToken = tok
-                                        P2pSyncQueue.enqueue(context, tok)
-                                    }) { Text("Lock Now") }
-                                    OutlinedButton(onClick = {
-                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
-                                        val tok = ParentCommandEngine.signCommand(
-                                            TotpEngine.decodeBase32(b),
-                                            ParentCommandType.GRANT_PASS,
-                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                            15,
-                                            ParentCommandEngine.nextParentSequence(context),
-                                            TrustedTimeClock.now().trustedUtcMs
-                                        ).toTokenString()
-                                        generatedCommandToken = tok
-                                        P2pSyncQueue.enqueue(context, tok)
-                                    }) { Text("+15m Pass") }
-                                    OutlinedButton(onClick = {
-                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
-                                        val tok = ParentCommandEngine.signCommand(
-                                            TotpEngine.decodeBase32(b),
-                                            ParentCommandType.UNLOCK_ALL,
-                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                            0,
-                                            ParentCommandEngine.nextParentSequence(context),
-                                            TrustedTimeClock.now().trustedUtcMs
-                                        ).toTokenString()
-                                        generatedCommandToken = tok
-                                        P2pSyncQueue.enqueue(context, tok)
-                                    }) { Text("Unlock All") }
                                 }
                                 if (generatedCommandToken != null) {
                                     QrCodeCard(
@@ -1060,26 +1059,6 @@ fun LockoutRoute(
                                             statusMessage = "Copied signed command token."
                                         }) { Text("Copy Token") }
                                     }
-                                }
-
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = {
-                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
-                                        val tok = ParentCommandEngine.signCommand(
-                                            TotpEngine.decodeBase32(b),
-                                            ParentCommandType.GRANT_PASS,
-                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                            5,
-                                            ParentCommandEngine.nextParentSequence(context),
-                                            TrustedTimeClock.now().trustedUtcMs
-                                        ).toTokenString()
-                                        generatedCommandToken = tok
-                                        P2pSyncQueue.enqueue(context, tok)
-                                        statusMessage = "Countered with +5m pass (queued for Wi-Fi & QR ready)."
-                                    }) { Text("Counter +5m") }
-                                    OutlinedButton(onClick = {
-                                        statusMessage = "Marked 'Talk later' — let's chat in person."
-                                    }) { Text("Talk Later") }
                                 }
                         }
                     }

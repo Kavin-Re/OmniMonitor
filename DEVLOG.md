@@ -611,3 +611,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Fixed low-contrast switches and invisible `OutlinedButton` borders in `LockoutScreen.kt` (`Quick Toggles`, `2-Phone Setup`, `Primary Phone Console`) by replacing raw `Card`s with `GroupedSection` and preventing `60m / day` wrapping.
 - Added `verticalScroll` to `LockedAppActivity.kt` to prevent clipping on compact viewports or large font scales.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and re-verified screenshots on both phones.
+
+### 85. Simplify Time Request & Grant Flows (1-Tap UX)
+- Simplified `ChildMySpaceScreen.kt` ("Need More Time?") & `LockedAppActivity.kt` to a single-row `+5m` / `+15m` / `+30m` / `+60m` selector + `Send +Xm`, tucking the `-5m`/`+5m` custom stepper and note chips behind `Custom minutes or note ▾`.
+- Simplified `LockoutScreen.kt` (`Primary Phone Console`) to Pass Code + 1-Tap Grant (`+5m`/`+15m`/`+30m`/`+60m`), tucking `Daily Cap`, `Lock Now`, and `Unlock All` behind `More controls ▾`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

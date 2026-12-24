@@ -461,53 +461,59 @@ fun ChildMySpaceScreen(
                 // TAB 2: ASK / STYLE
                 2 -> {
                     item {
-                        GroupedSection(title = "Propose Extra Time") {
+                        var showCustomAsk by remember { mutableStateOf(false) }
+                        GroupedSection(title = "Need More Time?") {
                             Text(
-                                text = "Choose the exact time you need—no back-and-forth needed.",
+                                text = "Pick how much you need and tap Send — works over Wi-Fi, link, or QR.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                OutlinedButton(onClick = { askMinutes = (askMinutes - 5).coerceAtLeast(5) }) {
-                                    Text("-5m")
-                                }
-                                Text(
-                                    text = "+${askMinutes} minutes",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                OutlinedButton(onClick = { askMinutes = (askMinutes + 5).coerceAtMost(120) }) {
-                                    Text("+5m")
-                                }
-                            }
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                listOf(10, 15, 30, 45, 60).forEach { mins ->
+                                listOf(5, 15, 30, 60).forEach { mins ->
                                     FilterChip(
                                         selected = askMinutes == mins,
                                         onClick = { askMinutes = mins },
-                                        label = { Text("${mins}m", maxLines = 1) }
+                                        label = { Text("+${mins}m", maxLines = 1) }
                                     )
                                 }
                             }
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                listOf("Finishing match", "With friends", "Trade from tomorrow").forEach { r ->
-                                    FilterChip(
-                                        selected = askReason == r,
-                                        onClick = { askReason = r },
-                                        label = { Text(r, maxLines = 1) }
+                            TextButton(onClick = { showCustomAsk = !showCustomAsk }) {
+                                Text(if (showCustomAsk) "Hide custom & note ▴" else "Custom minutes or note ▾")
+                            }
+                            if (showCustomAsk) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    OutlinedButton(onClick = { askMinutes = (askMinutes - 5).coerceAtLeast(5) }) {
+                                        Text("-5m")
+                                    }
+                                    Text(
+                                        text = "+${askMinutes} minutes",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
                                     )
+                                    OutlinedButton(onClick = { askMinutes = (askMinutes + 5).coerceAtMost(120) }) {
+                                        Text("+5m")
+                                    }
+                                }
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf("Finishing match", "With friends", "Trade from tomorrow").forEach { r ->
+                                        FilterChip(
+                                            selected = askReason == r,
+                                            onClick = { askReason = r },
+                                            label = { Text(r, maxLines = 1) }
+                                        )
+                                    }
                                 }
                             }
                             Row(
@@ -521,9 +527,9 @@ fun ChildMySpaceScreen(
                                         askQrPayload = req
                                         if (req != null) P2pSyncQueue.enqueue(context, req)
                                         askResult = if (req != null) {
-                                            "Proposed +${askMinutes}m — queued for Wi-Fi & QR ready."
+                                            "Sent +${askMinutes}m — queued for Wi-Fi & QR ready."
                                         } else {
-                                            "Proposed +${askMinutes}m ($askReason) — enter your Primary Phone's 6-digit code when ready."
+                                            "Ready (+${askMinutes}m) — enter Primary Phone's 6-digit code."
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
