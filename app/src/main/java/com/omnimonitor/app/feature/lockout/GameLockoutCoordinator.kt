@@ -54,6 +54,9 @@ object GameLockoutCoordinator {
     var drillModeEnabled: Boolean = false
 
     @Volatile
+    var mindfulPauseEnabled: Boolean = false
+
+    @Volatile
     var currentlyLockedPackages: Set<String> = emptySet()
 
     @Volatile
@@ -94,8 +97,15 @@ object GameLockoutCoordinator {
         val prefs = context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE)
         sleepSchedule = sleepSchedule.copy(enabled = prefs.getBoolean("sleep_enabled", false))
         studySchedule = studySchedule.copy(enabled = prefs.getBoolean("study_enabled", false))
+        mindfulPauseEnabled = prefs.getBoolean("mindful_pause_enabled", false)
         continuousSessionMs = prefs.getLong("continuous_session_ms", 0L)
         lastGameActiveElapsedMs = prefs.getLong("last_game_active_elapsed_ms", 0L)
+    }
+
+    fun setMindfulPauseEnabled(context: Context, enabled: Boolean) {
+        mindfulPauseEnabled = enabled
+        context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE)
+            .edit().putBoolean("mindful_pause_enabled", enabled).apply()
     }
 
     fun setScheduleEnabled(context: Context, scheduleId: String, enabled: Boolean) {

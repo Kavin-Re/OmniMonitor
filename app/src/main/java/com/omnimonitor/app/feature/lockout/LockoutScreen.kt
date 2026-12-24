@@ -89,6 +89,7 @@ fun LockoutRoute(
     var gameSearch by remember { mutableStateOf("") }
     var sleepEnabled by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.enabled) }
     var studyEnabled by remember { mutableStateOf(GameLockoutCoordinator.studySchedule.enabled) }
+    var mindfulPauseEnabled by remember { mutableStateOf(GameLockoutCoordinator.mindfulPauseEnabled) }
     var customRuleName by remember { mutableStateOf("") }
     var customRuleMins by remember { mutableStateOf("30") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -310,6 +311,20 @@ fun LockoutRoute(
                                     sleepEnabled = it
                                     GameLockoutCoordinator.setScheduleEnabled(context, "sleep", it)
                                 })
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("10s Mindful Pause Before Games")
+                                Switch(
+                                    checked = mindfulPauseEnabled,
+                                    onCheckedChange = {
+                                        mindfulPauseEnabled = it
+                                        GameLockoutCoordinator.setMindfulPauseEnabled(context, it)
+                                    }
+                                )
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
