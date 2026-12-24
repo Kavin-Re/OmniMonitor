@@ -273,6 +273,15 @@ fun LockoutRoute(
                                 modifier = Modifier.fillMaxWidth().height(8.dp)
                             )
 
+                            val streak = FocusStreakTracker.compute(usages, mainRule?.dailyBudgetMs ?: 0L)
+                            if (streak.streakDays > 0) {
+                                Text(
+                                    "Focus Streak: ${streak.streakDays} day(s) under budget (${streak.totalMinutesSaved}m saved)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
                             Text("1-Tap Focus Presets", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { scope.launch { applyQuickPreset(0, true) } }) { Text("Focus Now (0m)") }
