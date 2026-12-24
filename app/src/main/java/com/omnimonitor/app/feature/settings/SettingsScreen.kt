@@ -184,6 +184,30 @@ fun SettingsScreen(
                             }
                         )
                     }
+                    var autoEnabled by remember { mutableStateOf(com.omnimonitor.app.core.automation.AutomationReceiver.isEnabled(context)) }
+                    var autoToken by remember { mutableStateOf(com.omnimonitor.app.core.automation.AutomationReceiver.getToken(context)) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Automation Broadcast Contract", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                if (autoEnabled && autoToken != null) "Token: ${autoToken!!.take(12)}…"
+                                else "Disabled by default (requires extra_token)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoEnabled,
+                            onCheckedChange = { on ->
+                                autoEnabled = on
+                                autoToken = com.omnimonitor.app.core.automation.AutomationReceiver.setEnabled(context, on)
+                            }
+                        )
+                    }
                 }
             }
         }

@@ -520,4 +520,9 @@ PENDING DEVICE VERIFY:
 - Added `USE_BIOMETRIC` permission to `AndroidManifest.xml` and "App Lock & Screen Privacy" switches to `SettingsScreen.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
-IN PROGRESS: Slice 2 (AutomationReceiver constant-time token gate & FGS exception guard)
+### 71. AutomationReceiver Token Gate & FGS Exception Guard
+- Gated `AutomationReceiver` behind opt-in `automation_enabled` (disabled by default) and constant-time `MessageDigest.isEqual` verification of `extra_token` (`24-byte` `SecureRandom` hex).
+- Caught `ForegroundServiceStartNotAllowedException` on Android 12+ (`API 31+`) in `ACTION_TOGGLE_LIVE_MONITOR`, returning structured JSON error instead of crashing.
+- Added "Automation Broadcast Contract" toggle in `SettingsScreen.kt` and `AutomationReceiverTest.kt`; verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+IN PROGRESS: Slice 3 (Pass 8 CI workflow & Adaptive/Monochrome launcher icons)
