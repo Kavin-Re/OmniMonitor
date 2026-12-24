@@ -307,8 +307,15 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `ProtectedPackageGuard.kt` (static + dynamic hard-blocking for Dialer, In-Call/Emergency, SMS, Launcher, IME, Settings, SystemUI, Package Installer, Permission Controller, WebView, active Device Admins, Accessibility services, Authenticator apps, Shizuku, and OmniMonitor; `shouldYieldOverlayForCallState` on `CALL_STATE_RINGING`/`OFFHOOK`; `isUntouchedEssential` for Clock/Camera/Maps/Calendar/Banking).
 - Added `ProtectedPackageGuardTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 36. Pass 7A Slice D — Enforcement, Warnings, PiP/Suspend Journal & Gaming Domain Pack
+- Added `SessionEnforcementEngine.kt` (screen-off/keyguard pause, durable one-time 2-min save grace per `(ruleId, cycleKey)`, continuous-session timer with gap forgiveness & cooldown, DND-aware 10/5/1-min warnings + pill fallback, all-visible-windows check for split-screen/freeform/PiP).
+- Added `LockoutEnforcer.kt` (journaled `pm suspend` + `FLAG_SUSPENDED` verify, `am force-stop` after grace, journaled PiP app-op ignore/restore), `GamingDomainPack.kt`, and `UrlBarGamingWatcher.kt`.
+- Wired `NotificationSnoozeRegistry` + `onListenerConnected()` into `NotificationHistoryService.kt` and `gamingDomainPackEnabled` into `LocalFirewallVpnService.kt`.
+- Added `SessionEnforcementTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
 - [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
 - [ ] Pass 7A Slice B (`LockPolicyEngine`, `TrustedTimeClock`, `GameClassifier`) — device clock/category verification
 - [ ] Pass 7A Slice C (`ProtectedPackageGuard` dynamic role/IME/admin/accessibility collection) — Moto G34 5G verification
+- [ ] Pass 7A Slice D (`SessionEnforcementEngine`, `pm suspend` journal, PiP app-op restore, Notification snooze) — Moto G34 5G verification

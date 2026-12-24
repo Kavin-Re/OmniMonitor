@@ -33,11 +33,39 @@ object NotificationHistoryStore {
     }
 }
 
+object NotificationSnoozeRegistry {
+    @Volatile
+    var snoozedPackages: Set<String> = emptySet()
+
+    @Volatile
+    var snoozeDurationMs: Long = 3_600_000L
+}
+
 class NotificationHistoryService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        applySnoozesToActive()
+    }
+
+    private fun applySnoozesToActive() {
+        val pkgs = NotificationSnoozeRegistry.snoozedPackages
+        if (pkgs.isEmpty()) return
+        runCatching {
+            activeNotifications?.forEach { sbn ->
+                if (sbn.packageName in pkgs) {
+                    snoozeNotification(sbn.key, NotificationSnoozeRegistry.snoozeDurationMs)
+                }
+            }
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
+        if (sbn.packageName in NotificationSnoozeRegistry.snoozedPackages) {
+            runCatching { snoozeNotification(sbn.key, NotificationSnoozeRegistry.snoozeDurationMs) }
+        }
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()

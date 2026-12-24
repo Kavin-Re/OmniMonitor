@@ -23,12 +23,14 @@ data class FirewallPacketLog(
     val destIp: String,
     val destPort: Int,
     val dnsQuery: String? = null,
-    val isTrackerMatch: Boolean = false
+    val isTrackerMatch: Boolean = false,
+    val isGamingDomainMatch: Boolean = false
 )
 
 data class FirewallState(
     val isActive: Boolean = false,
     val blockedPackages: Set<String> = emptySet(),
+    val gamingDomainPackEnabled: Boolean = false,
     val recentLogs: List<FirewallPacketLog> = emptyList()
 )
 
@@ -136,7 +138,10 @@ class LocalFirewallVpnService : VpnService() {
             destIp = destIp,
             destPort = destPort,
             dnsQuery = dnsQuery,
-            isTrackerMatch = DnsBlocklist.isTrackerDomain(dnsQuery)
+            isTrackerMatch = DnsBlocklist.isTrackerDomain(dnsQuery),
+            isGamingDomainMatch = _state.value.gamingDomainPackEnabled &&
+                dnsQuery != null &&
+                com.omnimonitor.app.feature.lockout.GamingDomainPack.matchesGamingDomain(dnsQuery) != null
         )
     }
 
@@ -181,6 +186,10 @@ class LocalFirewallVpnService : VpnService() {
                 }
                 current.copy(blockedPackages = updated)
             }
+        }
+
+        fun setGamingDomainPackEnabled(enabled: Boolean) {
+            _state.update { it.copy(gamingDomainPackEnabled = enabled) }
         }
     }
 }

@@ -1,0 +1,168 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.SystemClock
+import com.omnimonitor.app.core.database.dao.LockDao
+import com.omnimonitor.app.core.database.entity.LockEventEntity
+import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
+import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
+
+fun interface ShellCommandExecutor {
+    fun run(command: String): Pair<Int, String>
+}
+
+object LockoutEnforcer {
+    suspend fun suspendPackageWithJournal(
+        context: Context,
+        dao: LockDao,
+        ruleId: String,
+        packageName: String,
+        userSerial: Int,
+        bootId: String,
+        executor: ShellCommandExecutor
+    ): Boolean {
+        if (ProtectedPackageGuard.checkPackage(context, packageName).isProtected) {
+            return false
+        }
+        val nowUtc = System.currentTimeMillis()
+        val priorSuspended = runCatching {
+            val flags = context.packageManager.getApplicationInfo(packageName, 0).flags
+            (flags and ApplicationInfo.FLAG_SUSPENDED) != 0
+        }.getOrDefault(false)
+
+        val (exit, output) = executor.run("pm suspend --user $userSerial $packageName")
+        val verifiedSuspended = if (exit == 0) {
+            runCatching {
+                val flags = context.packageManager.getApplicationInfo(packageName, 0).flags
+                (flags and ApplicationInfo.FLAG_SUSPENDED) != 0
+            }.getOrDefault(true)
+        } else {
+            false
+        }
+
+        dao.upsertSuspension(
+            LockSuspensionEntity(
+                packageName = packageName,
+                userSerial = userSerial,
+                ruleId = ruleId,
+                suspendedAtUtc = nowUtc,
+                priorFlagSuspended = priorSuspended,
+                restoredAtUtc = null,
+                status = if (verifiedSuspended) "SUSPENDED" else "FAILED"
+            )
+        )
+        dao.insertLockEvent(
+            LockEventEntity(
+                timestampUtc = nowUtc,
+                elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                bootId = bootId,
+                ruleId = ruleId,
+                packageName = packageName,
+                userSerial = userSerial,
+                eventType = if (verifiedSuspended) "PM_SUSPENDED" else "PM_SUSPEND_FAILED",
+                detail = output.take(200),
+                metadataJson = null
+            )
+        )
+        return verifiedSuspended
+    }
+
+    suspend fun unsuspendPackageWithJournal(
+        dao: LockDao,
+        packageName: String,
+        userSerial: Int,
+        bootId: String,
+        executor: ShellCommandExecutor
+    ): Boolean {
+        val nowUtc = System.currentTimeMillis()
+        val (exit, output) = executor.run("pm unsuspend --user $userSerial $packageName")
+        if (exit == 0) {
+            dao.markSuspensionRestored(packageName, userSerial, nowUtc)
+        }
+        dao.insertLockEvent(
+            LockEventEntity(
+                timestampUtc = nowUtc,
+                elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                bootId = bootId,
+                ruleId = null,
+                packageName = packageName,
+                userSerial = userSerial,
+                eventType = if (exit == 0) "PM_UNSUSPENDED" else "PM_UNSUSPEND_FAILED",
+                detail = output.take(200),
+                metadataJson = null
+            )
+        )
+        return exit == 0
+    }
+
+    suspend fun forceStopAfterGrace(
+        dao: LockDao,
+        ruleId: String,
+        packageName: String,
+        userSerial: Int,
+        bootId: String,
+        executor: ShellCommandExecutor
+    ): Boolean {
+        val nowUtc = System.currentTimeMillis()
+        val (exit, output) = executor.run("am force-stop --user $userSerial $packageName")
+        dao.insertLockEvent(
+            LockEventEntity(
+                timestampUtc = nowUtc,
+                elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                bootId = bootId,
+                ruleId = ruleId,
+                packageName = packageName,
+                userSerial = userSerial,
+                eventType = if (exit == 0) "FORCE_STOPPED" else "FORCE_STOP_FAILED",
+                detail = output.take(200),
+                metadataJson = null
+            )
+        )
+        return exit == 0
+    }
+
+    suspend fun ignorePipWithJournal(
+        dao: LockDao,
+        packageName: String,
+        uid: Int,
+        priorMode: Int,
+        executor: ShellCommandExecutor
+    ): Boolean {
+        val nowUtc = System.currentTimeMillis()
+        dao.upsertPipJournal(
+            PipAppOpJournalEntity(
+                packageName = packageName,
+                uid = uid,
+                priorMode = priorMode,
+                changedAtUtc = nowUtc,
+                restoredAtUtc = null,
+                active = true
+            )
+        )
+        val (exit, _) = executor.run("cmd appops set --uid $uid PICTURE_IN_PICTURE ignore")
+        return exit == 0
+    }
+
+    suspend fun restoreAllPipJournals(
+        dao: LockDao,
+        executor: ShellCommandExecutor
+    ): Int {
+        var restored = 0
+        val nowUtc = System.currentTimeMillis()
+        for (entry in dao.getActivePipJournals()) {
+            val modeStr = when (entry.priorMode) {
+                0 -> "allow"
+                1 -> "ignore"
+                2 -> "deny"
+                else -> "default"
+            }
+            val (exit, _) = executor.run("cmd appops set --uid ${entry.uid} PICTURE_IN_PICTURE $modeStr")
+            if (exit == 0) {
+                dao.markPipRestored(entry.packageName, entry.uid, nowUtc)
+                restored++
+            }
+        }
+        return restored
+    }
+}
