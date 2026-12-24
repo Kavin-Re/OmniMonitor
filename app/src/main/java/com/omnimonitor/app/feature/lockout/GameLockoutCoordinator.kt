@@ -542,6 +542,33 @@ object GameLockoutCoordinator {
         return true
     }
 
+    suspend fun reconcileChangedPackages(context: Context) {
+        val prefs = context.getSharedPreferences("omnimonitor_lock_sync", Context.MODE_PRIVATE)
+        val lastSeq = prefs.getInt("pkg_seq", 0)
+        val (newSeq, changedPkgs) = ReinstallGuard.getChangedPackagesSince(context, lastSeq)
+        if (newSeq != lastSeq) {
+            prefs.edit().putInt("pkg_seq", newSeq).apply()
+        }
+        if (changedPkgs.isEmpty()) return
+
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val userSerial = ReinstallGuard.currentUserSerial(context)
+        val nowUtc = TrustedTimeClock.now().trustedUtcMs
+        for (pkg in changedPkgs) {
+            val signer = ReinstallGuard.getSignerSha256(context, pkg)
+            val identity = PackageIdentityKey(userSerial, pkg, signer)
+            val decision = ReinstallGuard.handlePackageReinstalled(dao, identity, "sync") { ruleId ->
+                val rule = dao.getRule(ruleId)
+                LockPolicyEngine.computeCycleKey(nowUtc, rule?.zoneId ?: ZoneId.systemDefault().id, rule?.resetHour ?: 4)
+            }
+            if (decision.shouldRelock && ShizukuShellExecutor.isShizukuAvailable()) {
+                LockoutEnforcer.suspendPackageWithJournal(
+                    context, dao, decision.matchingRuleIds.first(), pkg, userSerial, "sync", ShizukuShellExecutor
+                )
+            }
+        }
+    }
+
     private fun queryLatestForegroundPackage(context: Context, nowUtc: Long): String? {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
         return runCatching {

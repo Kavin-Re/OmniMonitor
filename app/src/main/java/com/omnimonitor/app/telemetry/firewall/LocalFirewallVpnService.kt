@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 
 data class FirewallPacketLog(
@@ -94,6 +95,7 @@ class LocalFirewallVpnService : VpnService() {
 
     private suspend fun readBlockedPackets(tun: ParcelFileDescriptor) {
         val input = FileInputStream(tun.fileDescriptor)
+        val output = FileOutputStream(tun.fileDescriptor)
         val buffer = ByteArray(32767)
         while (scope.isActive) {
             val len = try {
@@ -103,6 +105,11 @@ class LocalFirewallVpnService : VpnService() {
             }
             if (len <= 0) continue
             parseIpv4Packet(buffer, len)?.let { log ->
+                if (log.isGamingDomainMatch || log.isTrackerMatch) {
+                    DnsNxdomainBuilder.buildNxdomainResponse(buffer, len)?.let { nx ->
+                        runCatching { output.write(nx) }
+                    }
+                }
                 _state.update { s ->
                     s.copy(recentLogs = (listOf(log) + s.recentLogs).take(100))
                 }

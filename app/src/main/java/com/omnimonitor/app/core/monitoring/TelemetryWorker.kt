@@ -54,6 +54,7 @@ class TelemetryWorker(
             )
             coordinator.checkDataPlanAlerts(net.mobileBytes24h)
             runCatching {
+                com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.reconcileChangedPackages(ctx)
                 com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(ctx)
             }
             Result.success()
