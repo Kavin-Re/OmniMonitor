@@ -353,5 +353,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `UsageAndTimelineDepth.kt` (`pairUsageTransitions` handling dangling crashes, `detectCusumChangePoints`, `±3s` `findWakeCoincidences` without causal claim, `computeDeepSleepPercent`) and `DepthPass2Test.kt`.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 45. Depth Passes 3 & 4 — Storage Forensics & Battery/Thermal Physics
+- Added `StorageForensicsDepth.kt` (2-stage size + 64 KB head/tail + SHA-256 duplicate finder, protected `Databases`/`Backups`/`shared_prefs` exclusion, magic-byte vs extension mismatch detector) and `BatteryAndThermalDepth.kt` (trapezoidal mWh integration, CC/CV/throttle/hold phase classification, weighted drain attribution with Unattributed %, thermal slope).
+- Added `DepthPass3And4Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`).
+- Verified Depth Passes 1–4 on attached Moto G34 5G (`ZA222KLZL3`): `adb install -r` succeeded, `MainActivity` launched with zero crashes in `logcat -s AndroidRuntime:E`.
+
 ## PENDING DEVICE VERIFY
-- [ ] Depth Passes 1 & 2 (`NetworkAccountingDepth`, `UsageAndTimelineDepth`) — Moto G34 5G verification
+- (All pending slices verified on `ZA222KLZL3`.)
