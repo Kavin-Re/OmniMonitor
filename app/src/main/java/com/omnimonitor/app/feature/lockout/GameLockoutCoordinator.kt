@@ -54,6 +54,9 @@ object GameLockoutCoordinator {
     var drillModeEnabled: Boolean = false
 
     @Volatile
+    var currentlyLockedPackages: Set<String> = emptySet()
+
+    @Volatile
     private var lastTickElapsedMs: Long = 0L
 
     @Volatile
@@ -296,6 +299,7 @@ object GameLockoutCoordinator {
             if (activeWebGameTag != null) add(activeWebGameTag)
         }
         val snoozedSet = mutableSetOf<String>()
+        val lockedNowSet = mutableSetOf<String>()
 
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
@@ -399,6 +403,7 @@ object GameLockoutCoordinator {
                 launchBurstTriggered
             if (isLocked) {
                 snoozedSet += members
+                lockedNowSet += members
                 val targetPkg = tickResult.triggeringPackage ?: foregroundPkg
                 if (!drillModeEnabled && targetPkg != null) {
                     enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc)
@@ -411,6 +416,7 @@ object GameLockoutCoordinator {
             .putLong("last_game_active_elapsed_ms", lastGameActiveElapsedMs)
             .apply()
         NotificationSnoozeRegistry.snoozedPackages = snoozedSet
+        currentlyLockedPackages = lockedNowSet
     }
 
     private suspend fun enforceLockOnPackage(
@@ -497,6 +503,7 @@ object GameLockoutCoordinator {
         }
         released += LockoutEnforcer.restoreAllPipJournals(dao, ShizukuShellExecutor)
         NotificationSnoozeRegistry.snoozedPackages = emptySet()
+        currentlyLockedPackages = emptySet()
         _liveBanner.value = null
         dao.insertLockEvent(
             LockEventEntity(

@@ -36,12 +36,35 @@ object UrlBarGamingWatcher {
             observedAtUtc = System.currentTimeMillis()
         ).also { _lastMatch.value = it }
     }
+    fun shouldInterceptPackage(pkg: String, lockedPackages: Set<String>, drillMode: Boolean): Boolean {
+        if (drillMode || pkg !in lockedPackages) return false
+        return !ProtectedPackageGuard.isProtectedStatic(pkg).isProtected
+    }
 }
 
 class UrlBarGamingWatcherService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            UrlBarGamingWatcher.shouldInterceptPackage(
+                pkg,
+                GameLockoutCoordinator.currentlyLockedPackages,
+                GameLockoutCoordinator.drillModeEnabled
+            )
+        ) {
+            val intent = android.content.Intent(this, LockedAppActivity::class.java).apply {
+                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, pkg)
+                putExtra(LockedAppActivity.EXTRA_REASON, "Blocked instantly (Accessibility Guard)")
+            }
+            runCatching { startActivity(intent) }
+            return
+        }
+
         val root = rootInActiveWindow ?: return
         scanNodeForUrl(pkg, root)
     }
