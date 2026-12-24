@@ -133,11 +133,37 @@ fun OmniMonitorApp(
     var showPalette by remember { mutableStateOf(false) }
 
     if (showPalette) {
+        val context = androidx.compose.ui.platform.LocalContext.current
         CommandPaletteDialog(
             events = uiState.timelineSummary.events,
+            apps = uiState.privacyReports.map { it.appName to it.packageName },
             pinnedRoutes = uiState.dataPlanSettings.pinnedRoutes,
             onDismiss = { showPalette = false },
             onNavigate = { route -> navController.navigate(route) },
+            onExecuteAction = { result ->
+                when (result.actionType) {
+                    com.omnimonitor.app.feature.search.PaletteActionType.MARK_MOMENT -> {
+                        viewModel.addTimelineNote("Marked Moment")
+                        navController.navigate("timeline")
+                    }
+                    com.omnimonitor.app.feature.search.PaletteActionType.TOGGLE_HUD -> {
+                        if (android.provider.Settings.canDrawOverlays(context)) {
+                            val svc = android.content.Intent(context, com.omnimonitor.app.core.monitoring.FloatingHudService::class.java)
+                            context.startForegroundService(svc)
+                        } else {
+                            navController.navigate("tools_hub")
+                        }
+                    }
+                    com.omnimonitor.app.feature.search.PaletteActionType.RUN_HEALTH_PROBE -> {
+                        viewModel.runInternetHealthCheck()
+                        navController.navigate("radio")
+                    }
+                    com.omnimonitor.app.feature.search.PaletteActionType.OPEN_DOSSIER,
+                    com.omnimonitor.app.feature.search.PaletteActionType.NAVIGATE -> {
+                        navController.navigate(result.targetRoute)
+                    }
+                }
+            },
             onTogglePin = viewModel::togglePinnedRoute
         )
     }

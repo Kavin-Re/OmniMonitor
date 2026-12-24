@@ -32,13 +32,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.MonitorCategory
 import com.omnimonitor.app.core.timeline.TimelineEvent
+import com.omnimonitor.app.ui.components.StatusPill
+import com.omnimonitor.app.ui.components.StatusTone
+
+enum class PaletteActionType {
+    NAVIGATE,
+    MARK_MOMENT,
+    TOGGLE_HUD,
+    RUN_HEALTH_PROBE,
+    OPEN_DOSSIER
+}
 
 data class PaletteResult(
     val id: String,
     val title: String,
     val subtitle: String,
     val targetRoute: String,
-    val pinnable: Boolean = true
+    val pinnable: Boolean = true,
+    val actionType: PaletteActionType = PaletteActionType.NAVIGATE,
+    val actionArg: String? = null,
+    val badge: String? = null
 )
 
 object CommandPaletteSearch {
@@ -47,12 +60,69 @@ object CommandPaletteSearch {
         PaletteResult("hub_hotspot", "Hotspot & Tethering", "AP state vs UID_TETHERING accounting", "hotspot"),
         PaletteResult("hub_dataplan", "Data Plans & Quotas", "Billing cycle & 80%/100% alerts", "dataplan"),
         PaletteResult("hub_forensics", "Privacy & Forensics Lab", "Cam/Mic, Deep Sleep, ExitInfo, EXIF/URL, 16KB ELF", "forensics"),
-        PaletteResult("hub_settings", "Settings & API Diagnostics", "Capabilities, Shizuku, Failure Detectors", "settings")
+        PaletteResult("hub_tools", "Diagnostics & Active Tools Hub", "Self-test, HUD, Net C1, Snapshots, APK Export", "tools_hub"),
+        PaletteResult("hub_lockout", "Game Lockout & Focus Guard", "Pooled budgets, TOTP, Parent ↔ Child sync", "lockout"),
+        PaletteResult("hub_settings", "Settings & API Diagnostics", "Theme, Capabilities, Shizuku, Encrypted Backup", "settings")
+    )
+
+    private val quickVerbs = listOf(
+        PaletteResult(
+            id = "verb_focus",
+            title = "Start Focus / Game Guard",
+            subtitle = "Jump to 1-tap focus presets & pooled game limits",
+            targetRoute = "lockout",
+            pinnable = false,
+            badge = "ACTION"
+        ),
+        PaletteResult(
+            id = "verb_mark",
+            title = "Mark Moment in Timeline",
+            subtitle = "Drop a timestamped note in Between X & Y",
+            targetRoute = "timeline",
+            pinnable = false,
+            actionType = PaletteActionType.MARK_MOMENT,
+            badge = "MARK"
+        ),
+        PaletteResult(
+            id = "verb_hud",
+            title = "Toggle 1Hz Floating HUD",
+            subtitle = "Start or stop live speed & battery overlay",
+            targetRoute = "tools_hub",
+            pinnable = false,
+            actionType = PaletteActionType.TOGGLE_HUD,
+            badge = "HUD"
+        ),
+        PaletteResult(
+            id = "verb_probe",
+            title = "Run Internet Health Probe",
+            subtitle = "Measure DNS, TCP, HTTPS latency & link interfaces",
+            targetRoute = "radio",
+            pinnable = false,
+            actionType = PaletteActionType.RUN_HEALTH_PROBE,
+            badge = "PROBE"
+        ),
+        PaletteResult(
+            id = "verb_block",
+            title = "Block App Network (Firewall)",
+            subtitle = "Manage per-app local VPN block rules",
+            targetRoute = "firewall",
+            pinnable = false,
+            badge = "BLOCK"
+        ),
+        PaletteResult(
+            id = "verb_export",
+            title = "Export Timeline Report",
+            subtitle = "Generate CSV, HTML or Markdown device report",
+            targetRoute = "timeline",
+            pinnable = false,
+            badge = "EXPORT"
+        )
     )
 
     fun search(
         query: String,
-        events: List<TimelineEvent>
+        events: List<TimelineEvent>,
+        apps: List<Pair<String, String>> = emptyList()
     ): List<PaletteResult> {
         val q = query.trim()
         val moduleItems = MonitorCategory.entries.map {
@@ -65,16 +135,39 @@ object CommandPaletteSearch {
             )
         } + hubTargets
 
+        val matchedVerbs = if (q.isEmpty()) quickVerbs.take(4) else quickVerbs.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.subtitle.contains(q, ignoreCase = true) ||
+                (it.badge?.contains(q, ignoreCase = true) == true)
+        }
+
         val matchedModules = if (q.isEmpty()) moduleItems else moduleItems.filter {
             it.title.contains(q, ignoreCase = true) ||
                 it.subtitle.contains(q, ignoreCase = true) ||
                 it.targetRoute.contains(q, ignoreCase = true)
         }
 
+        val matchedApps = if (q.length < 2) emptyList() else {
+            apps.filter { (label, pkg) ->
+                label.contains(q, ignoreCase = true) || pkg.contains(q, ignoreCase = true)
+            }.take(6).map { (label, pkg) ->
+                PaletteResult(
+                    id = "app_$pkg",
+                    title = label,
+                    subtitle = "App Dossier • $pkg",
+                    targetRoute = "dossier/$pkg",
+                    pinnable = false,
+                    actionType = PaletteActionType.OPEN_DOSSIER,
+                    actionArg = pkg,
+                    badge = "APP"
+                )
+            }
+        }
+
         val matchedEvents = if (q.isEmpty()) emptyList() else {
             events.filter {
                 it.summary.contains(q, ignoreCase = true) || it.eventType.contains(q, ignoreCase = true)
-            }.take(10).map { ev ->
+            }.take(8).map { ev ->
                 PaletteResult(
                     id = "ev_${ev.id}",
                     title = ev.summary,
@@ -84,20 +177,22 @@ object CommandPaletteSearch {
                 )
             }
         }
-        return matchedModules + matchedEvents
+        return matchedVerbs + matchedApps + matchedModules + matchedEvents
     }
 }
 
 @Composable
 fun CommandPaletteDialog(
     events: List<TimelineEvent>,
+    apps: List<Pair<String, String>> = emptyList(),
     pinnedRoutes: Set<String>,
     onDismiss: () -> Unit,
     onNavigate: (String) -> Unit,
+    onExecuteAction: (PaletteResult) -> Unit = { onNavigate(it.targetRoute) },
     onTogglePin: (String) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val results = remember(query, events) { CommandPaletteSearch.search(query, events) }
+    val results = remember(query, events, apps) { CommandPaletteSearch.search(query, events, apps) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -107,7 +202,7 @@ fun CommandPaletteDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text("Search modules, settings, events...") },
+                    label = { Text("Search apps, tools, or focus/mark/hud/probe…") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -124,15 +219,19 @@ fun CommandPaletteDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onNavigate(item.targetRoute)
+                                    onExecuteAction(item)
                                     onDismiss()
                                 }
                                 .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (item.badge != null) {
+                                StatusPill(text = item.badge, tone = StatusTone.INFO)
                             }
                             if (item.pinnable) {
                                 IconButton(onClick = { onTogglePin(item.targetRoute) }) {

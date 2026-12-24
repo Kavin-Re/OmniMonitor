@@ -5,6 +5,12 @@ import com.omnimonitor.app.core.OmniUiState
 import com.omnimonitor.app.core.database.entity.IntelligenceInsightEntity
 import com.omnimonitor.app.core.timeline.TimeUtils
 
+data class NextBestAction(
+    val label: String,
+    val route: String,
+    val soWhat: String
+)
+
 data class IntelligenceReport(
     val healthScore: Int,
     val insights: List<IntelligenceInsightEntity>
@@ -14,6 +20,19 @@ data class IntelligenceReport(
  * Evaluates cross-category rules #101-#113 from live & Room-persisted telemetry.
  */
 object IntelligenceEngine {
+    fun actionFor(ruleId: String): NextBestAction = when (ruleId) {
+        "#101" -> NextBestAction("Check Battery", "battery", "Sustained heat accelerates cell wear.")
+        "#102" -> NextBestAction("View Charging", "battery", "Cable or adapter may be limiting wattage.")
+        "#103" -> NextBestAction("Battery Guard", "battery", "Unplugging near 80% extends battery lifespan.")
+        "#104" -> NextBestAction("Inspect Hotspot", "hotspot", "Tethering traffic is eating into your quota.")
+        "#105" -> NextBestAction("Open Data Plan", "dataplan", "Approaching your cycle limit — consider Data Saver.")
+        "#106" -> NextBestAction("Clean Storage", "storage", "Low headroom can slow down app installs & updates.")
+        "#107" -> NextBestAction("Audit Privacy", "privacy", "Review permissions on sideloaded apps.")
+        "#108", "#109" -> NextBestAction("Inspect Timeline", "timeline", "Check what woke the device or spiked activity.")
+        "#110", "#111" -> NextBestAction("Check Signal", "radio", "Review handoffs, DNS latency, and link quality.")
+        "#112", "#113" -> NextBestAction("Open Focus Guard", "lockout", "Protect focus or review active guard rules.")
+        else -> NextBestAction("Inspect Timeline", "timeline", "Review recent device events.")
+    }
     fun evaluate(state: OmniUiState, nowUtc: Long = TimeUtils.nowUtcMs(), bootId: String = TimeUtils.bootId()): IntelligenceReport {
         val list = mutableListOf<IntelligenceInsightEntity>()
         var score = 100

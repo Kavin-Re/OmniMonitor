@@ -455,3 +455,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 ### 60. Section 8 U5 — Modularized CategoryScreens
 - Split monolithic `CategoryScreens.kt` (1,071 lines) into 4 per-domain files: `NetworkCategoryScreens.kt`, `DeviceCategoryScreens.kt`, `ActivityCategoryScreens.kt`, and `RadioSensorLogScreens.kt`.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 61. Section 9 A1–A2 — Actionable Intelligence & Command Palette
+- Upgraded `IntelligenceEngine` with `NextBestAction` (`soWhat` + inline CTA label & route) for `#101–#113` and wired inline action buttons into `TodayTabScreen`.
+- Upgraded `CommandPaletteSheet` (`CommandPaletteSearch` + `CommandPaletteDialog`) with executable action verbs (`focus`, `mark`, `hud`, `probe`, `block`, `export`), installed app dossier search, and `MainActivity` execution wiring.
+- Added `ActionEngineTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+IN PROGRESS: Section 9 A3-A5 (Shortcuts, Mark Moment QS Tile, 3-Channel Notifications & 5 Recipes)

@@ -53,6 +53,8 @@ import com.omnimonitor.app.core.FormatUtils
 import com.omnimonitor.app.core.MonitorCategory
 import com.omnimonitor.app.core.OmniUiState
 import com.omnimonitor.app.core.diagnostics.CapabilityState
+import com.omnimonitor.app.core.intelligence.IntelligenceEngine
+import androidx.compose.material3.TextButton
 import com.omnimonitor.app.ui.components.BentoTile
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.HeroMetricCard
@@ -281,6 +283,22 @@ fun TodayTabScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            val nba = IntelligenceEngine.actionFor(insight.ruleId)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = nba.soWhat,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { onOpenRoute(nba.route) }) {
+                                    Text("${nba.label} →")
+                                }
+                            }
                         }
                     }
                 }
