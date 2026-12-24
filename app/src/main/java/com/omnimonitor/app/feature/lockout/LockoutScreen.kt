@@ -899,6 +899,28 @@ fun LockoutRoute(
                                         text = "Time request: +${scannedChildRequest!!.requestedMinutes}m — ${scannedChildRequest!!.reason}",
                                         tone = StatusTone.INFO
                                     )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = {
+                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@Button
+                                            val mins = scannedChildRequest!!.requestedMinutes
+                                            val tok = ParentCommandEngine.signCommand(
+                                                TotpEngine.decodeBase32(b),
+                                                ParentCommandType.GRANT_PASS,
+                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                mins,
+                                                ParentCommandEngine.nextParentSequence(context),
+                                                TrustedTimeClock.now().trustedUtcMs
+                                            ).toTokenString()
+                                            generatedCommandToken = tok
+                                            P2pSyncQueue.enqueue(context, tok)
+                                            scannedChildRequest = null
+                                            statusMessage = "Approved +${mins}m (queued for Wi-Fi & QR ready)."
+                                        }) { Text("Approve +${scannedChildRequest!!.requestedMinutes}m") }
+                                        OutlinedButton(onClick = {
+                                            scannedChildRequest = null
+                                            statusMessage = "Deferred request — talk later."
+                                        }) { Text("Dismiss") }
+                                    }
                                 }
                                 val b32 = ParentCommandEngine.getPairedSecretBase32(context)
                                 if (!b32.isNullOrBlank()) {
@@ -926,6 +948,44 @@ fun LockoutRoute(
                                     )
                                 } else {
                                     Text("Save a shared pairing secret above first.", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Text("1-Tap Grant Extra Time (Wi-Fi + QR):", fontWeight = FontWeight.Medium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(5, 15, 30, 60).forEach { mins ->
+                                        OutlinedButton(onClick = {
+                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                            val tok = ParentCommandEngine.signCommand(
+                                                TotpEngine.decodeBase32(b),
+                                                ParentCommandType.GRANT_PASS,
+                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                mins,
+                                                ParentCommandEngine.nextParentSequence(context),
+                                                TrustedTimeClock.now().trustedUtcMs
+                                            ).toTokenString()
+                                            generatedCommandToken = tok
+                                            P2pSyncQueue.enqueue(context, tok)
+                                            statusMessage = "+${mins}m pass ready (Wi-Fi queued + QR below)."
+                                        }) { Text("+${mins}m") }
+                                    }
+                                }
+                                Text("Set Paired Daily Cap:", fontWeight = FontWeight.Medium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(30, 60, 90, 120).forEach { capMins ->
+                                        OutlinedButton(onClick = {
+                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                            val tok = ParentCommandEngine.signCommand(
+                                                TotpEngine.decodeBase32(b),
+                                                ParentCommandType.SET_BUDGET,
+                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                capMins,
+                                                ParentCommandEngine.nextParentSequence(context),
+                                                TrustedTimeClock.now().trustedUtcMs
+                                            ).toTokenString()
+                                            generatedCommandToken = tok
+                                            P2pSyncQueue.enqueue(context, tok)
+                                            statusMessage = "Set ${capMins}m/day cap (Wi-Fi queued + QR below)."
+                                        }) { Text("${capMins}m") }
+                                    }
                                 }
                                 Text("Issue Signed Remote Command Token:", fontWeight = FontWeight.Medium)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1002,6 +1062,39 @@ fun LockoutRoute(
                                         statusMessage = "Marked 'Talk later' — let's chat in person."
                                     }) { Text("Talk Later") }
                                 }
+                            }
+                        }
+                    }
+
+                    item {
+                        val pairedStat = ParentCommandEngine.getLastChildStatusSummary(context)
+                        val pairedApps = ParentCommandEngine.getLastRestrictedApps(context)
+                        GroupedSection(title = "Paired Phone • Restricted Apps & Usage") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = pairedStat ?: "Sync over Wi-Fi or scan Status QR from paired phone",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(onClick = { showQrScanner = true }) { Text("Scan Status") }
+                            }
+                            if (pairedApps.isEmpty()) {
+                                Text(
+                                    text = "No restricted apps synced yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Text(
+                                    text = "Restricted (${pairedApps.size}): ${pairedApps.joinToString(", ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }

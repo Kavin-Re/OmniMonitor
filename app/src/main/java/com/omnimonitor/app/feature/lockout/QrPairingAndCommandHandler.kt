@@ -103,6 +103,26 @@ object QrPairingAndCommandHandler {
             return QrFamilyOutcome.ChildRequestReceived(req)
         }
 
+        // 3b. Signed Status Receipt (OMNI_STAT1|...)
+        if (trimmed.startsWith("OMNI_STAT1|")) {
+            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+                ?: return QrFamilyOutcome.Rejected("Pair devices first.")
+            val stat = ParentCommandEngine.verifyChildStatus(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
+                ?: return QrFamilyOutcome.Rejected("Invalid status receipt.")
+            ParentCommandEngine.saveLastChildStatus(context, stat)
+            return QrFamilyOutcome.CommandApplied("Paired usage updated: ${stat.usedMinutes}m / ${stat.budgetMinutes}m.")
+        }
+
+        // 3c. Signed Restricted Apps Snapshot (OMNI_APPS1|...)
+        if (trimmed.startsWith("OMNI_APPS1|")) {
+            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+                ?: return QrFamilyOutcome.Rejected("Pair devices first.")
+            val apps = ParentCommandEngine.verifyRestrictedApps(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
+                ?: return QrFamilyOutcome.Rejected("Invalid restricted apps snapshot.")
+            ParentCommandEngine.saveLastRestrictedApps(context, apps.appsCsv)
+            return QrFamilyOutcome.CommandApplied("Synced restricted apps list.")
+        }
+
         // 4. Standard otpauth://totp/... URI
         OmniQr.extractTotpSecretFromUri(trimmed)?.let { secret ->
             ParentCommandEngine.setPairedSecretBase32(context, secret)

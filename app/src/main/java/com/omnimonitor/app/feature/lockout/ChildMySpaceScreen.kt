@@ -393,6 +393,44 @@ fun ChildMySpaceScreen(
                             }
                         }
                     }
+
+                    item {
+                        var restrictedLabels by remember { mutableStateOf<List<String>>(emptyList()) }
+                        var statusQrToken by remember { mutableStateOf<String?>(null) }
+                        LaunchedEffect(mainRule) {
+                            withContext(Dispatchers.IO) {
+                                val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                                val pm = context.packageManager
+                                restrictedLabels = dao.getMembersForRule(r.ruleId).map { m ->
+                                    runCatching { pm.getApplicationLabel(pm.getApplicationInfo(m.packageName, 0)).toString() }
+                                        .getOrDefault(m.packageName)
+                                }
+                            }
+                        }
+                        GroupedSection(title = "Apps in Daily Plan (${restrictedLabels.size})") {
+                            Text(
+                                text = if (restrictedLabels.isEmpty()) "No apps added yet." else restrictedLabels.joinToString(", "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(onClick = {
+                                val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                statusQrToken = ParentCommandEngine.signRestrictedApps(
+                                    TotpEngine.decodeBase32(b32),
+                                    ParentCommandEngine.getPairId(context),
+                                    restrictedLabels,
+                                    TrustedTimeClock.now().trustedUtcMs
+                                ).toTokenString()
+                            }) { Text("Share Restricted Apps QR") }
+                            if (statusQrToken != null) {
+                                QrCodeCard(
+                                    payload = statusQrToken!!,
+                                    label = "Primary Phone scans to see restricted apps",
+                                    sizeDp = 150.dp
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // TAB 2: ASK / STYLE

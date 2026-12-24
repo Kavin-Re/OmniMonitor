@@ -60,6 +60,8 @@ import androidx.core.graphics.drawable.toBitmap
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
+import com.omnimonitor.app.core.qr.QrCodeCard
+import com.omnimonitor.app.core.qr.QrScannerDialog
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
@@ -96,6 +98,8 @@ class LockedAppActivity : ComponentActivity() {
                 var totpCode by remember { mutableStateOf("") }
                 var useRecoveryText by remember { mutableStateOf(false) }
                 var feedback by remember { mutableStateOf<String?>(null) }
+                var showPassScanner by remember { mutableStateOf(false) }
+                var askQrToken by remember { mutableStateOf<String?>(null) }
                 var countdownSec by remember { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
                 val sem = LocalOmniSemanticColors.current
 
@@ -278,9 +282,65 @@ class LockedAppActivity : ComponentActivity() {
                                         Text("Go Home")
                                     }
                                 }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showPassScanner = true },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Scan Pass QR")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                            val req = ParentCommandEngine.buildSignedRequest(applicationContext, 15, "Extra time for $appLabel", nowUtc)
+                                            if (req != null) {
+                                                P2pSyncQueue.enqueue(applicationContext, req)
+                                                askQrToken = req
+                                                feedback = "Request queued & QR ready for Primary Phone."
+                                            } else {
+                                                feedback = "Ask Primary Phone for their 6-digit code."
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Ask +15m")
+                                    }
+                                }
+                                if (askQrToken != null) {
+                                    QrCodeCard(
+                                        payload = askQrToken!!,
+                                        label = "Primary Phone scans this to approve",
+                                        sizeDp = 150.dp
+                                    )
+                                }
                             }
                         }
                     }
+                }
+                if (showPassScanner) {
+                    QrScannerDialog(
+                        title = "Scan Primary Phone Pass QR",
+                        hint = "Scan a +5m / +15m / +30m pass QR from the Primary Phone.",
+                        onScanned = { raw ->
+                            scope.launch {
+                                val dao = AppDatabase.getInstance(applicationContext).lockDao()
+                                val outcome = withContext(Dispatchers.IO) {
+                                    QrPairingAndCommandHandler.handleScannedPayload(
+                                        applicationContext, dao, raw, TrustedTimeClock.now().trustedUtcMs
+                                    )
+                                }
+                                if (outcome is QrFamilyOutcome.CommandApplied) {
+                                    finish()
+                                } else if (outcome is QrFamilyOutcome.Rejected) {
+                                    feedback = outcome.reason
+                                }
+                            }
+                        },
+                        onDismiss = { showPassScanner = false }
+                    )
                 }
             }
         }

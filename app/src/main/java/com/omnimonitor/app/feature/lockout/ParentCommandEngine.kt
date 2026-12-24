@@ -66,6 +66,17 @@ data class SignedChildStatus(
     }
 }
 
+data class SignedRestrictedApps(
+    val pairId: String,
+    val appsCsv: String,
+    val issuedAtUtc: Long,
+    val signatureHex: String
+) {
+    fun toTokenString(): String {
+        return "OMNI_APPS1|$pairId|$appsCsv|$issuedAtUtc|$signatureHex"
+    }
+}
+
 sealed interface CommandVerifyResult {
     data class Valid(val command: SignedParentCommand) : CommandVerifyResult
     data class Rejected(val reason: String) : CommandVerifyResult
@@ -321,6 +332,75 @@ object ParentCommandEngine {
         val expected = hmacSha256Hex(secretBytes, payload)
         if (!MessageDigest.isEqual(expected.toByteArray(), sigHex.toByteArray())) return null
         return SignedChildStatus(pairId, used, budget, locked, issued, sigHex)
+    }
+
+    fun signRestrictedApps(
+        secretBytes: ByteArray,
+        pairId: String,
+        appLabels: List<String>,
+        issuedAtUtc: Long
+    ): SignedRestrictedApps {
+        val safePair = sanitizeRuleId(pairId)
+        val csv = appLabels
+            .map { it.replace("|", " ").replace(",", " ").trim().take(28) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(25)
+            .joinToString(",")
+            .ifEmpty { "None" }
+        val payload = "APPS|$safePair|$csv|$issuedAtUtc"
+        val sig = hmacSha256Hex(secretBytes, payload)
+        return SignedRestrictedApps(safePair, csv, issuedAtUtc, sig)
+    }
+
+    fun verifyRestrictedApps(
+        secretBytes: ByteArray,
+        token: String,
+        nowUtcMs: Long
+    ): SignedRestrictedApps? {
+        val parts = token.trim().split("|")
+        if (parts.size != 5 || parts[0] != "OMNI_APPS1") return null
+        val pairId = parts[1]
+        val csv = parts[2]
+        val issued = parts[3].toLongOrNull() ?: return null
+        val sigHex = parts[4]
+        if (issued > nowUtcMs + MAX_FUTURE_SKEW_MS) return null
+        val payload = "APPS|$pairId|$csv|$issued"
+        val expected = hmacSha256Hex(secretBytes, payload)
+        if (!MessageDigest.isEqual(expected.toByteArray(), sigHex.toByteArray())) return null
+        return SignedRestrictedApps(pairId, csv, issued, sigHex)
+    }
+
+    fun saveLastChildStatus(context: Context, status: SignedChildStatus) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("last_stat_used", status.usedMinutes)
+            .putInt("last_stat_budget", status.budgetMinutes)
+            .putBoolean("last_stat_locked", status.isLocked)
+            .putLong("last_stat_utc", status.issuedAtUtc)
+            .apply()
+    }
+
+    fun getLastChildStatusSummary(context: Context): String? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val ts = prefs.getLong("last_stat_utc", 0L)
+        if (ts <= 0L) return null
+        val used = prefs.getInt("last_stat_used", 0)
+        val budget = prefs.getInt("last_stat_budget", 60)
+        val locked = prefs.getBoolean("last_stat_locked", false)
+        return "${used}m / ${budget}m used • ${if (locked) "Resting" else "Active"}"
+    }
+
+    fun saveLastRestrictedApps(context: Context, appsCsv: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("last_restricted_apps_csv", appsCsv)
+            .apply()
+    }
+
+    fun getLastRestrictedApps(context: Context): List<String> {
+        val csv = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("last_restricted_apps_csv", null) ?: return emptyList()
+        if (csv == "None" || csv.isBlank()) return emptyList()
+        return csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
     }
 
     private fun getOrCreateKeystoreKey(): SecretKey? = runCatching {

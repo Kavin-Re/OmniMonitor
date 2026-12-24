@@ -541,3 +541,9 @@ PENDING DEVICE VERIFY:
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
 ### 72. Pass 8 CI Hygiene & Adaptive/Monochrome Launcher Icons
+
+### 74. Low-Friction Time Grants & Paired Restricted Apps Visibility
+- Added 1-tap Quick Time Grant (`+5m`, `+15m`, `+30m`, `+60m`), Quick Daily Cap (`30m`, `60m`, `90m`, `120m`), and inline `Approve +Xm` / `Dismiss` buttons on `LockoutScreen.kt` (automatically signing `OMNI1`, queuing over Wi-Fi P2P, and rendering QR).
+- Added 1-tap `Scan Pass QR` (instant unlock on scan) and `Ask +15m` (Wi-Fi queue + QR) directly on `LockedAppActivity.kt`.
+- Added signed `OMNI_APPS1` (`SignedRestrictedApps` in `ParentCommandEngine.kt`, `QrPairingAndCommandHandler.kt`, `WifiP2pSyncManager.kt`) + "Paired Phone • Restricted Apps & Usage" card in `LockoutScreen.kt` and "Apps in Daily Plan" + `Share Restricted Apps QR` in `ChildMySpaceScreen.kt`.
+- Extended `ParentChildHardeningTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

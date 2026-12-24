@@ -49,6 +49,12 @@ class ParentChildHardeningTest {
         assertNotNull(verifiedStat)
         assertEquals(42, verifiedStat?.usedMinutes)
         assertFalse(verifiedStat?.isLocked ?: true)
+
+        val apps = ParentCommandEngine.signRestrictedApps(secret, "PAIR1", listOf("Clash Royale", "Minecraft"), now).toTokenString()
+        val verifiedApps = ParentCommandEngine.verifyRestrictedApps(secret, apps, now + 5_000L)
+        assertNotNull(verifiedApps)
+        assertEquals("Clash Royale,Minecraft", verifiedApps?.appsCsv)
+        assertNull(ParentCommandEngine.verifyRestrictedApps(secret, apps.replace("Minecraft", "Tampered"), now + 5_000L))
     }
 
     @Test
