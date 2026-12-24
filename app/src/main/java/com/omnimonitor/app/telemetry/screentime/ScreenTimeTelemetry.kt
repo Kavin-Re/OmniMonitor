@@ -15,6 +15,8 @@ data class AppUsageEntry(
 data class ScreenTimeSnapshot(
     val totalScreenTimeMs: Long = 0L,
     val apps: List<AppUsageEntry> = emptyList(),
+    val unusedApps30d: List<AppUsageEntry> = emptyList(),
+    val ownStandbyBucket: String = "Unknown",
     val hasPermission: Boolean = false
 )
 
@@ -26,9 +28,11 @@ class ScreenTimeTelemetry(private val context: Context) {
 
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val end = System.currentTimeMillis()
-        val start = end - 24L * 60L * 60L * 1000L
+        val start24h = end - 24L * 60L * 60L * 1000L
+        val start30d = end - 30L * 24L * 60L * 60L * 1000L
 
-        val stats = usm.queryAndAggregateUsageStats(start, end)
+        val stats = usm.queryAndAggregateUsageStats(start24h, end)
+        val stats30d = usm.queryAndAggregateUsageStats(start30d, end)
         val pm = context.packageManager
 
         val entries = stats.values
@@ -49,9 +53,37 @@ class ScreenTimeTelemetry(private val context: Context) {
             }
             .sortedByDescending { it.foregroundTimeMs }
 
+        val unusedCutoff = end - 30L * 24L * 60L * 60L * 1000L
+        val unused = stats30d.values
+            .filter { it.lastTimeUsed in 1L..unusedCutoff }
+            .map { stat ->
+                val label = try {
+                    pm.getApplicationLabel(pm.getApplicationInfo(stat.packageName, 0)).toString()
+                } catch (_: Exception) {
+                    stat.packageName
+                }
+                AppUsageEntry(stat.packageName, label, stat.totalTimeInForeground, stat.lastTimeUsed)
+            }
+            .take(15)
+
+        val bucketLabel = try {
+            when (usm.appStandbyBucket) {
+                UsageStatsManager.STANDBY_BUCKET_ACTIVE -> "Active"
+                UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> "Working Set"
+                UsageStatsManager.STANDBY_BUCKET_FREQUENT -> "Frequent"
+                UsageStatsManager.STANDBY_BUCKET_RARE -> "Rare"
+                UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> "Restricted"
+                else -> "Code ${usm.appStandbyBucket}"
+            }
+        } catch (_: Exception) {
+            "Unavailable"
+        }
+
         return ScreenTimeSnapshot(
             totalScreenTimeMs = entries.sumOf { it.foregroundTimeMs },
             apps = entries,
+            unusedApps30d = unused,
+            ownStandbyBucket = bucketLabel,
             hasPermission = true
         )
     }

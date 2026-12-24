@@ -1,7 +1,7 @@
 # OmniMonitor — Final Vetted Architecture & Roadmap
 
 > **License:** `GPL-3.0-only` (audit every dependency for strict compatibility; Exodus tracker DB is `ODbL 1.0`).  
-> **SDK Configuration:** `minSdk = 29` (Android 10) · `compileSdk = 35` · `targetSdk = 35`  
+> **SDK Configuration:** `minSdk = 29` (Android 10) · `compileSdk = 36` · `targetSdk = 36` · `AppDatabase` `v4`  
 > **Development Log:** See [DEVLOG.md](file:///home/kavin/Github_projects/Personal%20Projects/App%20usage%20and%20data%20combined/DEVLOG.md)
 
 ---
@@ -126,3 +126,151 @@ Before building the full v1.0 Room/UI layers, validate actual OEM behavior on ta
 - **C1:** VPN `getConnectionOwnerUid` + 3s Wi-Fi-bound Check, Wi-Fi Channel Graph + IP-only LAN Scan + Ping-TTL Traceroute + RDAP/Whois + Wi-Fi QR + SSRF-safe HTTP Inspector + Private DNS comparison + mDNS/WOL/Subnet Calc + Cert expiry watch.
 - **C2:** Named Device Snapshots & Diff, Split-aware APK Export + Protected-Package Shizuku Freeze/Restore + Privacy Hygiene Checklist.
 - **C3:** Interactive Hardware Self-Test Suite, Floating 1Hz HUD, `strings.xml` i18n, TalkBack & Landscape polish.
+
+---
+
+## 6. Post-C3 Depth Passes (All 113+ Features — Reference-Tool Depth)
+
+Once `A2 → B1 → B2 → C1 → C2 → C3` are verified on hardware, deepen every single module across 6 focused passes (each gated by golden-fixture unit tests, Moto G34 5G `adb` verification, and a `git commit`).
+
+### Pass 1 — Data, Hotspot, Plans & Network Accounting (`#1–#3, #17, #29, #48, #54, #55, #72, #79, #85, #89–#91, #102, #106, #110`)
+- **Accounting (`#1–#3`):** `NetworkStatsManager` per `(uid, state)` (`STATE_FOREGROUND` vs `STATE_DEFAULT`), assert `fg + bg ≈ total`, separate `UID_TETHERING` / removed / shared UIDs, rolling 1h/24h/7d averages + burn-rate confidence interval (`daysRemaining` min/median/max).
+- **Hotspot (`#2`):** Decouple `isWifiApEnabled` state from `UID_TETHERING` coarse-bucket deltas; correlate each session with battery `%` drop and peak `°C`, labeling bucket lag.
+- **DNS, TLS & Waterfalls (`#48, #89–#90`):** Bind probes to the target `Network`; measure `DNS → TCP → TLS → TTFB → Body`; `DnsResolver.rawQuery()` (`A/AAAA/MX/TXT/NS/CNAME/SOA`); strict TLS chain validation + SCT/SAN/ALPN inspection.
+- **Wi-Fi, LAN & RF (`#17, #29, #54, #72, #79, #85, #91`):** `LinkProperties` + `NetworkInterface` MTU/flags; estimated Wi-Fi channel overlap with scan-age badge (4 scans/2 min limit); current-subnet-capped LAN scan (no fake MAC/vendor claims); queued `NsdManager` resolves; Wi-Fi 6/6E/7 & P2P/Aware/RTT flags; opt-in WOL & CIDR calc.
+- **Cellular & 2G Anomaly (`#86, #110`):** `EARFCN`/`NR-ARFCN` → 3GPP band/MHz; `NR` registered/connected/`NSA` vs `SA`; `PCI/TAC/RSRP/RSRQ/SINR`; ~30s hysteresis dead-zone debounce ignoring airplane mode; label sustained 4G/5G→2G drops as *anomaly*, never *"IMSI catcher"*.
+- **Sockets (`#55`):** 3-tier truth model — own sockets (`T0`), VPN flows via `getConnectionOwnerUid()` first-packet TTL cache (`T1`), Shizuku diagnostics (`T2`).
+
+### Pass 2 — Usage, Notifications, Pickups & Between X–Y (`#4–#5, #8, #30, #41, #60, #92–#93, #108`)
+- **Session Pairing (`#4`):** Incremental `ACTIVITY_RESUMED` / `ACTIVITY_PAUSED` pairing from checkpointed `UsageEvents` (missing pairs, crashes, 23h/25h DST days); separate `screen_events` and `unlock_events`.
+- **Between X & Y Oscilloscope (`#5`):** Synchronized multi-track scrub across *Screen, Unlocks, Notifications, Battery W/°C, Net KB/s, Signal dBm, Hotspot, Notes*; CUSUM change-point detection; `X₁–Y₁ vs X₂–Y₂` normalized by *observed* time.
+- **Notifications & Wake Coincidences (`#8, #60`):** Tiered privacy (metadata default, title opt-in, body never stored), Android 15+ redaction detection, hourly heatmap, burst/night noise ranking, `±3s` wake-coincidence windows (*never* claiming cause).
+- **Sleep & Unplugged SOT (`#70, #92–#93`):** `elapsedRealtime()` vs `uptimeMillis()` Deep Sleep %, `BOOT_COUNT` reboot streaks, exact SOT/idle-drain since last unplug split at reboots/gaps.
+
+### Pass 3 — Storage, Disk & Filesystem Forensics (`#6, #26, #37, #64, #66`)
+- **Squarified Interactive Treemap (`#6, #26`):** Layout on `Dispatchers.Default`, merge sub-tap tiles into *"Other"*, cache per `(node, size)`, drill-down breadcrumbs, TalkBack list parity, `StorageManager.getStorageVolumes()`.
+- **2-Stage Duplicate & Bloat Engine (`#6, #66`):** Size bucket → 64 KB head/tail hash → full SHA-256; `.thumbnails`/`.nomedia`/messenger bloat via SAF/all-files with *scanned vs. inaccessible* coverage; orphan detection protecting `Databases`/`Backups`.
+- **Magic-Byte & Generation Deltas (`#64`):** Header vs. extension mismatch detection; `MediaStore` generation columns (API 30+) for *"modified in last 1h"*; equal-coverage daily growth deltas.
+- **Storage I/O Benchmark (`#37`):** App-storage vs. SAF sequential + random-4K MB/s & `p50/p95/p99` latency, bounded and cancellable.
+
+### Pass 4 — CPU, RAM, Battery & Thermal Physics (`#7, #28, #36, #50, #59, #67, #81, #94–#95, #101, #104, #111`)
+- **Energy Integration & Sessions (`#7, #59, #111`):** Pure `plugged` reducer for `charge_sessions`; trapezoidal $P(t) = V(t) \cdot I(t)$ mWh integration over `elapsedRealtimeMs`; CC/CV taper/throttle/hold phase detection; matched `(levelBand, tempBand)` charger fingerprints; API 34+ `BATTERY_PROPERTY_CYCLE_COUNT`.
+- **Drain Attribution (`#101`):** Standard weighted estimate (foreground time, screen, network) with **Unattributed %** and confidence grade (no fake mAh/app); Shizuku `dumpsys batterystats --checkin` (never `--reset`).
+- **CPU, Memory & Exits (`#28, #36, #50, #81, #94–#95`):** `Process.getElapsedCpuTime()`, `Debug.MemoryInfo` (PSS/native/graphics/swap), `ComponentCallbacks2` trim history, `ApplicationExitInfo` (`CRASH`, `ANR`, `LMK`, API 37 `MemoryLimiter`), `getThermalHeadroom()` (handle `NaN`, slow poll) + `dT/dt` forecast, `Os.sysconf(_SC_PAGESIZE)`, `T2` `/proc`/dexopt/DropBox.
+- **Bounded Thermal Stress (`#67`):** Controlled multi-core load charting throughput vs. `thermalStatus` with automatic thermal/battery abort.
+
+### Pass 5 — App Forensics, Privacy, Security & OS Integrity (`#9, #15–#16, #22–#24, #27, #33–#35, #43–#47, #51, #56–#58, #63, #69, #77–#78, #84, #87–#88, #103, #105, #109, #112`)
+- **Isolated Binary Inspector (`#22, #35, #51, #56, #109`):** `isolatedProcess` streaming ZIP/APK/ELF/DEX parser counting *actual inflated bytes* (ZIP-bomb guard): `PT_LOAD` 16 KB alignment (`Long` bounds), base+split `.so` framework signatures (`Flutter`, `RN`, `Unity`, `Cronet`), DEX string table (flag `http://` as *possible*, not confirmed cleartext), v1–v4 signing schemes (`"not verifiable"` without `.idsig`).
+- **Attack-Surface Graph (`#23, #33, #43–#46, #88`):** Exported `A/S/R/P`, permission strength, `grantUriPermissions`, manifest `BOOT_COMPLETED` receivers, `sharedUserId`, `allowBackup`/extraction rules, `RoleManager`, `DomainVerificationManager` AppLinks/URI collisions.
+- **Privileged-Surface & Update Diff Watch (`#16, #27, #34, #63, #78, #105, #112`):** Accessibility, Device Admins, Notification Listeners, Active VPNs, IMEs, Autofill, user `AndroidCAStore` certs; `app_inventory_snapshots` permission/component creep diffs (*"before first snapshot unknown"*).
+- **OS Integrity & Activity (`#47, #57–#58, #69, #77, #84`):** `MATCH_APEX` versions/paths, hardware `KeyGenParameterSpec` Key Attestation (`RootOfTrust`), `getprop`/`SELinux`, shared libs, debugging posture; Camera/Mic `AvailabilityCallback`/`AudioRecordingCallback` labeled *"in use"*.
+
+### Pass 6 — Hardware, Media, Sensors, GNSS & Active Tools (`#14, #18–#21, #25, #32, #38–#39, #42, #53, #61, #65, #68, #71, #74–#76, #80, #96–#99, #100, #113`)
+- **Sensors & DSP (`#14, #38, #98`):** Full `getSensorList()` discovery with noise-floor/achieved-rate stats, tilt-compensated Compass, Bubble Level, Lux vs. Brightness curve, Barometer altitude, FFT vibration spectrogram, mic dBFS spectrum (calibration offset), bounded CSV recording.
+- **GNSS & BLE (`#71, #75`):** `GnssStatus` skyplot (GPS, GLONASS, Galileo, BeiDou, NavIC, QZSS), `C/N0` bars, TTFF timing, raw `GnssMeasurement` logging; BLE beacon scanner (no `neverForLocation`, pseudonymized IDs, screen-on explicit sessions).
+- **Media, GPU, Camera & Silicon (`#18–#21, #25, #53, #61, #68, #74, #76, #80, #99, #113`):** Camera2 sub-cams/RAW/OIS/120–240fps; `MediaCodecList` matrix + Widevine level (no stored device ID); EGL/OpenGL/Vulkan caps + HDR10/HLG/Dolby Vision/cutout/foldable posture + Material You contrast (`#113`); Dual-SIM/eSIM; USB/OTG/MIDI/haptic primitives; NNAPI/LiteRT & AES/SHA-256 benchmarks.
+- **Active Utilities & Companion (`#32, #39, #42, #65, #96–#97, #100`):** Copy-strip-verify EXIF GPS (re-parse output, warn if `ACCESS_MEDIA_LOCATION` redacted); URL tracker stripper (never auto-open); ZXing QR / `CertificateFactory` X.509 / Nimbus JWT (decoded ≠ verified); `Choreographer` FPS & multitouch grid (edge zones *not testable*); SSRF-safe HTTP redirect inspector; redacted support bundles; Ktor Netty/Jetty **TLS** companion (not CIO) with QR-fragment pairing; typed `Binder.getCallingUid()` Tasker/Termux contract; self-telemetry DB/WAL health page.
+
+### Pass 7 — App Lockout, Time Limits & Cross-Device TOTP Unlock
+- **Rule Types & Budgets:**
+  - **Daily / Weekly Time Limits:** Per-app or per-category budgets (e.g., Games `0m` / Social `45m/day`), custom reset hour.
+  - **Combined / Pooled Category Budgets:** Pool all apps in a category/group (e.g., **All Games combined ≤ 60m/day** — 35m in Game A + 25m in Game B exhausts the shared pool and locks *every* game in the pool together). Auto-detect games via `ApplicationInfo.category == CATEGORY_GAME` with manual add/remove overrides.
+  - **Scheduled Lockout Windows:** Fixed day/time blocks (*Work*, *Sleep*, *Study*).
+  - **Burst & Launch Caps:** Cooldown after rapid opens (e.g., `>6 launches in 15m → 20m lock`) or continuous session limits.
+  - **Data/Hotspot-Triggered Locks:** Automatically lock heavy streaming/game apps when Mobile Data crosses quota threshold or Hotspot is active.
+  - **Per-Category Profiles:** Free access for productive apps, mindful friction delay (10s countdown + reason prompt) for social apps, and **OTP-required** hard lock for games.
+- **Layered Enforcement (`T1–T2`):**
+  - `T1` **UsageStats + Lock Screen / Overlay:** Works without Shizuku (`PACKAGE_USAGE_STATS` + `SYSTEM_ALERT_WINDOW`).
+  - `T1` **Accessibility Foreground Watcher:** Near-instant (`<100 ms`) window-change redirect (opt-in, F-Droid friendly).
+  - `T2` **Shizuku `pm suspend --user 0 <pkg>`:** OS-level suspension (survives OmniMonitor closing; strict protected-package blocklist for launcher, dialer, SMS, Settings, WebView, Shizuku, OmniMonitor).
+- **Cross-Device TOTP Unlock (RFC 6238, 100% Offline):**
+  - Generates a 160-bit random secret displayed **once** as an `otpauth://totp/...` QR code to scan on another device (second phone, tablet, laptop, or trusted person's authenticator app), then stores the secret encrypted in **Android Keystore**.
+  - **Timed Unlock Pass:** Valid 6-digit code (`HMAC-SHA1`, ±1 step drift tolerance) grants a temporary unlock (`15m`, `30m`, `1h`), then auto re-locks / re-suspends.
+  - **Strict TOTP Mode:** Optionally require the other device's OTP even to *edit, pause, or delete* a lockout rule or raise a daily limit.
+  - **Hardening & Recovery:** Clock-skip bypass guard (anchor active lockouts to `elapsedRealtimeMs` + `BOOT_COUNT`), replay guard (reject same 30s code twice), brute-force cooldown (5 wrong attempts → 5m lockout), one-time backup recovery codes stored off-device, optional **24-hour time-delayed break-glass** unlock if the second device is lost, and documented `adb shell pm unsuspend <pkg>` recovery.
+- **Uninstall & Reinstall Bypass Resistance:**
+  - **Game/App Reinstall:** Persist consumed time inside OmniMonitor's own `lock_pool_usage(ruleId, cycleKey, packageName, usedMs)` table (so uninstalling/reinstalling a game never resets the pool budget). On reinstall (detected via `getChangedPackages()` + `CATEGORY_GAME` auto-match), **immediately re-apply the active lock / `pm suspend`** and log `REINSTALLED_WHILE_LOCKED` into `device_events`.
+  - **OmniMonitor Uninstall Guard (Opt-In `T1`):** Offer optional **Device Administrator** (`BIND_DEVICE_ADMIN`) protection while Strict Mode is active so Android blocks casual uninstallation until explicitly deactivated; log any deactivation/permission-revocation attempt.
+  - *(Honest limit: on a non-rooted, non-Device-Owner phone, Device Admin + Strict TOTP stops casual bypasses and creates clear audit trails, though physical `adb` or Safe Mode can still remove the app.)*
+- **Room Tables & Timeline Integration:**
+  - `lock_rules(id, name, poolMode, targetsJson, ruleType, limitValue, scheduleJson, enforcementMode, otpRequired, strictOtpForEdits, unlockDurationMs, enabled, lockedUntilUtc, lockedUntilElapsedMs, bootId)`
+  - `lock_pool_usage(ruleId, cycleKey, packageName, usedMs, lastUpdatedUtc)`
+  - `lock_events(id, ruleId, packageName, eventType, timestampUtc, bootId, elapsedRealtimeMs)` (mirrored to `device_events` for **Between X & Y**).
+  - *(Honest limit: on a non-rooted device physically controlled by the owner, this provides strong accountability and friction, not tamper-proof resistance against `adb`.)*
+
+### Pass 8 — Reliability, Self-Audit, Golden-Trace Replay & Release Hardening
+- **Golden-Trace Replay & Detector Calibration:** Save real or synthetic `device_events` traces (2G drop, runaway wakeups, failing cable, permission creep, OTP brute-force, pooled game-budget exhaustion) and replay through `IntelligenceEngine` / `CorrelationEngine` to track precision, recall, and false-positive rates in CI.
+- **OmniMonitor Self-Audit & Data-Quality Page:** Track OmniMonitor's own permissions, network calls (zero unexpected egress), battery drain (`<2%/day` target), DB/WAL size, collector coverage %, and stale/failed jobs.
+- **Security & Parser Hardening:** Fuzz ZIP/APK/ELF/EXIF/QR/TOTP parsers (Jazzer/property tests), verify `allowBackup="false"` + `data_extraction_rules.xml` restore exclusion, verify encrypted backup rollback & wrong-passphrase/corrupt-tag rejection.
+- **CI, Multi-API Matrix & Release Engineering:**
+  - `.github/workflows/ci.yml`: automated `testDebugUnitTest`, `lintDebug`, Room migration verification, and license/SBOM checks on every commit.
+  - **Multi-API Test Matrix:** Add emulator verification for **API 29** (`minSdk`) and **API 36** (`targetSdk`) alongside the **Moto G34 5G (Android 15)** hardware baseline.
+  - **First-Run & Visual Polish:** Custom adaptive/monochrome `ic_launcher`, `strings.xml` i18n extraction, and resumable guided setup wizard.
+  - **Signing & Reproducibility:** Document release keystore custody/backup, `dependenciesInfo` disabled, Gradle dependency locking + SBOM (`GPL-3.0-only`), dual-path `diffoscope` reproducibility check, and signed `v1.0` APK + F-Droid metadata.
+
+---
+
+## 7. Audited Pass 7 Architecture (`MIGRATION_4_5`) & Intelligence `#114–#132`
+
+### Three-System Separation
+- **OmniMonitor Observer:** Measures the device and preserves trustworthy historical evidence (`collector_coverage`, `device_events`, specialized tables).
+- **OmniMonitor Intelligence (`#101–#132`):** Correlates events, forecasts anomalies, and reports uncertainty via the **Measurement Confidence Engine** (*Directly measured, System-reported, Derived, Estimated, Inferred, Unavailable*).
+- **OmniMonitor Accountability:** Enforces user-defined commitments, pooled budgets, scoped authorizations, and recovery policies—decoupled so losing Shizuku, Accessibility, or a Keystore key *never* corrupts the usage ledger.
+
+### `MIGRATION_4_5` Tables (Retaining All `v4` Tables)
+- **`lock_rules`:** UUID `rule_id`, `pool_mode`, stable `pool_key`, `package_name`, `android_user_serial`, `category`, `classification_source` (`AUTO_GAME`, `USER_GAME`, `GAME_LAUNCHER`, `GAME_STREAMING`, `EXCLUDED`), `daily_limit_ms`, `weekly_limit_ms`, `burst_limit_ms`, `launch_limit`, `schedule_spec`, `enforcement_tier`, `strict_totp`, `timezone_id`, `revision`, `deleted_at_wall_ms`.
+- **`lock_usage_journal` (Authoritative Source of Truth):** `journal_id`, unique `source_event_id` (idempotency), `pool_key`, `package_name`, `android_user_serial`, `cycle_key` (e.g. `daily:Asia/Kolkata:2026-12-24`), `delta_ms`, `observed_wall_ms`, `observed_elapsed_ms`, `boot_count`, `attribution`.
+- **`lock_pool_usage` (Materialized Aggregate):** Composite PK `(pool_key, cycle_key, package_name, android_user_serial)`, `used_ms`, `foreground_ms`, `visible_ms`, updated atomically inside the same Room transaction as `lock_usage_journal`.
+- **`lock_events` (Hash-Chained Audit Stream):** `event_id`, `rule_id` (`ON DELETE SET NULL`), `pool_key`, `event_type`, `package_name`, `android_user_serial`, `event_wall_ms`, `event_elapsed_ms`, `boot_count`, `actor`, `authorization_method` (`LOCAL_TOTP`, `RECOVERY_CODE`, `PARTNER_APPROVAL`, `DELAYED_BREAK_GLASS`, `GOAL_EARNED`, `SCHEDULED_UNLOCK`), `enforcement_tier`, `enforcement_result` (`REQUESTED`, `EXECUTED`, `VERIFIED_ACTIVE`, `REJECTED`, `UNSUPPORTED`, `PERMISSION_LOST`, `UNKNOWN`), `previous_event_hash`, `event_hash`.
+- **`totp_config` (Singleton `config_id = 1`):** `enabled`, `algorithm` (`SHA1`/`SHA256`), `digits`, `period_seconds`, Keystore-wrapped `encrypted_secret` + `encryption_iv` + `keystore_alias`, `key_security_level`, `last_accepted_step` (atomic replay guard), `failed_attempts`, `cooldown_until_elapsed_ms`, `cooldown_boot_count`, `key_invalidated`.
+- **`totp_recovery_codes`:** `recovery_id`, unique HMAC `code_hash`, `created_at_wall_ms`, `consumed_at_wall_ms`, `revoked`.
+
+### Extra Pass 7 Expansions & Break-Glass Policy
+- **Focus Contracts, Partner Approval Protocol** (signed single-use scope approvals), **Earn-Time System** (separate reward ledger), **Scheduled Auto-Unlocks** (DST-safe), **Multi-Window / PIP Attribution**, **Unlock Receipts**, **Rule Tamper Journal**, and **Focus Debt**.
+- **24h Break-Glass State Machine:** `REQUESTED → WAITING → (REBOOT DETECTED → conservative restart without trusting clock-forward jumps) → ELIGIBLE → COMPLETED`. Never erases historical usage.
+- **Honest Enforcement Boundaries:** `pm suspend --user 0` is verified (not assumed); ordinary `DeviceAdminReceiver` is *not* advertised as uninstall-proof protection.
+
+### Intelligence Expansion (`#114–#132`) & Subsystems
+- **New Modules:** `#114` Usage spikes + battery drain, `#115` Network handovers + app latency, `#116` Wakeup bursts + notifications, `#117` Thermal throttling + CPU workload, `#118` Storage churn + crashes, `#119` DNS anomalies + VPN transitions, `#120` Cellular degradation + battery, `#121` Permission changes + coverage, `#122` TOTP attempts + lockout changes, `#123` Package replacement + accounting continuity, `#124` Reboot + clock-integrity anomalies, `#125` Focus commitments + actual usage, `#126` Charger fingerprints + thermal, `#127` GNSS + cellular signal, `#128` Sensor availability + app lifecycle, `#129` DB growth + event volume, `#130` Enforcement degradation + policy compliance, `#131` Background restrictions + missed observations, `#132` Multi-window usage + attention attribution.
+- **5 Cross-Cutting Subsystems:** Device Reliability Graph, Digital Wellbeing Evidence Engine, Device Integrity Timeline, Measurement Confidence Engine, Self-Healing Collector Supervisor.
+
+### 7.1 Canonical Pass 7 Refinements (Final Audit Lock-In)
+- **Threat Model Levels (Shown in UI via Live Lock Strength Badge):**
+  - `L1 Impulse` (relaunch, reboot, reinstall game, change clock) → **Prevent**.
+  - `L2 Deliberate` (force-stop, revoke permissions, safe mode, clone app, second profile) → **Resist where Android allows, detect where possible**.
+  - `L3 Owner with computer` (ADB unsuspend, clear data, factory reset) → **Log when evidence survives; never claim prevention**.
+- **6 Mandatory Pre-Enforcement Fixes:**
+  1. **Single Monotonic Timer Primitive (`lock_timers`):** Persist `(scope_key, kind, state, remaining_ms, anchor_elapsed_ms, boot_count, anchor_network_ms)` checkpointed every 60s. Within one boot subtract `nowElapsed - anchorElapsedMs`; across reboot subtract only `nowElapsed` (proven powered-on time). Locks/break-glass use conservative bias; **unlock passes end on reboot**.
+  2. **Stranded-Suspension Journal (`lock_suspensions`):** Track `(user_serial, package_name, suspender, state, updated_at_ms)` (`com.android.shell` vs root — Android 11+ requires matching identity to lift). Verify real state via `ApplicationInfo.FLAG_SUSPENDED`. Provide **Release All OmniMonitor Locks** and display the `adb shell pm unsuspend` recovery command on the recovery sheet.
+  3. **Single `authorizeLoosening()` Gate:** Every entry point (UI, widget, receiver, Tasker, Web Companion, backup restore) routes loosening changes through one gate. Backup restore **merges** lock state (`max(used_ms)`, `max(last_accepted_step)`, longer lock, union events) so older backups never weaken locks.
+  4. **Room `MIGRATION_4_5` Cleanliness:** Omit SQL `CHECK` constraints and partial indexes so fresh and migrated Room schemas match identically under `MigrationTestHelper`. Add `lock_rule_members`, `lock_timers`, and `lock_suspensions`; use `package_name = '*'` / `user_serial = -1` for the pool's union-of-visible-intervals time.
+  5. **Trusted Time & Pinned `zone_id`:** Use `SystemClock.currentNetworkTimeClock()` (API 33+, guarded) → GNSS time → stored anchor + `elapsedRealtime`. Never shorten a lock or reset a cycle on wall-clock change alone.
+  6. **Safety & Deadlock Guards:** Refuse to add the authenticator app to any locked pool; offer **Partner Mode** (`FLAG_SECURE` enrollment), **Asymmetric Friction** (tightening instant, loosening delayed/OTP), **Drill Mode** (rehearse on a harmless app before Strict Mode), **10/5/1-min warnings + 2-min save grace**, **NFC/printed QR token**, **API 37 `MemoryLimiter` dual match** (`REASON_OTHER` + reason `17`), and optional **Device Owner (`dpm set-device-owner`)** as a separate `T2+` opt-in tier.
+- **RFC 6238 Test Vectors (SHA-1, `12345678901234567890`, 6 digits):** `T=59 → 287082`, `T=1111111109 → 081804`, `T=1234567890 → 005924`.
+- **Safe & Non-Interference Guarantee (Calls & Daily Essentials):**
+  - Dynamically resolve and **hard-block** from *every* lockout rule, overlay, Accessibility redirect, and `pm suspend`: default Dialer, In-Call UI / Telecom / Emergency dialer, SMS/Messaging, Launcher, Keyboard/IME, Settings, System UI, Package Installer, Permission Controller, WebView, active VPN, Device Admins, Accessibility services, Authenticator app, Shizuku, and OmniMonitor.
+  - **Auto-Yield During Calls:** Whenever `CALL_STATE_RINGING` or `CALL_STATE_OFFHOOK` is active, immediately hide any lock overlay/prompt so incoming and outgoing calls are never blocked or delayed.
+  - **Daily Essentials Untouched:** Clock/Alarms, Camera, Maps/Navigation, Calendar, and Banking/UPI/2FA apps are never auto-added to any pool.
+- **Browser & Web-Game Bypass Resistance:**
+  - **Gaming Domain Pack in `LocalFirewallVpnService`:** Optional DNS blocklist toggle (`poki.com`, `crazygames.com`, `now.gg`, `krunker.io`, cloud-gaming hosts) that activates automatically when the Games pool is exhausted. *(Honest limit: in-browser DoH can bypass UDP/53 interception in a block-only VPN, and Android allows one active VPN.)*
+  - **Opt-In Browser Address-Bar Watcher (`T1` Accessibility):** Inspects only the URL bar node of supported browsers (Chrome, Brave, Firefox, Edge — never page content or passwords) to trigger the Lock/OTP screen on blocked game domains, including Incognito tabs.
+  - **Cloud-Gaming & Mini-Game Presets:** One-tap presets to add cloud-gaming apps, emulators, or mini-game hosts into the Games pool while keeping your main browser available for everyday use.
+  - **PWA / WebAPK & Instant Play Matching:** Match standalone browser-installed game WebAPKs/Custom Tab wrappers and Play Store *"Try Now"* instant games by package/intent metadata and origin label so they count toward the Games pool.
+- **Session Polish, Notifications & Clear Lock Feedback:**
+  - **Locked-Game Notification Suppression & Clean Stop:** Use `NotificationListenerService` to snooze/cancel notifications from locked games until reset or unlock (never touching calls/messages/essentials), with optional Shizuku `am force-stop` after a one-time 2-min save grace before `pm suspend`.
+  - **All-Visible-Windows Lock Check & PiP Control:** Inspect all visible windows (split-screen, freeform, PiP) rather than only the top focused package, optionally set `PICTURE_IN_PICTURE` app-op to `ignore` via Shizuku while locked (restored on unlock), and always show the exact trigger reason, next reset time, and remaining cooldown/break-glass status.
+- **Audited Hardening Rules (Pass 7 Additions):**
+  - **PiP App-Op Journal:** Before changing `PICTURE_IN_PICTURE` app-op via Shizuku, journal the exact prior mode (`default`/`allow`/`ignore`) alongside `lock_suspensions`; restore the exact prior mode on unlock and include restoration in **Release All OmniMonitor Locks** and the ADB recovery sheet.
+  - **Durable Save-Grace & Continuous-Session Cooldown:** Key the one-time 2-min save grace to `(ruleId, cycleKey)` (pinned `zone_id` + trusted time, checkpointed, never reset on `MY_PACKAGE_REPLACED` or reboot). Add a 3–5 min gap-forgiveness window to optional max continuous-session timers so quick close/reopen cannot reset them; persist cooldowns in `lock_timers`.
+  - **Screen-Off, Keyguard & DND Honesty:** Pause open segments immediately on `!PowerManager.isInteractive()` or `KeyguardManager.isKeyguardLocked()` (plus calls) and reconcile with `UsageStatsManager`. Check `NotificationManager.getCurrentInterruptionFilter()` when firing 10/5/1-min warnings; use a non-focusable overlay pill if armed, else log `WARNING_SUPPRESSED`.
+  - **Notification Snooze & Opt-In `am force-stop`:** Prefer `snoozeNotification` over destructive `cancelNotification`, re-apply on `onListenerConnected()` for locked non-protected packages, gate `am force-stop` behind explicit opt-in after grace expires, and log `FORCE_STOPPED` in `lock_events`.
+  - **PWA / Instant Play Honesty:** Treat WebAPK (`org.chromium.webapk.*`) and Play Store Instant Apps matching as best-effort heuristics with user confirmation; never auto-lock Chrome or `com.google.android.gms`.
+  - **Custom Reset Hour, Rollover & Rest-Day Pass:** Pin `(zone_id, reset_hour)` on the rule; treat earlier cycle resets or enabling rollover (default: **no rollover**; if enabled, capped) as loosening via `authorizeLoosening()`, and test 23h/25h DST days. Make rest-day/vacation/sick-day passes bounded, single-use, OTP/partner/break-glass gated, and logged without altering rule limits.
+  - **Clock-Skew Hint, Profiles & Silent-Failure Alert:** On pairing/failure, compare `SystemClock.currentNetworkTimeClock()` (API 33+) and adjacent steps (`±1`) to hint at clock drift without widening validation past `±1`. Surface `COVERAGE_LIMITED` (*"This profile only"*) for OEM App Clones / Secure Folder / Work Profiles at `T0`. Alert via `MonitorRuntime` heartbeat + `ApplicationExitInfo` + periodic WorkManager check when Accessibility or Usage Access drops (`PROTECTION_DEGRADED`).
+  - **Partner Digest & QS Tile/Widget:** Scope Partner Mode exports strictly to `lock_events` + `lock_pool_usage` aggregates for pool members with preview and CSV formula neutralization. Refresh QS tiles/widgets on `onStartListening()`, show `STALE` age, use `PendingIntent` on API 34+, and require `unlockAndRun` for anything beyond read-only status or tightening.
+- **Execution Order (Reordered — Game Lockout & Anti-Reinstall First):**
+  1. **Sprint A2 Verification & Commit** (finish paused build/test verification on Moto G34 5G).
+  2. **Pass 7A — Game Lockout Mechanics & TOTP (ASAP):** `MIGRATION_4_5` (`lock_rules`, `lock_rule_members`, `lock_pool_usage`, `lock_events`, `lock_timers`, `lock_suspensions`, `totp_config`, `totp_recovery_codes`), `authorizeLoosening()` gate, union pooled Games budget (`('*', -1)`, `CATEGORY_GAME` + manual overrides, pinned `zone_id`), `T1` overlay/Accessibility + `T2` `pm suspend` journal & recovery sheet, Keystore-wrapped RFC 6238 TOTP (with exact vector tests, replay/brute-force guards, timed passes, Asymmetric Friction, Drill Mode, 10/5/1-min warnings).
+  3. **Pass 7B — Uninstall / Reinstall Bypass Resistance (Immediately Next):** `(user_serial, package_name, signer_sha256)` identity tracking, startup/reboot full diff + runtime `ACTION_PACKAGE_*` receiver + `getChangedPackages()`, instant re-lock/re-suspend on reinstall preserving `lock_pool_usage` (`REINSTALLED_WHILE_LOCKED`), opt-in `T1` Device Admin (`BIND_DEVICE_ADMIN`) friction, and recovery-tested `T2+` Device Owner path.
+  4. **Remaining Sprints:** `B1 → B2 → C1 → C2 → C3` → **Depth Passes 1–6 & 8**.
+  - Do not enable Strict Mode until recovery passes on Moto G34 5G.

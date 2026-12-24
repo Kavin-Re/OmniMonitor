@@ -6,6 +6,7 @@ import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -157,6 +158,8 @@ fun ScreenTimeScreen(state: OmniUiState) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     KeyValueRow("Total Screen Time (24h)", FormatUtils.formatDuration(st.totalScreenTimeMs))
                     KeyValueRow("Active Apps", st.apps.size.toString())
+                    KeyValueRow("Own Standby Bucket (T0)", st.ownStandbyBucket)
+                    KeyValueRow("Unused Apps (30d+)", st.unusedApps30d.size.toString())
                 }
             }
         }
@@ -405,7 +408,10 @@ fun BatteryScreen(state: OmniUiState) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PrivacyScreen(state: OmniUiState) {
+fun PrivacyScreen(
+    state: OmniUiState,
+    onOpenDossier: (String) -> Unit = {}
+) {
     var query by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("USER") }
 
@@ -445,7 +451,11 @@ fun PrivacyScreen(state: OmniUiState) {
             }
         }
         items(filtered) { report ->
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenDossier(report.packageName) }
+            ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     KeyValueRow(
                         report.appName,

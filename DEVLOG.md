@@ -287,3 +287,11 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `DataPlanBurnRate.kt` (burn-rate MB/day, 30-day projection, estimated days on quota) in `DataPlanScreen`.
 - Added Timeline Notes (`addTimelineNote`) in `TimelineScreen` and automatic `ChargeSessionEntity` / `SignalDeadzoneEntity` recording in `OmniViewModel`.
 - Added `DataPlanBurnRateTest.kt` and updated `MigrationIntegrityTest.kt`; `./gradlew testDebugUnitTest assembleDebug` passed and verified on Moto G34 5G (`user_version = 4`, zero crashes).
+
+### 32. Sprint A2 — App Dossier, Storage Forecast & T0 Standby Bucket
+- Implemented `AppDossierScreen` (`Flow<CapabilityResult>` per section + drain attribution), `StorageForecast.kt`, T0 `appStandbyBucket`, Unused Apps (30d+), `StorageForecastTest.kt`, and `AppDossierTest.kt`.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+- Moto G34 5G not attached during verification (`adb devices` empty); queued in `PENDING DEVICE VERIFY`.
+
+## PENDING DEVICE VERIFY
+- [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check

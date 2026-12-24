@@ -42,6 +42,7 @@ import com.omnimonitor.app.core.MonitorCategory
 import com.omnimonitor.app.core.OmniViewModel
 import com.omnimonitor.app.core.diagnostics.CapabilityState
 import com.omnimonitor.app.feature.dataplan.DataPlanScreen
+import com.omnimonitor.app.feature.dossier.AppDossierScreen
 import com.omnimonitor.app.feature.forensics.ForensicsScreen
 import com.omnimonitor.app.feature.hotspot.HotspotScreen
 import com.omnimonitor.app.feature.search.CommandPaletteDialog
@@ -272,7 +273,16 @@ fun OmniMonitorApp(viewModel: OmniViewModel = viewModel()) {
             }
             composable(MonitorCategory.CPU_RAM.route) { CpuRamScreen(uiState) }
             composable(MonitorCategory.BATTERY.route) { BatteryScreen(uiState) }
-            composable(MonitorCategory.PRIVACY.route) { PrivacyScreen(uiState) }
+            composable(MonitorCategory.PRIVACY.route) {
+                PrivacyScreen(
+                    state = uiState,
+                    onOpenDossier = { pkg -> navController.navigate("dossier/$pkg") }
+                )
+            }
+            composable("dossier/{packageName}") { entry ->
+                val pkg = entry.arguments?.getString("packageName") ?: ""
+                AppDossierScreen(packageName = pkg, state = uiState)
+            }
             composable(MonitorCategory.FIREWALL.route) {
                 FirewallScreen(
                     state = uiState,
