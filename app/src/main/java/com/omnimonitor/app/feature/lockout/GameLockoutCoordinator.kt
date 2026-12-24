@@ -87,7 +87,60 @@ object GameLockoutCoordinator {
         enabled = false
     )
 
+    fun loadPersistedState(context: Context) {
+        val prefs = context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE)
+        sleepSchedule = sleepSchedule.copy(enabled = prefs.getBoolean("sleep_enabled", false))
+        studySchedule = studySchedule.copy(enabled = prefs.getBoolean("study_enabled", false))
+        continuousSessionMs = prefs.getLong("continuous_session_ms", 0L)
+        lastGameActiveElapsedMs = prefs.getLong("last_game_active_elapsed_ms", 0L)
+    }
+
+    fun setScheduleEnabled(context: Context, scheduleId: String, enabled: Boolean) {
+        val prefs = context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE)
+        if (scheduleId == "sleep") {
+            sleepSchedule = sleepSchedule.copy(enabled = enabled)
+            prefs.edit().putBoolean("sleep_enabled", enabled).apply()
+        } else if (scheduleId == "study") {
+            studySchedule = studySchedule.copy(enabled = enabled)
+            prefs.edit().putBoolean("study_enabled", enabled).apply()
+        }
+    }
+
+    fun startEnforcementService(context: Context) {
+        val intent = Intent(context, com.omnimonitor.app.core.monitoring.LiveMonitorService::class.java)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+    }
+
+    suspend fun createCustomRule(context: Context, name: String, dailyBudgetMinutes: Int): LockRuleEntity {
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val id = "custom_${System.currentTimeMillis()}"
+        val rule = LockRuleEntity(
+            ruleId = id,
+            name = name.trim().ifBlank { "Custom Rule" },
+            isPoolRule = true,
+            dailyBudgetMs = dailyBudgetMinutes.coerceAtLeast(0) * 60_000L,
+            maxSessionMs = 0L,
+            cooldownMinutes = 0,
+            gapForgivenessMs = 240_000L,
+            zoneId = ZoneId.systemDefault().id,
+            resetHour = 4,
+            rolloverEnabled = false,
+            enabled = true,
+            strictMode = false,
+            updatedAtUtc = TrustedTimeClock.now().trustedUtcMs
+        )
+        dao.upsertRule(rule)
+        return rule
+    }
+
     suspend fun ensureDefaultGamesPool(context: Context): LockRuleEntity {
+        loadPersistedState(context)
         val dao = AppDatabase.getInstance(context).lockDao()
         val existing = dao.getRule(DEFAULT_GAMES_POOL_ID)
         if (existing != null) return existing
@@ -205,6 +258,7 @@ object GameLockoutCoordinator {
      * and enforces T1/T2 locks when budget or session limits are reached.
      */
     suspend fun tickEnforcement(context: Context) {
+        loadPersistedState(context)
         val db = AppDatabase.getInstance(context)
         val dao = db.lockDao()
         val enabledRules = dao.getEnabledRules()
@@ -352,6 +406,10 @@ object GameLockoutCoordinator {
             }
         }
         lastObservedForegroundPkg = foregroundPkg
+        context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE).edit()
+            .putLong("continuous_session_ms", continuousSessionMs)
+            .putLong("last_game_active_elapsed_ms", lastGameActiveElapsedMs)
+            .apply()
         NotificationSnoozeRegistry.snoozedPackages = snoozedSet
     }
 
@@ -400,11 +458,12 @@ object GameLockoutCoordinator {
             )
             LockoutEnforcer.forceStopAfterGrace(dao, ruleId, packageName, userSerial, "runtime", ShizukuShellExecutor)
         } else if (Settings.canDrawOverlays(context)) {
-            // T1 fallback: redirect to OmniMonitor LockoutScreen
-            val intent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("navigate_to", "lockout")
-                putExtra("locked_package", packageName)
+            // T1 fallback: launch dedicated full-screen LockedAppActivity blocker
+            val intent = Intent(context, LockedAppActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(LockedAppActivity.EXTRA_RULE_ID, ruleId)
+                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
+                putExtra(LockedAppActivity.EXTRA_REASON, "Budget or schedule limit reached")
             }
             runCatching { context.startActivity(intent) }
         }

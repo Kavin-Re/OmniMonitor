@@ -63,6 +63,7 @@ fun LockoutRoute(
     val events by dao.observeLockEvents(30).collectAsState(initial = emptyList())
     val firewallState by LocalFirewallVpnService.state.collectAsState()
     val liveBanner by GameLockoutCoordinator.liveBanner.collectAsState()
+    val liveServiceRunning by com.omnimonitor.app.core.monitoring.LiveMonitorService.isRunning.collectAsState()
 
     var discoveredGames by remember { mutableStateOf<List<DiscoveredGameApp>>(emptyList()) }
     var activeSuspensions by remember { mutableStateOf<List<LockSuspensionEntity>>(emptyList()) }
@@ -77,6 +78,8 @@ fun LockoutRoute(
     var manualPkgInput by remember { mutableStateOf("") }
     var sleepEnabled by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.enabled) }
     var studyEnabled by remember { mutableStateOf(GameLockoutCoordinator.studySchedule.enabled) }
+    var customRuleName by remember { mutableStateOf("") }
+    var customRuleMins by remember { mutableStateOf("30") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     suspend fun refreshState() {
@@ -126,6 +129,35 @@ fun LockoutRoute(
                 }
             },
             headerContent = {
+                // Readiness & Live Polling Status
+                if (!usageAccessGranted || !liveServiceRunning) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Enforcement Readiness", fontWeight = FontWeight.Bold)
+                            if (!usageAccessGranted) {
+                                Text("Usage Access is required to track game foreground time.", style = MaterialTheme.typography.bodySmall)
+                                OutlinedButton(onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }) {
+                                    Text("Grant Usage Access")
+                                }
+                            }
+                            if (!liveServiceRunning) {
+                                Text("Live 1.5s monitor is stopped (background checks run every 15m).", style = MaterialTheme.typography.bodySmall)
+                                Button(onClick = {
+                                    GameLockoutCoordinator.startEnforcementService(context)
+                                    statusMessage = "Started Live 1.5s Enforcement Service."
+                                }) {
+                                    Text("Start Live 1.5s Guard")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (liveBanner != null) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -162,7 +194,8 @@ fun LockoutRoute(
                                             val preCheck = LockPolicyEngine.authorizeLoosening(mainRule, proposed, authGranted = false)
                                             if (preCheck is PolicyMutationResult.Allowed) {
                                                 withContext(Dispatchers.IO) { dao.upsertRule(preCheck.rule) }
-                                                statusMessage = if (wantEnabled) "Games Pool enabled." else "Games Pool paused."
+                                                if (wantEnabled) GameLockoutCoordinator.startEnforcementService(context)
+                                                statusMessage = if (wantEnabled) "Games Pool enabled + Live Guard started." else "Games Pool paused."
                                                 refreshState()
                                             } else {
                                                 val challenge = withContext(Dispatchers.IO) {
@@ -251,7 +284,7 @@ fun LockoutRoute(
                                     checked = sleepEnabled,
                                     onCheckedChange = { on ->
                                         sleepEnabled = on
-                                        GameLockoutCoordinator.sleepSchedule = GameLockoutCoordinator.sleepSchedule.copy(enabled = on)
+                                        GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
                                     }
                                 )
                             }
@@ -266,7 +299,7 @@ fun LockoutRoute(
                                     checked = studyEnabled,
                                     onCheckedChange = { on ->
                                         studyEnabled = on
-                                        GameLockoutCoordinator.studySchedule = GameLockoutCoordinator.studySchedule.copy(enabled = on)
+                                        GameLockoutCoordinator.setScheduleEnabled(context, "study", on)
                                     }
                                 )
                             }
@@ -367,8 +400,27 @@ fun LockoutRoute(
                         }
 
                         if (!partnerMode && setupSecretBase32 != null) {
+                            val otpUri = TotpEngine.buildOtpAuthUri("User", "OmniMonitor", setupSecretBase32!!)
                             Text("Secret (shown once): $setupSecretBase32", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                             Text("Recovery codes: ${setupRecoveryCodes.joinToString(", ")}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("OmniMonitor TOTP URI", otpUri))
+                                    statusMessage = "Copied otpauth:// URI to clipboard."
+                                }) {
+                                    Text("Copy URI")
+                                }
+                                OutlinedButton(onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(otpUri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }.onFailure {
+                                        statusMessage = "No authenticator app found; copy the URI/secret manually."
+                                    }
+                                }) {
+                                    Text("Open Authenticator")
+                                }
+                            }
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -418,6 +470,42 @@ fun LockoutRoute(
                                 statusMessage = "Partner Digest CSV (${csv.lines().size - 1} rows) ready."
                             }) {
                                 Text("Digest CSV")
+                            }
+                        }
+                    }
+                }
+
+                // Create Custom Rule
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Create Custom Rule", fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = customRuleName,
+                                onValueChange = { customRuleName = it },
+                                label = { Text("Rule Name (e.g. Social)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = customRuleMins,
+                                onValueChange = { customRuleMins = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Min/day") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.5f)
+                            )
+                            Button(onClick = {
+                                val mins = customRuleMins.toIntOrNull() ?: 30
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        GameLockoutCoordinator.createCustomRule(context, customRuleName, mins)
+                                    }
+                                    customRuleName = ""
+                                    statusMessage = "Created custom rule ($mins m/day)."
+                                    refreshState()
+                                }
+                            }) {
+                                Text("Create")
                             }
                         }
                     }

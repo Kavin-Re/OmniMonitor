@@ -385,3 +385,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - **Cycle 4 (`d39d6de`):** Added `ScheduleAndBurstEngine.kt` (overnight Sleep `22:30–06:30`, Study `09:00–12:00`, 6-launches-in-15m burst cap) + schedule toggles & manual package add UI in `LockoutScreen.kt`; added `ScheduleAndBurstTest.kt`.
 - **Cycle 5 (`1731461`):** Added `DnsNxdomainBuilder.kt` (synthesizing IPv4/UDP/DNS `NXDOMAIN` replies in `LocalFirewallVpnService.kt` for blocked gaming/tracker queries) and `reconcileChangedPackages()` (`getChangedPackages()`) checkpoint in `GameLockoutCoordinator.kt` + `TelemetryWorker.kt`; added `DnsNxdomainAndSyncTest.kt`.
 - **Cycle 6:** Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors). Installed on Moto G34 5G (`ZA222KLZL3`), launched `navigate_to=lockout`, verified `user_version = 5`, `lock_rules` (`games_pool_default`), `member_count = 2` (`CATEGORY_GAME` auto-synced), and zero crashes in `logcat`.
+
+### 50. Game Lockout UX Completeness & T1 Blocker Activity
+- Added `LockedAppActivity.kt` (full-screen `FLAG_SECURE` T1 blocker showing restricted package/reason, inline 15m TOTP/Recovery Code unlock, and Go Home button; registered with `exported="false"` in `AndroidManifest.xml`).
+- Persisted `sleep_enabled`, `study_enabled`, `continuous_session_ms`, and `last_game_active_elapsed_ms` in `SharedPreferences("omnimonitor_lock_state")`, added `startEnforcementService()` auto-start when enabling Games Pool, and `createCustomRule()` in `GameLockoutCoordinator.kt`.
+- Added Enforcement Readiness banner (one-tap Grant Usage Access & Start Live 1.5s Guard), Copy `otpauth://` URI + Open Authenticator buttons, and Create Custom Rule card in `LockoutScreen.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and Moto G34 5G (`ZA222KLZL3`) install + `LockoutRoute` launch with zero crashes.
