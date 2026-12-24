@@ -313,9 +313,15 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Wired `NotificationSnoozeRegistry` + `onListenerConnected()` into `NotificationHistoryService.kt` and `gamingDomainPackEnabled` into `LocalFirewallVpnService.kt`.
 - Added `SessionEnforcementTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 37. Pass 7A Slice E — RFC 6238 TOTP, Recovery Codes, Partner Mode, QS Tile & Recovery UI
+- Added `TotpEngine.kt` (Keystore AES-GCM wrapped secret, RFC 6238 SHA-1/SHA-256 passing exact test vectors `287082`/`081804`/`005924`, global replay guard, escalating brute-force lockout, ±1 step clock-skew hint, single-use 80-bit salted SHA-256 recovery codes).
+- Added `TimedPassAndFriction.kt` (bounded timed passes, 24h break-glass, Asymmetric Friction 10s hold + typed phrase + TOTP), `PartnerDigestExporter.kt` (privacy-minimal CSV with formula neutralization), `LockoutTileService.kt` (`PendingIntent` on API 34+ + `unlockAndRun`), and `LockoutScreen.kt` (Drill Mode, Partner Mode `FLAG_SECURE`, Release All OmniMonitor Locks, ADB Recovery Sheet).
+- Registered `LockoutTileService` in `AndroidManifest.xml` and added `TotpEngineTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
 - [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
 - [ ] Pass 7A Slice B (`LockPolicyEngine`, `TrustedTimeClock`, `GameClassifier`) — device clock/category verification
 - [ ] Pass 7A Slice C (`ProtectedPackageGuard` dynamic role/IME/admin/accessibility collection) — Moto G34 5G verification
 - [ ] Pass 7A Slice D (`SessionEnforcementEngine`, `pm suspend` journal, PiP app-op restore, Notification snooze) — Moto G34 5G verification
+- [ ] Pass 7A Slice E (`LockoutScreen`, `Release All OmniMonitor Locks`, ADB Recovery Sheet, `LockoutTileService`, `FLAG_SECURE`) — Moto G34 5G verification before enabling Strict Mode

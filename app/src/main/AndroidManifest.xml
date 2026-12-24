@@ -91,6 +91,18 @@
                 android:value="user_initiated_live_network_and_battery_telemetry" />
         </service>
 
+        <!-- Lockout Quick Settings Tile -->
+        <service
+            android:name=".feature.lockout.LockoutTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_lock_lock"
+            android:label="Game Lock"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Home-Screen Summary Widget -->
         <receiver
             android:name=".widget.OmniWidgetProvider"
