@@ -164,6 +164,17 @@ object ParentCommandEngine {
         prefs.edit().putStringSet("consumed_pair_offers", next).apply()
     }
 
+    fun getPeerCertFingerprint(context: Context): String? {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("peer_cert_sha256", null)
+    }
+
+    fun setPeerCertFingerprint(context: Context, sha256Hex: String?) {
+        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (sha256Hex.isNullOrBlank()) edit.remove("peer_cert_sha256")
+        else edit.putString("peer_cert_sha256", sha256Hex.trim().lowercase())
+        edit.apply()
+    }
+
     fun signCommand(
         secretBytes: ByteArray,
         type: ParentCommandType,

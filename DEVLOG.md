@@ -508,3 +508,9 @@ PENDING DEVICE VERIFY:
 - Replaced all user-visible `"Child"` / `"Adult"` / `"Guardian"` strings with respectful, reactance-free labels (`Family sync`, `Primary Phone`, `Personal`, `FAMILY PLAN • Paired Phone`, `Protected by Focus Guard`, `Scan & Join`, `Time Request QR`, `Pass Code`, `Device Protection`, `Enable Guard`) across `DashboardScreen.kt`, `CommandPaletteSheet.kt`, `LockoutScreen.kt`, `LockedAppActivity.kt`, `GameLockoutCoordinator.kt`, and `QrPairingAndCommandHandler.kt`.
 - Preserved all internal enum/preference names (`CHILD_MANAGED`, `omni_child_space`, `OMNI_PAIR1`, `OMNI_REQ1`, `OMNI_STAT1`) so saved state and pairing remain intact.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 69. Slice 2 — Home-Wi-Fi P2P Auto-Sync (TLS 1.3 + NsdManager)
+- Upgraded `FamilyTrustAndPairing.kt`, `ParentCommandEngine.kt`, and `QrPairingAndCommandHandler.kt` to embed & pin the 64-char SHA-256 TLS certificate fingerprint (`certFp`) as an optional 6th field in `OMNI_PAIR1`, while preserving backward compatibility with 5-field offers.
+- Implemented `P2pSyncProtocol` (bounded `OMNI_FRAME_V1` framing, max 16 tokens / 16 KB), `P2pSyncQueue` (offline-first outbound queue), `AndroidKeyStore` EC P-256 TLS 1.3 `SSLServerSocket` + `NsdManager.registerService` (`_omnimonitor._tcp.` with `pairId` metadata), `registerServiceInfoCallback` (API 34+) / queued `resolveService` (API < 34), and pinned TLS 1.3 client transport in `WifiP2pSyncManager.kt`.
+- Wired `P2pSyncQueue` + `startSyncSession` into `LockoutScreen.kt` and `ChildMySpaceScreen.kt` (`Searching home Wi-Fi…` → `Connected & encrypted` → `Synced just now` / `Offline QR ready`).
+- Added `WifiP2pSyncTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

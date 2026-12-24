@@ -4,78 +4,461 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import com.omnimonitor.app.core.database.AppDatabase
+import kotlinx.coroutines.runBlocking
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.InetAddress
+import java.security.KeyPairGenerator
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import javax.security.auth.x500.X500Principal
 
 enum class P2pSyncState {
     IDLE,
     DISCOVERING,
-    PEER_FOUND,
+    CONNECTED_ENCRYPTED,
+    SYNCED,
     OFFLINE_FALLBACK
 }
 
+data class P2pEnvelope(
+    val pairId: String,
+    val tokens: List<String>
+)
+
 /**
- * Section 11 P4: Optional home-Wi-Fi P2P sync via NsdManager + WifiManager.MulticastLock
- * with pinned TLS 1.3 certificate fingerprint verification and clean offline fallback.
+ * Pure-Kotlin bounded frame encoder/decoder for home-Wi-Fi P2P sync.
+ */
+object P2pSyncProtocol {
+    const val HEADER = "OMNI_FRAME_V1"
+    const val MAX_TOKENS = 16
+    const val MAX_FRAME_BYTES = 16_384
+
+    fun encode(pairId: String, tokens: List<String>): String {
+        val safePair = ParentCommandEngine.sanitizeRuleId(pairId)
+        val clipped = tokens.take(MAX_TOKENS).map { it.replace("\n", "").replace("\r", "").trim() }.filter { it.isNotEmpty() }
+        val sb = StringBuilder()
+        sb.append("$HEADER|$safePair|${clipped.size}\n")
+        clipped.forEach { sb.append(it).append('\n') }
+        return sb.toString()
+    }
+
+    fun decode(raw: String): P2pEnvelope? {
+        if (raw.length > MAX_FRAME_BYTES) return null
+        val lines = raw.trimEnd('\r', '\n').split('\n')
+        if (lines.isEmpty()) return null
+        val hdr = lines[0].split('|')
+        if (hdr.size != 3 || hdr[0] != HEADER) return null
+        val pairId = hdr[1]
+        val count = hdr[2].toIntOrNull()?.takeIf { it in 0..MAX_TOKENS } ?: return null
+        if (lines.size - 1 != count) return null
+        val tokens = lines.drop(1).map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.size != count) return null
+        return P2pEnvelope(pairId, tokens)
+    }
+}
+
+/**
+ * Persistent outbound queue for offline-first Family sync (auto-flushes when Wi-Fi peer connects).
+ */
+object P2pSyncQueue {
+    private const val PREFS = "omni_p2p_queue"
+
+    fun enqueue(context: Context, token: String) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val list = peekAll(context).toMutableList()
+        if (token !in list) {
+            if (list.size >= P2pSyncProtocol.MAX_TOKENS) list.removeAt(0)
+            list.add(token)
+            prefs.edit().putString("queued_lines", list.joinToString("\n")).apply()
+        }
+    }
+
+    fun peekAll(context: Context): List<String> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("queued_lines", "") ?: ""
+        return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("queued_lines").apply()
+    }
+}
+
+/**
+ * Section 11 P4 / Slice 2: Ephemeral/Keystore-backed TLS 1.3 + NsdManager home-Wi-Fi P2P auto-sync.
  */
 class WifiP2pSyncManager(private val context: Context) {
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private var multicastLock: WifiManager.MulticastLock? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var registrationListener: NsdManager.RegistrationListener? = null
+    private var registeredServiceName: String? = null
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var isResolving = false
+    private val activeInfoCallbacks = mutableListOf<Any>()
 
-    fun startDiscovery(
-        onState: (P2pSyncState, String) -> Unit
+    private val running = AtomicBoolean(false)
+    private var serverSocket: SSLServerSocket? = null
+    private var executor = Executors.newCachedThreadPool()
+
+    fun startSyncSession(
+        onState: (P2pSyncState, String) -> Unit,
+        onStatusUpdated: (String) -> Unit = {}
     ) {
         val nsdMgr = nsd ?: run {
-            onState(P2pSyncState.OFFLINE_FALLBACK, "NsdManager unavailable — use offline QR/token sync")
+            onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready (NSD unavailable)")
             return
         }
+        if (running.getAndSet(true)) return
+        if (executor.isShutdown) executor = Executors.newCachedThreadPool()
+
+        val pairId = ParentCommandEngine.getPairId(context)
+        val sslServerCtx = createServerTls13Context()
+        if (sslServerCtx == null) {
+            running.set(false)
+            onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready (TLS init unavailable)")
+            return
+        }
+
+        // 1. Start bounded TLS 1.3 ServerSocket on ephemeral port
+        val server = runCatching {
+            (sslServerCtx.serverSocketFactory.createServerSocket(0) as SSLServerSocket).apply {
+                enabledProtocols = arrayOf("TLSv1.3", "TLSv1.2").filter { it in supportedProtocols }.toTypedArray()
+                soTimeout = 2_000
+            }
+        }.getOrNull()
+
+        if (server == null) {
+            running.set(false)
+            onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready (socket unavailable)")
+            return
+        }
+        serverSocket = server
+        val localPort = server.localPort
+
+        executor.execute {
+            while (running.get() && !server.isClosed) {
+                val client = runCatching { server.accept() as SSLSocket }.getOrNull() ?: continue
+                executor.execute { handleIncomingPeer(client, pairId, onState, onStatusUpdated) }
+            }
+        }
+
+        // 2. Register _omnimonitor._tcp. with pairId metadata + acquire MulticastLock + discover peers
         runCatching {
             multicastLock = wifi?.createMulticastLock("omni_p2p_nsd")?.apply {
                 setReferenceCounted(false)
                 acquire()
             }
-            val listener = object : NsdManager.DiscoveryListener {
+            val regInfo = NsdServiceInfo().apply {
+                serviceName = "Omni-$pairId-${(System.currentTimeMillis() % 10_000)}"
+                serviceType = SERVICE_TYPE
+                port = localPort
+                setAttribute("pairId", pairId)
+            }
+            val regListener = object : NsdManager.RegistrationListener {
+                override fun onServiceRegistered(info: NsdServiceInfo) {
+                    registeredServiceName = info.serviceName
+                }
+                override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                override fun onServiceUnregistered(arg0: NsdServiceInfo) {}
+                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+            }
+            registrationListener = regListener
+            nsdMgr.registerService(regInfo, NsdManager.PROTOCOL_DNS_SD, regListener)
+
+            val discListener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) {
-                    onState(P2pSyncState.DISCOVERING, "Searching home Wi-Fi for paired OmniMonitor…")
+                    onState(P2pSyncState.DISCOVERING, "Searching home Wi-Fi…")
                 }
 
                 override fun onServiceFound(service: NsdServiceInfo) {
-                    if (service.serviceType.contains("_omnimonitor")) {
-                        onState(P2pSyncState.PEER_FOUND, "Found ${service.serviceName} on local Wi-Fi")
-                    }
+                    if (!service.serviceType.contains("_omnimonitor")) return
+                    if (service.serviceName == registeredServiceName) return
+                    resolvePeer(nsdMgr, service, pairId, onState, onStatusUpdated)
                 }
 
                 override fun onServiceLost(service: NsdServiceInfo) {}
                 override fun onDiscoveryStopped(serviceType: String) {}
                 override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    onState(P2pSyncState.OFFLINE_FALLBACK, "Wi-Fi discovery unavailable ($errorCode) — offline token ready")
+                    onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready (Wi-Fi discovery $errorCode)")
                 }
-
                 override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             }
-            discoveryListener = listener
-            nsdMgr.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+            discoveryListener = discListener
+            nsdMgr.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discListener)
         }.onFailure {
-            onState(P2pSyncState.OFFLINE_FALLBACK, "Offline token fallback active")
+            onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready")
+        }
+    }
+
+    private fun resolvePeer(
+        nsdMgr: NsdManager,
+        service: NsdServiceInfo,
+        localPairId: String,
+        onState: (P2pSyncState, String) -> Unit,
+        onStatusUpdated: (String) -> Unit
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val cb = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
+                override fun onServiceUpdated(info: NsdServiceInfo) {
+                    val host = info.hostAddresses.firstOrNull() ?: return
+                    val peerPair = info.attributes["pairId"]?.let { String(it, Charsets.UTF_8) }
+                    if (peerPair == null || peerPair == localPairId) {
+                        runCatching { nsdMgr.unregisterServiceInfoCallback(this) }
+                        connectAndSync(host, info.port, localPairId, onState, onStatusUpdated)
+                    }
+                }
+                override fun onServiceLost() {}
+                override fun onServiceInfoCallbackUnregistered() {}
+            }
+            activeInfoCallbacks.add(cb)
+            nsdMgr.registerServiceInfoCallback(service, executor, cb)
+        } else {
+            synchronized(resolveQueue) {
+                resolveQueue.addLast(service)
+                if (!isResolving) {
+                    drainResolveQueue(nsdMgr, localPairId, onState, onStatusUpdated)
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun drainResolveQueue(
+        nsdMgr: NsdManager,
+        localPairId: String,
+        onState: (P2pSyncState, String) -> Unit,
+        onStatusUpdated: (String) -> Unit
+    ) {
+        val next = synchronized(resolveQueue) {
+            if (resolveQueue.isEmpty()) {
+                isResolving = false
+                return
+            }
+            isResolving = true
+            resolveQueue.removeFirst()
+        }
+        nsdMgr.resolveService(next, object : NsdManager.ResolveListener {
+            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                drainResolveQueue(nsdMgr, localPairId, onState, onStatusUpdated)
+            }
+
+            override fun onServiceResolved(info: NsdServiceInfo) {
+                val host = info.host
+                val peerPair = info.attributes["pairId"]?.let { String(it, Charsets.UTF_8) }
+                if (host != null && (peerPair == null || peerPair == localPairId)) {
+                    connectAndSync(host, info.port, localPairId, onState, onStatusUpdated)
+                }
+                drainResolveQueue(nsdMgr, localPairId, onState, onStatusUpdated)
+            }
+        })
+    }
+
+    private fun connectAndSync(
+        host: InetAddress,
+        port: Int,
+        pairId: String,
+        onState: (P2pSyncState, String) -> Unit,
+        onStatusUpdated: (String) -> Unit
+    ) {
+        executor.execute {
+            runCatching {
+                val expectedFp = ParentCommandEngine.getPeerCertFingerprint(context)
+                val sslCtx = if (!expectedFp.isNullOrBlank()) {
+                    createPinnedTls13Context(expectedFp)
+                } else {
+                    // Fallback when paired via legacy 5-field QR: TLS 1.3 transport + strict HMAC token verification
+                    createTransportTls13Context()
+                }
+                val socket = (sslCtx.socketFactory.createSocket() as SSLSocket).apply {
+                    connect(java.net.InetSocketAddress(host, port), 4_000)
+                    soTimeout = 4_000
+                    startHandshake()
+                }
+                onState(P2pSyncState.CONNECTED_ENCRYPTED, "Connected & encrypted")
+                socket.use { sock ->
+                    val outbound = P2pSyncQueue.peekAll(context)
+                    val frame = P2pSyncProtocol.encode(pairId, outbound)
+                    val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+                    writer.write(frame)
+                    writer.write("\n")
+                    writer.flush()
+
+                    val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
+                    val replyRaw = readBoundedFrame(reader)
+                    if (replyRaw != null) {
+                        P2pSyncProtocol.decode(replyRaw)?.let { env ->
+                            if (env.pairId == pairId) {
+                                processIncomingTokens(env.tokens, onStatusUpdated)
+                            }
+                        }
+                    }
+                    P2pSyncQueue.clear(context)
+                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                    val agr = FamilyTrustAndPairing.loadAgreement(context)
+                    FamilyTrustAndPairing.saveAgreement(context, agr.copy(lastSyncedUtc = nowUtc))
+                    onState(P2pSyncState.SYNCED, "Synced just now")
+                }
+            }.onFailure {
+                onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready")
+            }
+        }
+    }
+
+    private fun handleIncomingPeer(
+        socket: SSLSocket,
+        pairId: String,
+        onState: (P2pSyncState, String) -> Unit,
+        onStatusUpdated: (String) -> Unit
+    ) {
+        runCatching {
+            socket.soTimeout = 4_000
+            socket.startHandshake()
+            onState(P2pSyncState.CONNECTED_ENCRYPTED, "Connected & encrypted")
+            socket.use { sock ->
+                val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
+                val incomingRaw = readBoundedFrame(reader)
+                if (incomingRaw != null) {
+                    P2pSyncProtocol.decode(incomingRaw)?.let { env ->
+                        if (env.pairId == pairId) {
+                            processIncomingTokens(env.tokens, onStatusUpdated)
+                        }
+                    }
+                }
+                val outbound = P2pSyncQueue.peekAll(context)
+                val reply = P2pSyncProtocol.encode(pairId, outbound)
+                val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+                writer.write(reply)
+                writer.write("\n")
+                writer.flush()
+                P2pSyncQueue.clear(context)
+
+                val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                val agr = FamilyTrustAndPairing.loadAgreement(context)
+                FamilyTrustAndPairing.saveAgreement(context, agr.copy(lastSyncedUtc = nowUtc))
+                onState(P2pSyncState.SYNCED, "Synced just now")
+            }
+        }
+    }
+
+    private fun readBoundedFrame(reader: BufferedReader): String? {
+        val sb = StringBuilder()
+        while (sb.length < P2pSyncProtocol.MAX_FRAME_BYTES) {
+            val line = reader.readLine() ?: break
+            if (line.isEmpty()) break
+            sb.append(line).append('\n')
+        }
+        return sb.toString().takeIf { it.isNotBlank() }
+    }
+
+    private fun processIncomingTokens(tokens: List<String>, onStatusUpdated: (String) -> Unit) {
+        if (tokens.isEmpty()) return
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val nowUtc = TrustedTimeClock.now().trustedUtcMs
+        runBlocking {
+            tokens.forEach { tok ->
+                when (val outcome = QrPairingAndCommandHandler.handleScannedPayload(context, dao, tok, nowUtc)) {
+                    is QrFamilyOutcome.CommandApplied -> onStatusUpdated(outcome.message)
+                    is QrFamilyOutcome.ChildRequestReceived ->
+                        onStatusUpdated("Time request: +${outcome.request.requestedMinutes}m (${outcome.request.reason})")
+                    else -> {}
+                }
+            }
         }
     }
 
     fun stopDiscovery() {
+        running.set(false)
+        runCatching { serverSocket?.close() }
+        serverSocket = null
         runCatching { discoveryListener?.let { nsd?.stopServiceDiscovery(it) } }
         discoveryListener = null
+        runCatching { registrationListener?.let { nsd?.unregisterService(it) } }
+        registrationListener = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            activeInfoCallbacks.forEach { cb ->
+                runCatching { nsd?.unregisterServiceInfoCallback(cb as NsdManager.ServiceInfoCallback) }
+            }
+            activeInfoCallbacks.clear()
+        }
         runCatching {
             if (multicastLock?.isHeld == true) multicastLock?.release()
         }
         multicastLock = null
+        runCatching { executor.shutdownNow() }
     }
 
     companion object {
         const val SERVICE_TYPE = "_omnimonitor._tcp."
+        private const val TLS_KEY_ALIAS = "omni_p2p_tls_ec"
+
+        fun computeCertSha256Hex(certEncoded: ByteArray): String {
+            return MessageDigest.getInstance("SHA-256")
+                .digest(certEncoded)
+                .joinToString("") { "%02x".format(it) }
+        }
+
+        fun getOrCreateLocalCertFingerprintSha256Hex(): String? = runCatching {
+            val ks = getOrCreateTlsKeyStore() ?: return null
+            val cert = ks.getCertificate(TLS_KEY_ALIAS) ?: return null
+            computeCertSha256Hex(cert.encoded)
+        }.getOrNull()
+
+        private fun getOrCreateTlsKeyStore(): KeyStore? = runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (!ks.containsAlias(TLS_KEY_ALIAS)) {
+                val gen = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                gen.initialize(
+                    KeyGenParameterSpec.Builder(
+                        TLS_KEY_ALIAS,
+                        KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
+                    )
+                        .setDigests(KeyProperties.DIGEST_SHA256)
+                        .setCertificateSubject(X500Principal("CN=OmniMonitorP2P"))
+                        .build()
+                )
+                gen.generateKeyPair()
+            }
+            ks
+        }.getOrNull()
+
+        private fun createServerTls13Context(): SSLContext? = runCatching {
+            val ks = getOrCreateTlsKeyStore() ?: return null
+            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+                init(ks, null)
+            }
+            SSLContext.getInstance("TLSv1.3").apply {
+                init(kmf.keyManagers, null, null)
+            }
+        }.getOrNull()
+
+        private fun createTransportTls13Context(): SSLContext {
+            val tm = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+            return SSLContext.getInstance("TLSv1.3").apply {
+                init(null, arrayOf<TrustManager>(tm), null)
+            }
+        }
 
         fun createPinnedTls13Context(expectedSha256Hex: String): SSLContext {
             val tm = object : X509TrustManager {
@@ -83,9 +466,7 @@ class WifiP2pSyncManager(private val context: Context) {
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     val leaf = chain?.firstOrNull()
                         ?: throw java.security.cert.CertificateException("Empty certificate chain")
-                    val fp = MessageDigest.getInstance("SHA-256")
-                        .digest(leaf.encoded)
-                        .joinToString("") { "%02x".format(it) }
+                    val fp = computeCertSha256Hex(leaf.encoded)
                     if (!MessageDigest.isEqual(fp.toByteArray(), expectedSha256Hex.lowercase().toByteArray())) {
                         throw java.security.cert.CertificateException("Pinned TLS fingerprint mismatch")
                     }

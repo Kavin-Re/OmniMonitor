@@ -1,0 +1,48 @@
+package com.omnimonitor.app.feature.lockout
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WifiP2pSyncTest {
+
+    @Test
+    fun `P2pSyncProtocol round-trips bounded frames and rejects malformed or oversized frames`() {
+        val tokens = listOf("OMNI1|GRANT_PASS|games_pool|15|1|1000|2000|abcd", "OMNI_REQ1|PAIR1|15|Break|2|1000|ef01")
+        val frame = P2pSyncProtocol.encode("PAIR1", tokens)
+        val decoded = P2pSyncProtocol.decode(frame)
+        assertNotNull(decoded)
+        assertEquals("PAIR1", decoded?.pairId)
+        assertEquals(tokens, decoded?.tokens)
+
+        assertNull(P2pSyncProtocol.decode("BAD_HEADER|PAIR1|1\nfoo\n"))
+        assertNull(P2pSyncProtocol.decode("OMNI_FRAME_V1|PAIR1|99\nfoo\n"))
+        assertNull(P2pSyncProtocol.decode("a".repeat(P2pSyncProtocol.MAX_FRAME_BYTES + 10)))
+    }
+
+    @Test
+    fun `OMNI_PAIR1 supports 6-field cert fingerprint and remains backward compatible with 5-field`() {
+        val now = 1_700_000_000_000L
+        val fp = "a".repeat(64)
+        val offer6 = FamilyTrustAndPairing.createExpiringPairingOffer("PAIR1", "JBSWY3DPEHPK3PXP", now, fp)
+        val parsed6 = FamilyTrustAndPairing.acceptPairingOffer(offer6.qrPayload, now + 30_000L)
+        assertEquals(fp, parsed6?.certFingerprintSha256)
+
+        val offer5 = FamilyTrustAndPairing.createExpiringPairingOffer("PAIR1", "JBSWY3DPEHPK3PXP", now, null)
+        val parsed5 = FamilyTrustAndPairing.acceptPairingOffer(offer5.qrPayload, now + 30_000L)
+        assertNotNull(parsed5)
+        assertNull(parsed5?.certFingerprintSha256)
+
+        // Malformed 6th field (non-hex) must be rejected
+        assertNull(FamilyTrustAndPairing.acceptPairingOffer("${offer5.qrPayload}|not_a_sha256", now + 30_000L))
+    }
+
+    @Test
+    fun `computeCertSha256Hex produces 64-char lowercase hex`() {
+        val hex = WifiP2pSyncManager.computeCertSha256Hex("test-cert".toByteArray())
+        assertEquals(64, hex.length)
+        assertTrue(hex.all { it in '0'..'9' || it in 'a'..'f' })
+    }
+}

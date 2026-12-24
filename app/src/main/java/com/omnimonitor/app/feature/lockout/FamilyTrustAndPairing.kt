@@ -14,7 +14,8 @@ data class ExpiringPairingOffer(
     val secretBase32: String,
     val pin6Digit: String,
     val expiresAtUtc: Long,
-    val qrPayload: String
+    val qrPayload: String,
+    val certFingerprintSha256: String? = null
 )
 
 data class FamilyAgreement(
@@ -47,25 +48,33 @@ object FamilyTrustAndPairing {
     fun createExpiringPairingOffer(
         pairId: String,
         secretBase32: String,
-        nowUtcMs: Long
+        nowUtcMs: Long,
+        certFingerprintSha256: String? = null
     ): ExpiringPairingOffer {
         val expires = nowUtcMs + PAIRING_TTL_MS
         val pin = computePairingPin(pairId, secretBase32, expires)
-        val qr = "OMNI_PAIR1|$pairId|$secretBase32|$expires|$pin"
-        return ExpiringPairingOffer(pairId, secretBase32, pin, expires, qr)
+        val fpPart = certFingerprintSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+        val qr = if (fpPart != null) {
+            "OMNI_PAIR1|$pairId|$secretBase32|$expires|$pin|$fpPart"
+        } else {
+            "OMNI_PAIR1|$pairId|$secretBase32|$expires|$pin"
+        }
+        return ExpiringPairingOffer(pairId, secretBase32, pin, expires, qr, fpPart)
     }
 
     fun acceptPairingOffer(qrPayload: String, nowUtcMs: Long): ExpiringPairingOffer? {
         val parts = qrPayload.trim().split("|")
-        if (parts.size != 5 || parts[0] != "OMNI_PAIR1") return null
+        if ((parts.size != 5 && parts.size != 6) || parts[0] != "OMNI_PAIR1") return null
         val pairId = parts[1]
         val secret = parts[2]
         val expires = parts[3].toLongOrNull() ?: return null
         val pin = parts[4]
+        val certFp = parts.getOrNull(5)?.trim()?.lowercase()?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+        if (parts.size == 6 && certFp == null) return null
         if (pairId.isBlank() || secret.length < 16 || nowUtcMs > expires) return null
         val expectedPin = computePairingPin(pairId, secret, expires)
         if (!MessageDigest.isEqual(expectedPin.toByteArray(), pin.toByteArray())) return null
-        return ExpiringPairingOffer(pairId, secret, pin, expires, qrPayload)
+        return ExpiringPairingOffer(pairId, secret, pin, expires, qrPayload, certFp)
     }
 
     fun loadAgreement(context: Context): FamilyAgreement {

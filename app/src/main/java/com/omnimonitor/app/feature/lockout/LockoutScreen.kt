@@ -922,6 +922,7 @@ fun LockoutRoute(
                                             TrustedTimeClock.now().trustedUtcMs
                                         ).toTokenString()
                                         generatedCommandToken = tok
+                                        P2pSyncQueue.enqueue(context, tok)
                                     }) { Text("Lock Now") }
                                     OutlinedButton(onClick = {
                                         val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
@@ -934,6 +935,7 @@ fun LockoutRoute(
                                             TrustedTimeClock.now().trustedUtcMs
                                         ).toTokenString()
                                         generatedCommandToken = tok
+                                        P2pSyncQueue.enqueue(context, tok)
                                     }) { Text("+15m Pass") }
                                     OutlinedButton(onClick = {
                                         val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
@@ -946,6 +948,7 @@ fun LockoutRoute(
                                             TrustedTimeClock.now().trustedUtcMs
                                         ).toTokenString()
                                         generatedCommandToken = tok
+                                        P2pSyncQueue.enqueue(context, tok)
                                     }) { Text("Unlock All") }
                                 }
                                 if (generatedCommandToken != null) {
@@ -974,7 +977,8 @@ fun LockoutRoute(
                                             TrustedTimeClock.now().trustedUtcMs
                                         ).toTokenString()
                                         generatedCommandToken = tok
-                                        statusMessage = "Countered with +5m pass."
+                                        P2pSyncQueue.enqueue(context, tok)
+                                        statusMessage = "Countered with +5m pass (queued for Wi-Fi & QR ready)."
                                     }) { Text("Counter +5m") }
                                     OutlinedButton(onClick = {
                                         statusMessage = "Marked 'Talk later' — let's chat in person."
@@ -1034,11 +1038,20 @@ fun LockoutRoute(
                                         ParentCommandEngine.setPairedSecretBase32(context, it)
                                     }
                                 pairingOffer = FamilyTrustAndPairing.createExpiringPairingOffer(
-                                    ParentCommandEngine.getPairId(context), sec, TrustedTimeClock.now().trustedUtcMs
+                                    ParentCommandEngine.getPairId(context),
+                                    sec,
+                                    TrustedTimeClock.now().trustedUtcMs,
+                                    WifiP2pSyncManager.getOrCreateLocalCertFingerprintSha256Hex()
                                 )
                             }) { Text("2-Min Pair Code") }
                             OutlinedButton(onClick = {
-                                p2pMgr.startDiscovery { _, msg -> p2pStatus = msg }
+                                p2pMgr.startSyncSession(
+                                    onState = { _, msg -> p2pStatus = msg },
+                                    onStatusUpdated = { msg ->
+                                        statusMessage = msg
+                                        scope.launch { refreshState() }
+                                    }
+                                )
                             }) { Text("Wi-Fi P2P Sync") }
                         }
                         if (pairingOffer != null) {

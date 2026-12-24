@@ -113,6 +113,11 @@ fun ChildMySpaceScreen(
     var askResult by remember { mutableStateOf<String?>(null) }
     var askQrPayload by remember { mutableStateOf<String?>(null) }
     var showChildScanner by remember { mutableStateOf(false) }
+    var p2pStatus by remember { mutableStateOf("Offline QR ready") }
+    val p2pMgr = remember { WifiP2pSyncManager(context) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { p2pMgr.stopDiscovery() }
+    }
 
     var showParentDoor by remember { mutableStateOf(false) }
     var parentTotpInput by remember { mutableStateOf("") }
@@ -397,10 +402,11 @@ fun ChildMySpaceScreen(
                                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                         val req = ParentCommandEngine.buildSignedRequest(context, 15, askReason, nowUtc)
                                         askQrPayload = req
+                                        if (req != null) P2pSyncQueue.enqueue(context, req)
                                         askResult = if (req != null) {
-                                            "Request QR ready — have your parent scan it."
+                                            "Request queued for Wi-Fi & QR ready."
                                         } else {
-                                            "Request noted ($askReason) — ask your parent to enter their 6-digit code."
+                                            "Request noted ($askReason) — ask your primary phone for their 6-digit code."
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
@@ -420,6 +426,19 @@ fun ChildMySpaceScreen(
                                     label = "Parent scans this to respond (+15m / +5m)",
                                     sizeDp = 160.dp
                                 )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(p2pStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                OutlinedButton(onClick = {
+                                    p2pMgr.startSyncSession(
+                                        onState = { _, msg -> p2pStatus = msg },
+                                        onStatusUpdated = { msg -> askResult = msg }
+                                    )
+                                }) { Text("Sync Wi-Fi") }
                             }
                             if (askResult != null) {
                                 Text(
