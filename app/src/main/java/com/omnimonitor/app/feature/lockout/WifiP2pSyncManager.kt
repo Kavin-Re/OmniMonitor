@@ -46,8 +46,10 @@ data class P2pEnvelope(
  */
 object P2pSyncProtocol {
     const val HEADER = "OMNI_FRAME_V1"
+    const val AUTH_HEADER = "OMNI_FRAME_V2"
     const val MAX_TOKENS = 16
     const val MAX_FRAME_BYTES = 16_384
+    const val MAX_FRAME_SKEW_MS = 120_000L
 
     fun encode(pairId: String, tokens: List<String>): String {
         val safePair = ParentCommandEngine.sanitizeRuleId(pairId)
@@ -70,6 +72,61 @@ object P2pSyncProtocol {
         val tokens = lines.drop(1).map { it.trim() }.filter { it.isNotEmpty() }
         if (tokens.size != count) return null
         return P2pEnvelope(pairId, tokens)
+    }
+
+    fun encodeAuthenticated(
+        pairId: String,
+        tokens: List<String>,
+        secretBytes: ByteArray,
+        nowUtcMs: Long
+    ): String {
+        val safePair = ParentCommandEngine.sanitizeRuleId(pairId)
+        val clipped = tokens.take(MAX_TOKENS).map { it.replace("\n", "").replace("\r", "").trim() }.filter { it.isNotEmpty() }
+        val body = clipped.joinToString("\n")
+        val sig = frameHmacHex(secretBytes, safePair, clipped.size, nowUtcMs, body)
+        val sb = StringBuilder()
+        sb.append("$AUTH_HEADER|$safePair|${clipped.size}|$nowUtcMs|$sig\n")
+        clipped.forEach { sb.append(it).append('\n') }
+        return sb.toString()
+    }
+
+    fun decodeAuthenticated(
+        raw: String,
+        secretBytes: ByteArray,
+        nowUtcMs: Long,
+        maxSkewMs: Long = MAX_FRAME_SKEW_MS
+    ): P2pEnvelope? {
+        if (raw.length > MAX_FRAME_BYTES || secretBytes.isEmpty()) return null
+        val lines = raw.trimEnd('\r', '\n').split('\n')
+        if (lines.isEmpty()) return null
+        val hdr = lines[0].split('|')
+        if (hdr.size != 5 || hdr[0] != AUTH_HEADER) return null
+        val pairId = hdr[1]
+        val count = hdr[2].toIntOrNull()?.takeIf { it in 0..MAX_TOKENS } ?: return null
+        val ts = hdr[3].toLongOrNull() ?: return null
+        val sigHex = hdr[4]
+        if (kotlin.math.abs(nowUtcMs - ts) > maxSkewMs) return null
+        if (lines.size - 1 != count) return null
+        val tokens = lines.drop(1).map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.size != count) return null
+        val expected = frameHmacHex(secretBytes, pairId, count, ts, tokens.joinToString("\n"))
+        if (!MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), sigHex.toByteArray(Charsets.UTF_8))) {
+            return null
+        }
+        return P2pEnvelope(pairId, tokens)
+    }
+
+    private fun frameHmacHex(
+        secretBytes: ByteArray,
+        pairId: String,
+        count: Int,
+        ts: Long,
+        body: String
+    ): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(secretBytes, "HmacSHA256"))
+        val digest = mac.doFinal("FRAME|$pairId|$count|$ts|$body".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 }
 
@@ -303,10 +360,14 @@ class WifiP2pSyncManager(private val context: Context) {
                     soTimeout = 4_000
                     startHandshake()
                 }
+                val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return@runCatching
+                val secretBytes = TotpEngine.decodeBase32(b32)
+                if (secretBytes.isEmpty()) return@runCatching
+                val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 onState(P2pSyncState.CONNECTED_ENCRYPTED, "Connected & encrypted")
                 socket.use { sock ->
                     val outbound = P2pSyncQueue.peekAll(context)
-                    val frame = P2pSyncProtocol.encode(pairId, outbound)
+                    val frame = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
                     val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
                     writer.write(frame)
                     writer.write("\n")
@@ -315,7 +376,8 @@ class WifiP2pSyncManager(private val context: Context) {
                     val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
                     val replyRaw = readBoundedFrame(reader)
                     if (replyRaw != null) {
-                        P2pSyncProtocol.decode(replyRaw)?.let { env ->
+                        val replyNowUtc = TrustedTimeClock.now().trustedUtcMs
+                        P2pSyncProtocol.decodeAuthenticated(replyRaw, secretBytes, replyNowUtc)?.let { env ->
                             if (env.pairId == pairId) {
                                 processIncomingTokens(env.tokens, onStatusUpdated)
                                 P2pSyncQueue.clear(context)
@@ -344,26 +406,25 @@ class WifiP2pSyncManager(private val context: Context) {
             socket.startHandshake()
             onState(P2pSyncState.CONNECTED_ENCRYPTED, "Connected & encrypted")
             socket.use { sock ->
+                val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return@runCatching
+                val secretBytes = TotpEngine.decodeBase32(b32)
+                if (secretBytes.isEmpty()) return@runCatching
+                val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
-                val incomingRaw = readBoundedFrame(reader)
-                var validPeerFrame = false
-                if (incomingRaw != null) {
-                    P2pSyncProtocol.decode(incomingRaw)?.let { env ->
-                        if (env.pairId == pairId) {
-                            validPeerFrame = true
-                            processIncomingTokens(env.tokens, onStatusUpdated)
-                        }
-                    }
+                val incomingRaw = readBoundedFrame(reader) ?: return@runCatching
+                val env = P2pSyncProtocol.decodeAuthenticated(incomingRaw, secretBytes, nowUtc)
+                if (env == null || env.pairId != pairId) {
+                    return@runCatching
                 }
+                processIncomingTokens(env.tokens, onStatusUpdated)
                 val outbound = P2pSyncQueue.peekAll(context)
-                val reply = P2pSyncProtocol.encode(pairId, outbound)
+                val reply = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
                 val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
                 writer.write(reply)
                 writer.write("\n")
                 writer.flush()
-                if (validPeerFrame) P2pSyncQueue.clear(context)
+                P2pSyncQueue.clear(context)
 
-                val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 val agr = FamilyTrustAndPairing.loadAgreement(context)
                 FamilyTrustAndPairing.saveAgreement(context, agr.copy(lastSyncedUtc = nowUtc))
                 onState(P2pSyncState.SYNCED, "Synced just now")

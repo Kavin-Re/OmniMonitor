@@ -324,7 +324,7 @@ object GameLockoutCoordinator {
         } else 0L
         lastTickElapsedMs = nowElapsed
 
-        val nowUtc = TrustedTimeClock.now(elapsedRealtimeMs = nowElapsed).trustedUtcMs
+        val nowUtc = resolveTrustedNowAndPersistAnchor(context, nowElapsed)
         val pmPower = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -332,7 +332,7 @@ object GameLockoutCoordinator {
         val isKeyguardLocked = km?.isKeyguardLocked ?: false
         val interruptionFilter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
-        val foregroundPkg = queryLatestForegroundPackage(context, nowUtc)
+        val (foregroundPkg, multiWindowPkgs) = queryVisiblePackages(context, nowUtc)
         val urlMatch = UrlBarGamingWatcher.lastMatch.value
         val activeWebGameTag = if (urlMatch != null &&
             foregroundPkg == urlMatch.browserPackage &&
@@ -342,6 +342,7 @@ object GameLockoutCoordinator {
         } else null
 
         val visiblePackages = buildSet {
+            addAll(multiWindowPkgs)
             if (foregroundPkg != null) add(foregroundPkg)
             if (activeWebGameTag != null) add(activeWebGameTag)
         }
@@ -778,22 +779,71 @@ object GameLockoutCoordinator {
         }
     }
 
-    private fun queryLatestForegroundPackage(context: Context, @Suppress("UNUSED_PARAMETER") nowUtc: Long): String? {
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+    private fun resolveTrustedNowAndPersistAnchor(context: Context, nowElapsedMs: Long): Long {
+        val prefs = context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE)
+        val bootCount = runCatching {
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0).toString()
+        }.getOrDefault("0")
+        val savedAnchor = if (prefs.contains("anchor_utc_ms")) {
+            MonotonicTimeAnchor(
+                anchorUtcMs = prefs.getLong("anchor_utc_ms", 0L),
+                anchorElapsedMs = prefs.getLong("anchor_elapsed_ms", 0L),
+                anchorBootId = prefs.getString("anchor_boot_id", "") ?: ""
+            )
+        } else null
+
         val wallNow = System.currentTimeMillis()
+        val reading = TrustedTimeClock.now(
+            anchor = savedAnchor,
+            currentBootId = bootCount,
+            elapsedRealtimeMs = nowElapsedMs,
+            wallClockUtcMs = wallNow
+        )
+        if (reading.isNetworkSynced || savedAnchor == null || savedAnchor.anchorBootId != bootCount) {
+            prefs.edit()
+                .putLong("anchor_utc_ms", reading.trustedUtcMs)
+                .putLong("anchor_elapsed_ms", nowElapsedMs)
+                .putString("anchor_boot_id", bootCount)
+                .apply()
+        }
+        return reading.trustedUtcMs
+    }
+
+    /**
+     * Queries UsageEvents across widened bounds (resistant to backward wall-clock tampering)
+     * and tracks currently resumed packages so Split-Screen / Multi-Window games cannot hide behind
+     * another focused pane.
+     */
+    private fun queryVisiblePackages(context: Context, nowUtc: Long): Pair<String?, Set<String>> {
+        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null to emptySet()
+        val wallNow = System.currentTimeMillis()
+        val queryStart = minOf(wallNow, nowUtc) - 1_800_000L
+        val queryEnd = maxOf(wallNow, nowUtc)
         return runCatching {
-            val events = usm.queryEvents(wallNow - 120_000L, wallNow)
+            val events = usm.queryEvents(queryStart, queryEnd)
             val event = UsageEvents.Event()
             var latestPkg: String? = null
             var latestTs = 0L
+            val activeSet = linkedSetOf<String>()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
-                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.timeStamp >= latestTs) {
-                    latestTs = event.timeStamp
-                    latestPkg = event.packageName
+                val pkg = event.packageName ?: continue
+                when (event.eventType) {
+                    UsageEvents.Event.ACTIVITY_RESUMED -> {
+                        activeSet.add(pkg)
+                        if (event.timeStamp >= latestTs) {
+                            latestTs = event.timeStamp
+                            latestPkg = pkg
+                        }
+                    }
+                    UsageEvents.Event.ACTIVITY_PAUSED,
+                    UsageEvents.Event.ACTIVITY_STOPPED -> {
+                        activeSet.remove(pkg)
+                    }
                 }
             }
-            latestPkg
-        }.getOrNull()
+            if (latestPkg != null) activeSet.add(latestPkg)
+            latestPkg to activeSet.toSet()
+        }.getOrDefault(null to emptySet())
     }
 }

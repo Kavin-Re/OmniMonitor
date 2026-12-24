@@ -26,6 +26,13 @@ object QrPairingAndCommandHandler {
 
         // 1. Expiring 2-minute Pairing Offer (OMNI_PAIR1|...) — single-use nonce consumption
         if (trimmed.startsWith("OMNI_PAIR1|")) {
+            val isRestricted = ChildModePolicy.isChildRestricted(
+                ParentCommandEngine.getRole(context),
+                DeviceOwnerEnforcer.isDeviceOwner(context)
+            )
+            if (isRestricted && ParentCommandEngine.getPairedSecretBase32(context) != null) {
+                return QrFamilyOutcome.Rejected("Already paired — Primary Phone TOTP required to re-pair.")
+            }
             val offer = FamilyTrustAndPairing.acceptPairingOffer(trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Pairing QR expired (>2m) or invalid.")
             val offerKey = "${offer.pairId}|${offer.expiresAtUtc}"
@@ -123,8 +130,15 @@ object QrPairingAndCommandHandler {
             return QrFamilyOutcome.CommandApplied("Synced restricted apps list.")
         }
 
-        // 4. Standard otpauth://totp/... URI
+        // 4. Standard otpauth://totp/... URI (never overwrite an existing TOTP/paired secret)
         OmniQr.extractTotpSecretFromUri(trimmed)?.let { secret ->
+            val isRestricted = ChildModePolicy.isChildRestricted(
+                ParentCommandEngine.getRole(context),
+                DeviceOwnerEnforcer.isDeviceOwner(context)
+            )
+            if (dao.getTotpConfig() != null || (isRestricted && ParentCommandEngine.getPairedSecretBase32(context) != null)) {
+                return QrFamilyOutcome.Rejected("TOTP already configured — Primary Phone authorization required to replace.")
+            }
             ParentCommandEngine.setPairedSecretBase32(context, secret)
             if (dao.getTotpConfig() == null) {
                 val rawSecret = TotpEngine.decodeBase32(secret)

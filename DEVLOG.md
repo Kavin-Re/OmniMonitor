@@ -564,3 +564,11 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Fixed `autoSetChildAfterScan` not resetting on `QrScannerDialog` `onDismiss` in `LockoutScreen.kt` (preventing accidental role flip after cancelling `Scan & Join`).
 - Replaced dummy `Flex Pause Banking` in `ChildMySpaceScreen.kt` with an honest "Take a Break (Save Point)" card explaining automatic timer pause.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 77. Red-Team Audit & Hardening Patches
+- Locked down `omnimonitor://sync` deep link (`MainActivity.kt`) to allow only already-paired HMAC-signed tokens (`OMNI1|`, `OMNI_REQ1|`, `OMNI_STAT1|`, `OMNI_APPS1|`) and reject `OMNI_PAIR1|` / `otpauth://` injection.
+- Hardened `QrPairingAndCommandHandler.kt` to reject `OMNI_PAIR1|` re-pairing and `otpauth://` secret replacement when `CHILD_MANAGED` or `totp_config` is already configured.
+- Added `P2pSyncProtocol.encodeAuthenticated` / `decodeAuthenticated` (`OMNI_FRAME_V2` with HMAC-SHA256 + ±120s timestamp skew check) in `WifiP2pSyncManager.kt` so unauthenticated LAN peers can no longer dump or clear `P2pSyncQueue`.
+- Hardened `GameLockoutCoordinator.kt` with persisted `MonotonicTimeAnchor`, widened `UsageEvents` query bounds against backward clock tampering, and multi-window/split-screen `queryVisiblePackages()` tracking.
+- Added `onNewIntent()` and `BackHandler { goHome() }` to `LockedAppActivity.kt`.
+- Added unit tests in `WifiP2pSyncTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

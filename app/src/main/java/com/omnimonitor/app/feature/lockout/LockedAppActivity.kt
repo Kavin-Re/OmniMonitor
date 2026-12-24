@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -78,16 +79,35 @@ import kotlinx.coroutines.withContext
  * Protected with FLAG_SECURE so TOTP inputs and recovery codes cannot be captured by screenshots.
  */
 class LockedAppActivity : ComponentActivity() {
+    private var ruleIdState by mutableStateOf(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
+    private var pkgNameState by mutableStateOf("unknown")
+    private var reasonState by mutableStateOf("Daily time budget reached")
+    private var isMindfulPauseState by mutableStateOf(false)
+
+    private fun applyIntentExtras(intent: Intent?) {
+        ruleIdState = intent?.getStringExtra(EXTRA_RULE_ID) ?: GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID
+        pkgNameState = intent?.getStringExtra(EXTRA_PACKAGE_NAME) ?: "unknown"
+        reasonState = intent?.getStringExtra(EXTRA_REASON) ?: "Daily time budget reached"
+        isMindfulPauseState = intent?.getBooleanExtra(EXTRA_MINDFUL_PAUSE, false) ?: false
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyIntentExtras(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-
-        val ruleId = intent.getStringExtra(EXTRA_RULE_ID) ?: GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID
-        val pkgName = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: "unknown"
-        val reason = intent.getStringExtra(EXTRA_REASON) ?: "Daily time budget reached"
-        val isMindfulPause = intent.getBooleanExtra(EXTRA_MINDFUL_PAUSE, false)
+        applyIntentExtras(intent)
 
         setContent {
+            BackHandler { goHome() }
+            val ruleId = ruleIdState
+            val pkgName = pkgNameState
+            val reason = reasonState
+            val isMindfulPause = isMindfulPauseState
             val prefs = remember { DataPlanPreferences(applicationContext) }
             val planSettings by prefs.settings.collectAsState(initial = DataPlanSettings())
             OmniMonitorTheme(

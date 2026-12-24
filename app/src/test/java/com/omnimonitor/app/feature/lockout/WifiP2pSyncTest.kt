@@ -56,4 +56,23 @@ class WifiP2pSyncTest {
         val topic = RemoteRelayClient.deriveTopicName(secret, "PAIR1")
         assertTrue(topic.startsWith("omni-") && topic.length == 25)
     }
+
+    @Test
+    fun `P2pSyncProtocol authenticated frame rejects wrong secret, tampered payload, and stale timestamp`() {
+        val secret = "0123456789ABCDEF0123".toByteArray()
+        val wrongSecret = "ZZZZZZZZZZZZZZZZZZZZ".toByteArray()
+        val now = 1_700_000_000_000L
+        val tokens = listOf("OMNI_STAT1|PAIR1|10|60|0|1000|abcd")
+
+        val frame = P2pSyncProtocol.encodeAuthenticated("PAIR1", tokens, secret, now)
+        val ok = P2pSyncProtocol.decodeAuthenticated(frame, secret, now + 5_000L)
+        assertNotNull(ok)
+        assertEquals("PAIR1", ok?.pairId)
+        assertEquals(tokens, ok?.tokens)
+
+        assertNull(P2pSyncProtocol.decodeAuthenticated(frame, wrongSecret, now + 5_000L))
+        assertNull(P2pSyncProtocol.decodeAuthenticated(frame, secret, now + 300_000L))
+        assertNull(P2pSyncProtocol.decodeAuthenticated(frame.replace("10|60", "99|60"), secret, now + 5_000L))
+        assertNull(P2pSyncProtocol.decodeAuthenticated(P2pSyncProtocol.encode("PAIR1", tokens), secret, now))
+    }
 }

@@ -134,6 +134,16 @@ class MainActivity : ComponentActivity() {
 
             androidx.compose.runtime.LaunchedEffect(pendingSyncToken) {
                 val tok = pendingSyncToken ?: return@LaunchedEffect
+                val trimmedTok = tok.trim()
+                val isAllowedDeepLinkToken = trimmedTok.startsWith("OMNI1|") ||
+                    trimmedTok.startsWith("OMNI_REQ1|") ||
+                    trimmedTok.startsWith("OMNI_STAT1|") ||
+                    trimmedTok.startsWith("OMNI_APPS1|")
+                if (!isAllowedDeepLinkToken) {
+                    syncBanner = "Pairing & TOTP QR codes must be scanned in-app."
+                    pendingSyncToken = null
+                    return@LaunchedEffect
+                }
                 val dao = com.omnimonitor.app.core.database.AppDatabase.getInstance(applicationContext).lockDao()
                 val nowUtc = com.omnimonitor.app.feature.lockout.TrustedTimeClock.now().trustedUtcMs
                 val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
