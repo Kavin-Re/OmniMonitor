@@ -363,5 +363,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `SensorsAndToolsDepth.kt` (ICAO barometric altitude estimator, non-opening URL tracking-parameter stripper).
 - Added `DepthPass5And6Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`).
 
+### 47. Depth Pass 8 — Golden-Trace Replay, CI Workflow & Final Hardware Verification
+- Added `GoldenTraceReplay.kt` (precision/recall evaluator for synthetic detector traces), `.github/workflows/ci.yml` (automated `testDebugUnitTest`, `assembleDebug`, and `5.json` schema check), and `DepthPass8Test.kt`.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+- Verified final APK on attached Moto G34 5G (`ZA222KLZL3`): `adb install -r` succeeded, `MainActivity` launched cleanly, and `logcat -s AndroidRuntime:E` reported zero crashes.
+
 ## PENDING DEVICE VERIFY
-- [ ] Depth Passes 5 & 6 (`BinaryAndSecurityDepth`, `SensorsAndToolsDepth`) — verify together with Pass 8 final release check on `ZA222KLZL3`
+- (Empty — all sprints and depth passes verified on `ZA222KLZL3`.)
