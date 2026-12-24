@@ -1,14 +1,45 @@
 package com.omnimonitor.app.core.security
 
 import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
 import android.view.WindowManager
 
 object AppLockGuard {
+    private const val PREFS = "omni_app_lock"
+    private const val KEY_APP_LOCK = "app_lock_enabled"
+    private const val KEY_FLAG_SECURE = "flag_secure_enabled"
+
     @Volatile
     var appLockEnabled: Boolean = false
+        private set
 
     @Volatile
     var flagSecureEnabled: Boolean = false
+        private set
+
+    fun init(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        appLockEnabled = prefs.getBoolean(KEY_APP_LOCK, false)
+        flagSecureEnabled = prefs.getBoolean(KEY_FLAG_SECURE, false)
+    }
+
+    fun setAppLockEnabled(context: Context, enabled: Boolean) {
+        appLockEnabled = enabled
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_APP_LOCK, enabled).apply()
+    }
+
+    fun setFlagSecureEnabled(context: Context, activity: Activity?, enabled: Boolean) {
+        flagSecureEnabled = enabled
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_FLAG_SECURE, enabled).apply()
+        applyFlagSecure(activity, enabled)
+    }
 
     fun applyFlagSecure(activity: Activity?, enabled: Boolean) {
         val window = activity?.window ?: return
@@ -16,6 +47,55 @@ object AppLockGuard {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    fun isDeviceSecure(context: Context): Boolean {
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+        return km.isDeviceSecure
+    }
+
+    fun promptUnlock(
+        activity: Activity,
+        onUnlocked: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!isDeviceSecure(activity)) {
+            onUnlocked()
+            return
+        }
+        runCatching {
+            val builder = BiometricPrompt.Builder(activity)
+                .setTitle("Unlock OmniMonitor")
+                .setSubtitle("Verify with biometrics or device PIN")
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                builder.setDeviceCredentialAllowed(true)
+            }
+
+            val prompt = builder.build()
+            prompt.authenticate(
+                CancellationSignal(),
+                activity.mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                        onUnlocked()
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        onError(errString?.toString() ?: "Authentication canceled")
+                    }
+                }
+            )
+        }.onFailure { err ->
+            onError(err.message ?: "Biometric prompt unavailable")
         }
     }
 }

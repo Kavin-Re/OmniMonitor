@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -38,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -97,21 +100,65 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.omnimonitor.app.core.security.AppLockGuard.init(applicationContext)
+        com.omnimonitor.app.core.security.AppLockGuard.applyFlagSecure(this, com.omnimonitor.app.core.security.AppLockGuard.flagSecureEnabled)
         com.omnimonitor.app.core.shortcuts.OmniShortcuts.publish(applicationContext)
         com.omnimonitor.app.core.notifications.OmniNotificationRouter.ensureChannels(applicationContext)
         pendingRoute = intent?.getStringExtra("navigate_to")
         setContent {
             val vm: OmniViewModel = viewModel()
             val rootState by vm.uiState.collectAsStateWithLifecycle()
+            var appUnlocked by remember {
+                mutableStateOf(
+                    !com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled ||
+                        !com.omnimonitor.app.core.security.AppLockGuard.isDeviceSecure(this)
+                )
+            }
+            var lockError by remember { mutableStateOf<String?>(null) }
+
+            androidx.compose.runtime.LaunchedEffect(appUnlocked) {
+                if (!appUnlocked) {
+                    com.omnimonitor.app.core.security.AppLockGuard.promptUnlock(
+                        activity = this@MainActivity,
+                        onUnlocked = { appUnlocked = true },
+                        onError = { msg -> lockError = msg }
+                    )
+                }
+            }
+
             OmniMonitorTheme(
                 themeMode = rootState.dataPlanSettings.themeMode,
                 useDynamicColor = rootState.dataPlanSettings.useDynamicColor
             ) {
-                OmniMonitorApp(
-                    viewModel = vm,
-                    initialRoute = pendingRoute,
-                    onConsumeInitialRoute = { pendingRoute = null }
-                )
+                if (!appUnlocked) {
+                    androidx.compose.material3.Surface(modifier = Modifier.fillMaxSize()) {
+                        androidx.compose.foundation.layout.Column(
+                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+                        ) {
+                            Text("OmniMonitor Locked", style = MaterialTheme.typography.headlineSmall)
+                            if (lockError != null) {
+                                Text(lockError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                            androidx.compose.foundation.layout.Spacer(Modifier.height(14.dp))
+                            androidx.compose.material3.Button(onClick = {
+                                lockError = null
+                                com.omnimonitor.app.core.security.AppLockGuard.promptUnlock(
+                                    activity = this@MainActivity,
+                                    onUnlocked = { appUnlocked = true },
+                                    onError = { msg -> lockError = msg }
+                                )
+                            }) { Text("Unlock") }
+                        }
+                    }
+                } else {
+                    OmniMonitorApp(
+                        viewModel = vm,
+                        initialRoute = pendingRoute,
+                        onConsumeInitialRoute = { pendingRoute = null }
+                    )
+                }
             }
         }
     }

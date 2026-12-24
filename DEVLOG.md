@@ -514,3 +514,10 @@ PENDING DEVICE VERIFY:
 - Implemented `P2pSyncProtocol` (bounded `OMNI_FRAME_V1` framing, max 16 tokens / 16 KB), `P2pSyncQueue` (offline-first outbound queue), `AndroidKeyStore` EC P-256 TLS 1.3 `SSLServerSocket` + `NsdManager.registerService` (`_omnimonitor._tcp.` with `pairId` metadata), `registerServiceInfoCallback` (API 34+) / queued `resolveService` (API < 34), and pinned TLS 1.3 client transport in `WifiP2pSyncManager.kt`.
 - Wired `P2pSyncQueue` + `startSyncSession` into `LockoutScreen.kt` and `ChildMySpaceScreen.kt` (`Searching home Wi-Fi…` → `Connected & encrypted` → `Synced just now` / `Offline QR ready`).
 - Added `WifiP2pSyncTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 70. AppLockGuard Persistence & Biometric/Device-Credential Unlock
+- Persisted `appLockEnabled` and `flagSecureEnabled` in `SharedPreferences("omni_app_lock")` (`AppLockGuard.kt`) and wired `android.hardware.biometrics.BiometricPrompt` (biometric + device PIN/credential fallback) in `MainActivity.kt` when App Lock is enabled.
+- Added `USE_BIOMETRIC` permission to `AndroidManifest.xml` and "App Lock & Screen Privacy" switches to `SettingsScreen.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+IN PROGRESS: Slice 2 (AutomationReceiver constant-time token gate & FGS exception guard)

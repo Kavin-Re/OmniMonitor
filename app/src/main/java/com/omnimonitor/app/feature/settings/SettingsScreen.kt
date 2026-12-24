@@ -140,6 +140,54 @@ fun SettingsScreen(
             }
         }
         item {
+            var appLock by remember { mutableStateOf(com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled) }
+            var flagSecure by remember { mutableStateOf(com.omnimonitor.app.core.security.AppLockGuard.flagSecureEnabled) }
+            val hostActivity = context as? android.app.Activity
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "App Lock & Screen Privacy",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Biometric / Device PIN Lock", style = MaterialTheme.typography.bodyMedium)
+                            Text("Require unlock when opening OmniMonitor", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = appLock,
+                            onCheckedChange = { on ->
+                                appLock = on
+                                com.omnimonitor.app.core.security.AppLockGuard.setAppLockEnabled(context, on)
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Block Screenshots (FLAG_SECURE)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Hide OmniMonitor from screenshots & recents preview", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = flagSecure,
+                            onCheckedChange = { on ->
+                                flagSecure = on
+                                com.omnimonitor.app.core.security.AppLockGuard.setFlagSecureEnabled(context, hostActivity, on)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        item {
             var enabledRecipes by remember {
                 mutableStateOf(com.omnimonitor.app.core.rules.AutomationRulesEngine.getEnabledRecipeIds(context))
             }
