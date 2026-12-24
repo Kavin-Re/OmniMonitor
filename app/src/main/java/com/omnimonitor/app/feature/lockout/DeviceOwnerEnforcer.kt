@@ -20,6 +20,7 @@ object DeviceOwnerEnforcer {
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET)
+            dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             true
         }.getOrDefault(false)
     }
@@ -44,6 +45,7 @@ object DeviceOwnerEnforcer {
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET)
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             if (clearDeviceOwner) {
                 @Suppress("DEPRECATION")
                 dpm.clearDeviceOwnerApp(context.packageName)

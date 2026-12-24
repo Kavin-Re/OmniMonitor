@@ -173,6 +173,10 @@ fun LockoutRoute(
     }
     val canDrawOverlays = remember(selectedTab) { Settings.canDrawOverlays(context) }
 
+    val isOwner = remember(selectedTab) { DeviceOwnerEnforcer.isDeviceOwner(context) }
+    val effectiveRole = if (isOwner) DeviceRole.CHILD_MANAGED else deviceRole
+    val isChildLocked = ChildModePolicy.isChildRestricted(effectiveRole, isOwner)
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -181,7 +185,16 @@ fun LockoutRoute(
     ) {
         item {
             Text("Game Lockout & Focus", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text("Simple daily game limits, scheduled focus blocks & second-device lock.", style = MaterialTheme.typography.bodySmall)
+            val subtitle = when (effectiveRole) {
+                DeviceRole.CHILD_MANAGED -> "MANAGED CHILD DEVICE • Protected by Parent"
+                DeviceRole.ADULT_PARENT -> "ADULT PARENT CONSOLE • Controls Child Device"
+                DeviceRole.STANDALONE -> "Simple daily game limits, scheduled focus blocks & second-device lock."
+            }
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isChildLocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         // Compact Tab Bar
@@ -359,14 +372,16 @@ fun LockoutRoute(
                                     onCheckedChange = { LocalFirewallVpnService.setGamingDomainPackEnabled(it) }
                                 )
                             }
-                            OutlinedButton(onClick = {
-                                scope.launch {
-                                    val count = withContext(Dispatchers.IO) { GameLockoutCoordinator.releaseAllLocks(context) }
-                                    statusMessage = "Unlocked all ($count entries restored)."
-                                    refreshState()
+                            if (!isChildLocked) {
+                                OutlinedButton(onClick = {
+                                    scope.launch {
+                                        val count = withContext(Dispatchers.IO) { GameLockoutCoordinator.releaseAllLocks(context) }
+                                        statusMessage = "Unlocked all ($count entries restored)."
+                                        refreshState()
+                                    }
+                                }) {
+                                    Text("Unlock All Apps Now")
                                 }
-                            }) {
-                                Text("Unlock All Apps Now")
                             }
                         }
                     }
@@ -598,32 +613,34 @@ fun LockoutRoute(
                                 }
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = {
-                                    scope.launch {
-                                        val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                        val challenge = withContext(Dispatchers.IO) {
-                                            TotpVerificationService.verifyAndPersist(dao, totpInput, nowUtc, SystemClock.elapsedRealtime())
+                            if (!isChildLocked) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = {
+                                        scope.launch {
+                                            val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                            val challenge = withContext(Dispatchers.IO) {
+                                                TotpVerificationService.verifyAndPersist(dao, totpInput, nowUtc, SystemClock.elapsedRealtime())
+                                            }
+                                            if (challenge.authorized) {
+                                                withContext(Dispatchers.IO) { dao.upsertTimer(TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, nowUtc, "runtime")) }
+                                                statusMessage = "15-min pass active."
+                                            } else {
+                                                statusMessage = challenge.message
+                                            }
                                         }
-                                        if (challenge.authorized) {
-                                            withContext(Dispatchers.IO) { dao.upsertTimer(TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, nowUtc, "runtime")) }
-                                            statusMessage = "15-min pass active."
-                                        } else {
-                                            statusMessage = challenge.message
+                                    }) { Text("15m Pass") }
+                                    OutlinedButton(onClick = {
+                                        scope.launch {
+                                            val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                            withContext(Dispatchers.IO) { dao.upsertTimer(TimedPassAndFriction.createBreakGlassTimer(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, nowUtc, "runtime")) }
+                                            statusMessage = "24h Break-Glass started."
                                         }
-                                    }
-                                }) { Text("15m Pass") }
-                                OutlinedButton(onClick = {
-                                    scope.launch {
-                                        val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                        withContext(Dispatchers.IO) { dao.upsertTimer(TimedPassAndFriction.createBreakGlassTimer(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, nowUtc, "runtime")) }
-                                        statusMessage = "24h Break-Glass started."
-                                    }
-                                }) { Text("24h Break-Glass") }
-                                OutlinedButton(onClick = {
-                                    val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, usages, events)
-                                    statusMessage = "Digest CSV (${csv.lines().size - 1} rows) ready."
-                                }) { Text("Digest CSV") }
+                                    }) { Text("24h Break-Glass") }
+                                    OutlinedButton(onClick = {
+                                        val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, usages, events)
+                                        statusMessage = "Digest CSV (${csv.lines().size - 1} rows) ready."
+                                    }) { Text("Digest CSV") }
+                                }
                             }
                         }
                     }
@@ -632,12 +649,14 @@ fun LockoutRoute(
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Practice Mode (No Real Lock)")
-                                Switch(checked = drillMode, onCheckedChange = {
-                                    drillMode = it
-                                    GameLockoutCoordinator.drillModeEnabled = it
-                                })
+                            if (!isChildLocked) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Practice Mode (No Real Lock)")
+                                    Switch(checked = drillMode, onCheckedChange = {
+                                        drillMode = it
+                                        GameLockoutCoordinator.drillModeEnabled = it
+                                    })
+                                }
                             }
                             if (healthStatus != null) {
                                 Text("Shizuku T2: ${if (ShizukuShellExecutor.isShizukuAvailable()) "Connected" else "T1 Overlay Mode"}", style = MaterialTheme.typography.bodySmall)
@@ -665,22 +684,38 @@ fun LockoutRoute(
                             Text("2-Phone Role (Adult ↔ Child)", fontWeight = FontWeight.SemiBold)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 DeviceRole.entries.forEach { role ->
-                                    FilterChip(
-                                        selected = deviceRole == role,
-                                        onClick = {
-                                            deviceRole = role
-                                            ParentCommandEngine.setRole(context, role)
-                                        },
-                                        label = {
-                                            Text(
-                                                when (role) {
-                                                    DeviceRole.STANDALONE -> "Solo"
-                                                    DeviceRole.ADULT_PARENT -> "Adult"
-                                                    DeviceRole.CHILD_MANAGED -> "Child"
+                                    if (!isOwner || role == DeviceRole.CHILD_MANAGED) {
+                                        FilterChip(
+                                            selected = effectiveRole == role,
+                                            onClick = {
+                                                scope.launch {
+                                                    val authOk = if (deviceRole == DeviceRole.CHILD_MANAGED && role != DeviceRole.CHILD_MANAGED) {
+                                                        withContext(Dispatchers.IO) {
+                                                            TotpVerificationService.verifyAndPersist(
+                                                                dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+                                                            ).authorized
+                                                        }
+                                                    } else true
+                                                    if (ChildModePolicy.canSwitchRole(deviceRole, role, isOwner, authOk)) {
+                                                        deviceRole = role
+                                                        ParentCommandEngine.setRole(context, role)
+                                                        statusMessage = "Device role set to ${role.name}."
+                                                    } else {
+                                                        statusMessage = "Leaving Child mode requires Adult TOTP in Security tab."
+                                                    }
                                                 }
-                                            )
-                                        }
-                                    )
+                                            },
+                                            label = {
+                                                Text(
+                                                    when (role) {
+                                                        DeviceRole.STANDALONE -> "Solo"
+                                                        DeviceRole.ADULT_PARENT -> "Adult"
+                                                        DeviceRole.CHILD_MANAGED -> "Child"
+                                                    }
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             OutlinedTextField(
@@ -817,6 +852,62 @@ fun LockoutRoute(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun ChildSettingsGate(
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val isChildLocked = remember {
+        ChildModePolicy.isChildRestricted(
+            ParentCommandEngine.getRole(context),
+            DeviceOwnerEnforcer.isDeviceOwner(context)
+        )
+    }
+    var unlocked by remember { mutableStateOf(!isChildLocked) }
+    var pinInput by remember { mutableStateOf("") }
+    var pinMsg by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    if (unlocked) {
+        content()
+    } else {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text("Settings Locked (Child Mode)", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = pinInput,
+                onValueChange = { pinInput = it },
+                label = { Text("Enter Adult TOTP or Recovery Code") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (pinMsg != null) {
+                Text(pinMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                scope.launch {
+                    val dao = AppDatabase.getInstance(context).lockDao()
+                    val res = withContext(Dispatchers.IO) {
+                        TotpVerificationService.verifyAndPersist(
+                            dao,
+                            pinInput,
+                            TrustedTimeClock.now().trustedUtcMs,
+                            SystemClock.elapsedRealtime()
+                        )
+                    }
+                    if (res.authorized) unlocked = true else pinMsg = res.message
+                }
+            }) {
+                Text("Unlock Settings")
             }
         }
     }

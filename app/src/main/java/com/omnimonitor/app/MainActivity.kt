@@ -263,17 +263,19 @@ fun OmniMonitorApp(
                 )
             }
             composable("settings") {
-                SettingsScreen(
-                    diagnostics = uiState.apiDiagnostics,
-                    failures = uiState.activeFailures,
-                    coverage = uiState.coverageLedger,
-                    bootSessions = uiState.bootSessions,
-                    settings = uiState.dataPlanSettings,
-                    shizuku = uiState.shizukuStatus,
-                    webCompanion = uiState.webCompanion,
-                    onToggleNotificationTitles = viewModel::setStoreNotificationTitles,
-                    onToggleWebCompanion = viewModel::toggleWebCompanion
-                )
+                com.omnimonitor.app.feature.lockout.ChildSettingsGate {
+                    SettingsScreen(
+                        diagnostics = uiState.apiDiagnostics,
+                        failures = uiState.activeFailures,
+                        coverage = uiState.coverageLedger,
+                        bootSessions = uiState.bootSessions,
+                        settings = uiState.dataPlanSettings,
+                        shizuku = uiState.shizukuStatus,
+                        webCompanion = uiState.webCompanion,
+                        onToggleNotificationTitles = viewModel::setStoreNotificationTitles,
+                        onToggleWebCompanion = viewModel::toggleWebCompanion
+                    )
+                }
             }
             composable("lockout") {
                 LockoutRoute(

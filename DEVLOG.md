@@ -411,3 +411,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Wired `DeviceOwnerEnforcer` & `applySignedParentCommand(...)` into `GameLockoutCoordinator.kt` and added the `Family` tab + `Allow Overlay` CTA in `LockoutScreen.kt`; added `ParentCommandAndDeviceOwnerTest.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 - Verified on Moto G34 5G (`ZA222KLZL3`): `GET_USAGE_STATS = allow`, auto-discovered 2 `CATEGORY_GAME` apps (`com.mobirix.swipebrick2`, `com.riotgames.mobile.leagueconnect`), verified `cmd package suspend --user 0 com.mobirix.swipebrick2` sets `suspended=true` and `unsuspend` restores `suspended=false`, and launched `MainActivity` (`navigate_to=lockout`) with zero crashes. Noted `SYSTEM_ALERT_WINDOW` and `Accessibility` are not yet granted by user on `ZA222KLZL3` (exposed in `Quick Setup Needed`).
+
+### 54. Child Mode Settings & Role Lockdown
+- Added `ChildModePolicy.kt` (`isChildRestricted`, `canSwitchRole` gated by Adult TOTP & Device Owner, `isSensitiveSettingsPage`) and `ChildLockdownPolicyTest.kt`.
+- Added `DISALLOW_CONFIG_DATE_TIME` to `DeviceOwnerEnforcer.kt`, `ChildSettingsGate` in `MainActivity.kt` / `LockoutScreen.kt` (locking OmniMonitor `SettingsScreen`, Role Switch, `Practice Mode`, `24h Break-Glass`, `15m Pass`, and `Unlock All Apps Now` in Child mode), and sensitive Android Settings interception (`App Info`, `Accessibility`, `Usage Access`, `Date & Time`, `Developer Options`) in `UrlBarGamingWatcher.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and Moto G34 5G (`ZA222KLZL3`) install + launch with zero crashes.

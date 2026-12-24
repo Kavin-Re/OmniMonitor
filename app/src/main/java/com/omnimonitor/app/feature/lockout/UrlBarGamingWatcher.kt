@@ -50,12 +50,15 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
 
-        if (pkg == "com.android.settings" && GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty()) {
+        val isChildDevice = ChildModePolicy.isChildRestricted(
+            ParentCommandEngine.getRole(applicationContext),
+            DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
+        )
+        if (pkg == "com.android.settings" &&
+            (isChildDevice || GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty())
+        ) {
             val text = event.text.joinToString(" ")
-            if (text.contains("OmniMonitor", ignoreCase = true) ||
-                text.contains("Accessibility", ignoreCase = true) ||
-                text.contains("Usage access", ignoreCase = true)
-            ) {
+            if (ChildModePolicy.isSensitiveSettingsPage(pkg, text)) {
                 val now = System.currentTimeMillis()
                 if (now - lastTamperLogMs > 60_000L) {
                     lastTamperLogMs = now
@@ -71,12 +74,23 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                                     packageName = pkg,
                                     userSerial = 0,
                                     eventType = "TAMPER_ATTEMPT_DETECTED",
-                                    detail = "Settings opened for OmniMonitor/Accessibility while locked",
+                                    detail = "Sensitive Settings opened: ${text.take(80)}",
                                     metadataJson = null
                                 )
                             )
                         }
                     }
+                }
+                if (isChildDevice) {
+                    val intent = android.content.Intent(this, LockedAppActivity::class.java).apply {
+                        flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, pkg)
+                        putExtra(LockedAppActivity.EXTRA_REASON, "System settings protected by Parent")
+                    }
+                    runCatching { startActivity(intent) }
+                    return
                 }
             }
         }
