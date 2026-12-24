@@ -155,16 +155,30 @@ fun LockoutRoute(
                                     checked = mainRule.enabled,
                                     onCheckedChange = { wantEnabled ->
                                         scope.launch {
-                                            val authOk = verifyTotpIfConfigured(totpConfig, totpInput)
                                             val proposed = mainRule.copy(enabled = wantEnabled, updatedAtUtc = System.currentTimeMillis())
-                                            when (val res = LockPolicyEngine.authorizeLoosening(mainRule, proposed, authOk)) {
-                                                is PolicyMutationResult.Allowed -> {
-                                                    withContext(Dispatchers.IO) { dao.upsertRule(res.rule) }
-                                                    statusMessage = if (wantEnabled) "Games Pool enabled." else "Games Pool paused."
-                                                    refreshState()
+                                            val preCheck = LockPolicyEngine.authorizeLoosening(mainRule, proposed, authGranted = false)
+                                            if (preCheck is PolicyMutationResult.Allowed) {
+                                                withContext(Dispatchers.IO) { dao.upsertRule(preCheck.rule) }
+                                                statusMessage = if (wantEnabled) "Games Pool enabled." else "Games Pool paused."
+                                                refreshState()
+                                            } else {
+                                                val challenge = withContext(Dispatchers.IO) {
+                                                    TotpVerificationService.verifyAndPersist(
+                                                        dao,
+                                                        totpInput,
+                                                        TrustedTimeClock.now().trustedUtcMs,
+                                                        android.os.SystemClock.elapsedRealtime()
+                                                    )
                                                 }
-                                                is PolicyMutationResult.Denied -> {
-                                                    statusMessage = "Loosening gated (${res.reasons.joinToString()}): enter valid TOTP code first."
+                                                if (challenge.authorized) {
+                                                    val allowed = LockPolicyEngine.authorizeLoosening(mainRule, proposed, authGranted = true)
+                                                    if (allowed is PolicyMutationResult.Allowed) {
+                                                        withContext(Dispatchers.IO) { dao.upsertRule(allowed.rule) }
+                                                        statusMessage = "Games Pool updated (${challenge.message})."
+                                                        refreshState()
+                                                    }
+                                                } else {
+                                                    statusMessage = "Loosening gated: ${challenge.message}"
                                                 }
                                             }
                                         }
@@ -179,16 +193,30 @@ fun LockoutRoute(
                                         selected = mainRule.dailyBudgetMs == mins * 60_000L,
                                         onClick = {
                                             scope.launch {
-                                                val authOk = verifyTotpIfConfigured(totpConfig, totpInput)
                                                 val proposed = mainRule.copy(dailyBudgetMs = mins * 60_000L, updatedAtUtc = System.currentTimeMillis())
-                                                when (val res = LockPolicyEngine.authorizeLoosening(mainRule, proposed, authOk)) {
-                                                    is PolicyMutationResult.Allowed -> {
-                                                        withContext(Dispatchers.IO) { dao.upsertRule(res.rule) }
-                                                        statusMessage = "Budget set to ${mins}m/day."
-                                                        refreshState()
+                                                val preCheck = LockPolicyEngine.authorizeLoosening(mainRule, proposed, authGranted = false)
+                                                if (preCheck is PolicyMutationResult.Allowed) {
+                                                    withContext(Dispatchers.IO) { dao.upsertRule(preCheck.rule) }
+                                                    statusMessage = "Budget tightened to ${mins}m/day."
+                                                    refreshState()
+                                                } else {
+                                                    val challenge = withContext(Dispatchers.IO) {
+                                                        TotpVerificationService.verifyAndPersist(
+                                                            dao,
+                                                            totpInput,
+                                                            TrustedTimeClock.now().trustedUtcMs,
+                                                            android.os.SystemClock.elapsedRealtime()
+                                                        )
                                                     }
-                                                    is PolicyMutationResult.Denied -> {
-                                                        statusMessage = "Increasing budget requires valid TOTP code."
+                                                    if (challenge.authorized) {
+                                                        val allowed = LockPolicyEngine.authorizeLoosening(mainRule, proposed, authGranted = true)
+                                                        if (allowed is PolicyMutationResult.Allowed) {
+                                                            withContext(Dispatchers.IO) { dao.upsertRule(allowed.rule) }
+                                                            statusMessage = "Budget set to ${mins}m/day (${challenge.message})."
+                                                            refreshState()
+                                                        }
+                                                    } else {
+                                                        statusMessage = "Increasing budget gated: ${challenge.message}"
                                                     }
                                                 }
                                             }
@@ -279,6 +307,56 @@ fun LockoutRoute(
                             Text("Secret (shown once): $setupSecretBase32", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                             Text("Recovery codes: ${setupRecoveryCodes.joinToString(", ")}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                         }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                    val challenge = withContext(Dispatchers.IO) {
+                                        TotpVerificationService.verifyAndPersist(
+                                            dao,
+                                            totpInput,
+                                            nowUtc,
+                                            android.os.SystemClock.elapsedRealtime()
+                                        )
+                                    }
+                                    if (challenge.authorized) {
+                                        val pass = TimedPassAndFriction.createTimedPass(
+                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                            15,
+                                            nowUtc,
+                                            "runtime"
+                                        )
+                                        withContext(Dispatchers.IO) { dao.upsertTimer(pass) }
+                                        statusMessage = "15-min Timed Pass granted (${challenge.message})."
+                                    } else {
+                                        statusMessage = "Timed Pass requires TOTP: ${challenge.message}"
+                                    }
+                                }
+                            }) {
+                                Text("15m Pass")
+                            }
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                    val bg = TimedPassAndFriction.createBreakGlassTimer(
+                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                        nowUtc,
+                                        "runtime"
+                                    )
+                                    withContext(Dispatchers.IO) { dao.upsertTimer(bg) }
+                                    statusMessage = "24h Break-Glass timer started."
+                                }
+                            }) {
+                                Text("24h Break-Glass")
+                            }
+                            OutlinedButton(onClick = {
+                                val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, usages, events)
+                                statusMessage = "Partner Digest CSV (${csv.lines().size - 1} rows) ready."
+                            }) {
+                                Text("Digest CSV")
+                            }
+                        }
                     }
                 }
 
@@ -354,27 +432,6 @@ fun LockoutRoute(
                 }
             }
         )
-    }
-}
-
-private suspend fun verifyTotpIfConfigured(config: TotpConfigEntity?, code: String): Boolean {
-    if (config == null || !config.enabled) return true
-    if (code.isBlank()) return false
-    return withContext(Dispatchers.IO) {
-        val secret = runCatching { TotpEngine.unwrapSecretWithKeystore(config) }.getOrNull() ?: return@withContext false
-        val algo = if (config.algorithm == "SHA256") TotpAlgorithm.SHA256 else TotpAlgorithm.SHA1
-        val res = TotpEngine.verifyWithGuards(
-            secret = secret,
-            candidateCode = code,
-            nowUtcMs = TrustedTimeClock.now().trustedUtcMs,
-            lastAcceptedStep = config.lastAcceptedStep,
-            failedAttempts = config.failedAttempts,
-            lockoutUntilUtc = config.lockoutUntilUtc,
-            periodSeconds = config.periodSeconds,
-            digits = config.digits,
-            algorithm = algo
-        )
-        res is TotpVerifyResult.Accepted
     }
 }
 
