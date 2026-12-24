@@ -348,5 +348,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `SprintC3Test.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`).
 - Verified on attached Moto G34 5G (`ZA222KLZL3`): `adb install -r` succeeded, `MainActivity` launched with zero crashes in `logcat -s AndroidRuntime:E`, and `omnimonitor.db` migrated cleanly to `user_version = 5` with all 10 new `lock_*`/`pip_appop_journal`/`totp_*` tables.
 
+### 44. Depth Passes 1 & 2 — Network/Cellular Depth & Usage/Timeline Depth
+- Added `NetworkAccountingDepth.kt` (`reconcileFgBgTotal`, burn-rate confidence interval min/median/max, `earfcnToBand`, `nrArfcnToBand`, 30s hysteresis `evaluate2gAnomaly` ignoring airplane mode) and `DepthPass1Test.kt`.
+- Added `UsageAndTimelineDepth.kt` (`pairUsageTransitions` handling dangling crashes, `detectCusumChangePoints`, `±3s` `findWakeCoincidences` without causal claim, `computeDeepSleepPercent`) and `DepthPass2Test.kt`.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
-- (All pending Sprint A2, Pass 7A, Pass 7B, B1, B2, C1, C2, C3 slices verified on `ZA222KLZL3`.)
+- [ ] Depth Passes 1 & 2 (`NetworkAccountingDepth`, `UsageAndTimelineDepth`) — Moto G34 5G verification
