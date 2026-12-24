@@ -303,7 +303,12 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `TrustedTimeClock.kt` (`currentNetworkTimeClock()` on API 33+ with monotonic `(bootId, elapsedRealtime)` anchor fallback & backward tamper detection) and `GameClassifier.kt` (`CATEGORY_GAME` + manual overrides + user-confirmed WebAPK/Instant Play heuristics, never auto-locking Chrome or GMS).
 - Added `LockPolicyEngineTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
 
+### 35. Pass 7A Slice C — Safe & Non-Interference Guarantee
+- Added `ProtectedPackageGuard.kt` (static + dynamic hard-blocking for Dialer, In-Call/Emergency, SMS, Launcher, IME, Settings, SystemUI, Package Installer, Permission Controller, WebView, active Device Admins, Accessibility services, Authenticator apps, Shizuku, and OmniMonitor; `shouldYieldOverlayForCallState` on `CALL_STATE_RINGING`/`OFFHOOK`; `isUntouchedEssential` for Clock/Camera/Maps/Calendar/Banking).
+- Added `ProtectedPackageGuardTest.kt`; `./gradlew testDebugUnitTest assembleDebug --no-daemon` passed (`BUILD SUCCESSFUL`). Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
 - [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check
 - [ ] Pass 7A Slice B (`LockPolicyEngine`, `TrustedTimeClock`, `GameClassifier`) — device clock/category verification
+- [ ] Pass 7A Slice C (`ProtectedPackageGuard` dynamic role/IME/admin/accessibility collection) — Moto G34 5G verification
