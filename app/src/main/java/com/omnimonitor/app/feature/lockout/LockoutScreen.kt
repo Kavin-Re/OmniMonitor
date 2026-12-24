@@ -443,9 +443,9 @@ fun LockoutRoute(
 
                             Text("1-Tap Focus Presets", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { scope.launch { applyQuickPreset(0, true) } }) { Text("Focus Now (0m)") }
-                                OutlinedButton(onClick = { scope.launch { applyQuickPreset(30, true) } }) { Text("30m / day") }
-                                OutlinedButton(onClick = { scope.launch { applyQuickPreset(60, true) } }) { Text("60m / day") }
+                                Button(onClick = { scope.launch { applyQuickPreset(0, true) } }) { Text("Focus Now", maxLines = 1) }
+                                OutlinedButton(onClick = { scope.launch { applyQuickPreset(30, true) } }) { Text("30m", maxLines = 1) }
+                                OutlinedButton(onClick = { scope.launch { applyQuickPreset(60, true) } }) { Text("60m", maxLines = 1) }
                             }
                         }
                     }
@@ -465,9 +465,7 @@ fun LockoutRoute(
                 }
 
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Quick Toggles", fontWeight = FontWeight.SemiBold)
+                    GroupedSection(title = "Quick Toggles") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -515,7 +513,6 @@ fun LockoutRoute(
                                     Text("Unlock All Apps Now")
                                 }
                             }
-                        }
                     }
                 }
             }
@@ -829,9 +826,7 @@ fun LockoutRoute(
             // TAB 4: FAMILY (ADULT / CHILD 2-PHONE CONTROL & DEVICE OWNER)
             else -> {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("2-Phone Setup (Primary ↔ Personal)", fontWeight = FontWeight.SemiBold)
+                    GroupedSection(title = "2-Phone Setup (Primary ↔ Personal)") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 DeviceRole.entries.forEach { role ->
                                     if (!isOwner || role == DeviceRole.CHILD_MANAGED) {
@@ -892,15 +887,12 @@ fun LockoutRoute(
                                     statusMessage = "Generated shared pairing secret. Tap '2-Min Pair Code' below to show QR."
                                 }) { Text("New Secret") }
                             }
-                        }
                     }
                 }
 
                 if (deviceRole == DeviceRole.ADULT_PARENT) {
                     item {
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Primary Phone Console", fontWeight = FontWeight.SemiBold)
+                        GroupedSection(title = "Primary Phone Console") {
                                 if (scannedChildRequest != null) {
                                     StatusPill(
                                         text = "Time request: +${scannedChildRequest!!.requestedMinutes}m — ${scannedChildRequest!!.reason}",
@@ -1089,7 +1081,6 @@ fun LockoutRoute(
                                         statusMessage = "Marked 'Talk later' — let's chat in person."
                                     }) { Text("Talk Later") }
                                 }
-                            }
                         }
                     }
 

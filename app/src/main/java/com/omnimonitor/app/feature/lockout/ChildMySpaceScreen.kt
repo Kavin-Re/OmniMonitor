@@ -9,6 +9,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -73,7 +75,7 @@ import kotlinx.coroutines.withContext
  * Keeps the phone itself 100% normal; hides all admin/surveillance chrome and jargon.
  * Quietly opens a Parent TOTP door on long-press of the "My Space" title or footer version.
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChildMySpaceScreen(
     settings: DataPlanSettings,
@@ -482,21 +484,29 @@ fun ChildMySpaceScreen(
                                     Text("+5m")
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 listOf(10, 15, 30, 45, 60).forEach { mins ->
                                     FilterChip(
                                         selected = askMinutes == mins,
                                         onClick = { askMinutes = mins },
-                                        label = { Text("${mins}m") }
+                                        label = { Text("${mins}m", maxLines = 1) }
                                     )
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 listOf("Finishing match", "With friends", "Trade from tomorrow").forEach { r ->
                                     FilterChip(
                                         selected = askReason == r,
                                         onClick = { askReason = r },
-                                        label = { Text(r) }
+                                        label = { Text(r, maxLines = 1) }
                                     )
                                 }
                             }
@@ -565,16 +575,16 @@ fun ChildMySpaceScreen(
 
                     item {
                         GroupedSection(title = "Customize My Look") {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 OmniThemeMode.entries.forEach { mode ->
                                     FilterChip(
                                         selected = settings.themeMode == mode,
                                         onClick = { onSelectThemeMode(mode) },
-                                        label = { Text(mode.label, maxLines = 1) },
-                                        modifier = Modifier.weight(1f)
+                                        label = { Text(mode.label, maxLines = 1) }
                                     )
                                 }
                             }

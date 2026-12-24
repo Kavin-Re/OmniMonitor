@@ -283,6 +283,17 @@ fun OmniMonitorTheme(
     }
 
     val semantic = if (useDark) DarkSemanticColors else LightSemanticColors
+    val view = androidx.compose.ui.platform.LocalView.current
+    if (!view.isInEditMode) {
+        androidx.compose.runtime.SideEffect {
+            val window = (view.context as? android.app.Activity)?.window
+            if (window != null) {
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !useDark
+                controller.isAppearanceLightNavigationBars = !useDark
+            }
+        }
+    }
 
     CompositionLocalProvider(LocalOmniSemanticColors provides semantic) {
         MaterialTheme(

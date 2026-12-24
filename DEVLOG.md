@@ -604,3 +604,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 ### 83. Custom Time-Proposal Stepper & Non-Begging UX
 - Upgraded `ChildMySpaceScreen.kt` ("Propose Extra Time") and `LockedAppActivity.kt` with a `-5m` / `+5m` custom duration stepper (`5..120m`), quick presets (`10m`–`60m`), `"Trade from tomorrow"` reason chip, and dignified `"Send +Xm"` framing.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 84. Live UI Audit & Fixes Across Both Phones
+- Fixed invisible dark status-bar icons on Samsung Galaxy A23 (`Theme.kt`) by syncing `WindowCompat.getInsetsController` `isAppearanceLightStatusBars` and `isAppearanceLightNavigationBars` to `!useDark`.
+- Fixed chip wrapping & text truncation (`60\nm`, 4-line `Trade from tomorrow`, `Syste`/`Charco`/`AMOL`) in `ChildMySpaceScreen.kt` by switching chip rows to `FlowRow`.
+- Fixed low-contrast switches and invisible `OutlinedButton` borders in `LockoutScreen.kt` (`Quick Toggles`, `2-Phone Setup`, `Primary Phone Console`) by replacing raw `Card`s with `GroupedSection` and preventing `60m / day` wrapping.
+- Added `verticalScroll` to `LockedAppActivity.kt` to prevent clipping on compact viewports or large font scales.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and re-verified screenshots on both phones.
