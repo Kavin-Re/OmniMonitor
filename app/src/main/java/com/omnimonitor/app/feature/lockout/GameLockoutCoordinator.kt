@@ -145,6 +145,17 @@ object GameLockoutCoordinator {
         }
     }
 
+    suspend fun activateChildProtectionDefaults(context: Context) {
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val rule = ensureDefaultGamesPool(context)
+        if (!rule.enabled) {
+            dao.upsertRule(rule.copy(enabled = true, updatedAtUtc = TrustedTimeClock.now().trustedUtcMs))
+        }
+        syncInstalledGamesToPool(context, rule.ruleId)
+        setScheduleEnabled(context, "sleep", true)
+        startEnforcementService(context)
+    }
+
     fun startEnforcementService(context: Context) {
         val intent = Intent(context, com.omnimonitor.app.core.monitoring.LiveMonitorService::class.java)
         runCatching {
@@ -767,10 +778,11 @@ object GameLockoutCoordinator {
         }
     }
 
-    private fun queryLatestForegroundPackage(context: Context, nowUtc: Long): String? {
+    private fun queryLatestForegroundPackage(context: Context, @Suppress("UNUSED_PARAMETER") nowUtc: Long): String? {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+        val wallNow = System.currentTimeMillis()
         return runCatching {
-            val events = usm.queryEvents(nowUtc - 120_000L, nowUtc)
+            val events = usm.queryEvents(wallNow - 120_000L, wallNow)
             val event = UsageEvents.Event()
             var latestPkg: String? = null
             var latestTs = 0L

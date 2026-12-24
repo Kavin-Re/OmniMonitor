@@ -557,3 +557,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added 1-tap `Scan Pass QR` (instant unlock on scan) and `Ask +15m` (Wi-Fi queue + QR) directly on `LockedAppActivity.kt`.
 - Added signed `OMNI_APPS1` (`SignedRestrictedApps` in `ParentCommandEngine.kt`, `QrPairingAndCommandHandler.kt`, `WifiP2pSyncManager.kt`) + "Paired Phone • Restricted Apps & Usage" card in `LockoutScreen.kt` and "Apps in Daily Plan" + `Share Restricted Apps QR` in `ChildMySpaceScreen.kt`.
 - Extended `ParentChildHardeningTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 76. Fix App Blocking Auto-Activation, Foreground Query, Role Reset & Break UX
+- Added `GameLockoutCoordinator.activateChildProtectionDefaults(context)` (enables `games_pool`, syncs installed games, enables `Night Quiet (23:00–07:00)`, and starts `LiveMonitorService`) and wired it into `MainActivity.onCreate` when `CHILD_MANAGED` is active and into `LockoutScreen` `Scan & Join` completion.
+- Fixed `queryLatestForegroundPackage` in `GameLockoutCoordinator.kt` to query `UsageStatsManager.queryEvents` with `System.currentTimeMillis()`.
+- Fixed `autoSetChildAfterScan` not resetting on `QrScannerDialog` `onDismiss` in `LockoutScreen.kt` (preventing accidental role flip after cancelling `Scan & Join`).
+- Replaced dummy `Flex Pause Banking` in `ChildMySpaceScreen.kt` with an honest "Take a Break (Save Point)" card explaining automatic timer pause.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

@@ -42,7 +42,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -105,6 +107,17 @@ class MainActivity : ComponentActivity() {
         com.omnimonitor.app.core.security.AppLockGuard.applyFlagSecure(this, com.omnimonitor.app.core.security.AppLockGuard.flagSecureEnabled)
         com.omnimonitor.app.core.shortcuts.OmniShortcuts.publish(applicationContext)
         com.omnimonitor.app.core.notifications.OmniNotificationRouter.ensureChannels(applicationContext)
+        if (com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
+                com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext),
+                com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
+            )
+        ) {
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.activateChildProtectionDefaults(applicationContext)
+                }
+            }
+        }
         pendingRoute = intent?.getStringExtra("navigate_to")
         pendingSyncToken = com.omnimonitor.app.feature.lockout.ShareLinkUtils.extractTokenFromUri(intent?.data)
         setContent {

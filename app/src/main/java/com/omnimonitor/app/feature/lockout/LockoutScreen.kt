@@ -224,7 +224,10 @@ fun LockoutRoute(
                             if (autoSetChildAfterScan && ChildModePolicy.canSwitchRole(deviceRole, DeviceRole.CHILD_MANAGED, isOwner, true)) {
                                 deviceRole = DeviceRole.CHILD_MANAGED
                                 ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
-                                statusMessage = "${outcome.message} Ready — My Space active."
+                                withContext(Dispatchers.IO) {
+                                    GameLockoutCoordinator.activateChildProtectionDefaults(context)
+                                }
+                                statusMessage = "${outcome.message} Ready — My Space & Focus Guard active."
                             } else {
                                 statusMessage = outcome.message
                             }
@@ -244,7 +247,10 @@ fun LockoutRoute(
                     refreshState()
                 }
             },
-            onDismiss = { showQrScanner = false }
+            onDismiss = {
+                showQrScanner = false
+                autoSetChildAfterScan = false
+            }
         )
     }
 

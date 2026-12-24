@@ -112,7 +112,6 @@ fun ChildMySpaceScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var flexPaused by remember { mutableStateOf(prefs.getBoolean("flex_paused", false)) }
-    var bankedMinutes by remember { mutableIntStateOf(prefs.getInt("banked_min", 0)) }
     var windDownChoice by remember { mutableIntStateOf(prefs.getInt("wind_down_min", 5)) }
     var splitChoice by remember { mutableStateOf(prefs.getString("split_choice", "Balanced") ?: "Balanced") }
     var askReason by remember { mutableStateOf("Finishing match") }
@@ -306,9 +305,9 @@ fun ChildMySpaceScreen(
                     }
 
                     item {
-                        GroupedSection(title = "Flex Pause Banking") {
+                        GroupedSection(title = "Take a Break (Save Point)") {
                             Text(
-                                text = "Need to step away? Pause your timer now and save unused minutes for later today.",
+                                text = "Your daily timer pauses automatically whenever you close a game or lock your phone. Step away anytime without losing progress.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -317,18 +316,15 @@ fun ChildMySpaceScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                StatusPill(text = "Banked: ${bankedMinutes}m", tone = StatusTone.INFO)
+                                StatusPill(
+                                    text = if (flexPaused) "On Break" else "${leftMin}m Safe",
+                                    tone = if (flexPaused) StatusTone.INFO else StatusTone.GOOD
+                                )
                                 Button(onClick = {
                                     flexPaused = !flexPaused
-                                    if (flexPaused) {
-                                        bankedMinutes = (bankedMinutes + leftMin.coerceAtMost(15L).toInt()).coerceAtMost(60)
-                                    }
-                                    prefs.edit()
-                                        .putBoolean("flex_paused", flexPaused)
-                                        .putInt("banked_min", bankedMinutes)
-                                        .apply()
+                                    prefs.edit().putBoolean("flex_paused", flexPaused).apply()
                                 }) {
-                                    Text(if (flexPaused) "Resume Session" else "Save Point & Pause")
+                                    Text(if (flexPaused) "Back to Day" else "Log Break")
                                 }
                             }
                         }
