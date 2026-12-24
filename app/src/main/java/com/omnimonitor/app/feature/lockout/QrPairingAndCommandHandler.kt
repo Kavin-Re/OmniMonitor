@@ -24,10 +24,15 @@ object QrPairingAndCommandHandler {
     ): QrFamilyOutcome {
         val trimmed = rawPayload.trim()
 
-        // 1. Expiring 2-minute Pairing Offer (OMNI_PAIR1|...)
+        // 1. Expiring 2-minute Pairing Offer (OMNI_PAIR1|...) — single-use nonce consumption
         if (trimmed.startsWith("OMNI_PAIR1|")) {
             val offer = FamilyTrustAndPairing.acceptPairingOffer(trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Pairing QR expired (>2m) or invalid.")
+            val offerKey = "${offer.pairId}|${offer.expiresAtUtc}"
+            if (ParentCommandEngine.isPairOfferConsumed(context, offerKey)) {
+                return QrFamilyOutcome.Rejected("Pairing QR already used — generate a fresh 2-min code.")
+            }
+            ParentCommandEngine.markPairOfferConsumed(context, offerKey)
             ParentCommandEngine.setPairId(context, offer.pairId)
             ParentCommandEngine.setPairedSecretBase32(context, offer.secretBase32)
             // Zero-friction: also initialize Keystore-wrapped TOTP config + recovery codes if not already configured
@@ -83,12 +88,17 @@ object QrPairingAndCommandHandler {
             }
         }
 
-        // 3. Signed Child Request (OMNI_REQ1|...)
+        // 3. Signed Child Request (OMNI_REQ1|...) — replay-protected by sequence
         if (trimmed.startsWith("OMNI_REQ1|")) {
             val b32 = ParentCommandEngine.getPairedSecretBase32(context)
                 ?: return QrFamilyOutcome.Rejected("Pair devices first to verify child requests.")
             val req = ParentCommandEngine.verifyChildRequest(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid or expired child request QR.")
+            val lastReqSeq = ParentCommandEngine.getLastAcceptedRequestSequence(context)
+            if (req.sequence <= lastReqSeq) {
+                return QrFamilyOutcome.Rejected("Child request already processed (replay rejected).")
+            }
+            ParentCommandEngine.setLastAcceptedRequestSequence(context, req.sequence)
             return QrFamilyOutcome.ChildRequestReceived(req)
         }
 

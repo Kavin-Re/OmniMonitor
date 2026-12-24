@@ -495,5 +495,11 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `ON_RESUME` lifecycle observer in `LockoutScreen.kt` for instant Guard Readiness refresh after returning from Android Settings, plus automatic `FLAG_SECURE` whenever pairing/command QR codes or the scanner are active.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
 
+### 67. Single-Use QR Nonce Consumption, Request Replay Guard & Live Countdowns
+- Added single-use `OMNI_PAIR1` offer nonce consumption (`isPairOfferConsumed` / `markPairOfferConsumed`) in `ParentCommandEngine.kt` & `QrPairingAndCommandHandler.kt` so a scanned pairing QR cannot be replayed even inside its 2-minute window.
+- Added sequence replay protection (`getLastAcceptedRequestSequence` / `setLastAcceptedRequestSequence`) for `OMNI_REQ1` child requests.
+- Added live 1-second TOTP countdown bar (`123 456` + `30s` progress bar) in Adult Parent Console, live 2-minute expiry countdown on `2-Min Pair Code` QR, and 1-tap `Scan & Child` onboarding button in `LockoutScreen.kt`.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
 PENDING DEVICE VERIFY:
 - [ ] Moto G34 5G (`ZA222KLZL3`) detached during build: install `app-debug.apk`, test `Scan QR` CameraX preview + `2-Min Pair Code` QR bitmap + `Fix Next` Guard Readiness + `Wi-Fi QR` bitmap.

@@ -114,6 +114,7 @@ fun LockoutRoute(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showAdbSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var autoSetChildAfterScan by remember { mutableStateOf(false) }
     var scannedChildRequest by remember { mutableStateOf<SignedChildRequest?>(null) }
 
     suspend fun refreshState() {
@@ -220,7 +221,14 @@ fun LockoutRoute(
                     when (outcome) {
                         is QrFamilyOutcome.Paired -> {
                             pairedSecretInput = outcome.secretBase32
-                            statusMessage = outcome.message
+                            if (autoSetChildAfterScan && ChildModePolicy.canSwitchRole(deviceRole, DeviceRole.CHILD_MANAGED, isOwner, true)) {
+                                deviceRole = DeviceRole.CHILD_MANAGED
+                                ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
+                                statusMessage = "${outcome.message} Switched to Child My Space."
+                            } else {
+                                statusMessage = outcome.message
+                            }
+                            autoSetChildAfterScan = false
                         }
                         is QrFamilyOutcome.CommandApplied -> {
                             statusMessage = outcome.message
@@ -844,17 +852,20 @@ fun LockoutRoute(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { showQrScanner = true }) { Text("Scan QR") }
+                                Button(onClick = {
+                                    autoSetChildAfterScan = false
+                                    showQrScanner = true
+                                }) { Text("Scan QR") }
+                                OutlinedButton(onClick = {
+                                    autoSetChildAfterScan = true
+                                    showQrScanner = true
+                                }) { Text("Scan & Child") }
                                 OutlinedButton(onClick = {
                                     val generated = TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20))
                                     pairedSecretInput = generated
                                     ParentCommandEngine.setPairedSecretBase32(context, generated)
                                     statusMessage = "Generated shared pairing secret. Tap '2-Min Pair Code' below to show QR."
                                 }) { Text("New Secret") }
-                                OutlinedButton(onClick = {
-                                    ParentCommandEngine.setPairedSecretBase32(context, pairedSecretInput)
-                                    statusMessage = "Saved shared pairing secret."
-                                }) { Text("Save") }
                             }
                         }
                     }
@@ -873,9 +884,28 @@ fun LockoutRoute(
                                 }
                                 val b32 = ParentCommandEngine.getPairedSecretBase32(context)
                                 if (!b32.isNullOrBlank()) {
-                                    val nowSec = TrustedTimeClock.now().trustedUtcMs / 1000L
-                                    val liveOtp = TotpEngine.generateCodeAtTime(TotpEngine.decodeBase32(b32), nowSec)
-                                    Text("Child Unlock Code: $liveOtp", style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace)
+                                    var otpTickSec by remember { mutableStateOf(TrustedTimeClock.now().trustedUtcMs / 1000L) }
+                                    LaunchedEffect(b32) {
+                                        while (true) {
+                                            otpTickSec = TrustedTimeClock.now().trustedUtcMs / 1000L
+                                            kotlinx.coroutines.delay(1_000L)
+                                        }
+                                    }
+                                    val liveOtp = TotpEngine.generateCodeAtTime(TotpEngine.decodeBase32(b32), otpTickSec)
+                                    val remSec = (30 - (otpTickSec % 30)).toInt()
+                                    val formattedOtp = if (liveOtp.length == 6) "${liveOtp.substring(0, 3)} ${liveOtp.substring(3)}" else liveOtp
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Child Unlock Code: $formattedOtp", style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace)
+                                        StatusPill(text = "${remSec}s", tone = if (remSec <= 5) StatusTone.WARNING else StatusTone.INFO)
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { remSec / 30f },
+                                        modifier = Modifier.fillMaxWidth().height(4.dp)
+                                    )
                                 } else {
                                     Text("Save a shared pairing secret above first.", style = MaterialTheme.typography.bodySmall)
                                 }
@@ -1012,16 +1042,42 @@ fun LockoutRoute(
                             }) { Text("Wi-Fi P2P Sync") }
                         }
                         if (pairingOffer != null) {
-                            QrCodeCard(
-                                payload = pairingOffer!!.qrPayload,
-                                label = "Scan on second phone (expires in 2m)",
-                                sizeDp = 170.dp
-                            )
-                            Text(
-                                "6-Digit Pair PIN: ${pairingOffer!!.pin6Digit} (expires in 2m)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontFamily = FontFamily.Monospace
-                            )
+                            var pairRemSec by remember(pairingOffer) {
+                                mutableIntStateOf(((pairingOffer!!.expiresAtUtc - TrustedTimeClock.now().trustedUtcMs) / 1000L).toInt().coerceAtLeast(0))
+                            }
+                            LaunchedEffect(pairingOffer) {
+                                while (pairRemSec > 0) {
+                                    kotlinx.coroutines.delay(1_000L)
+                                    pairRemSec = ((pairingOffer!!.expiresAtUtc - TrustedTimeClock.now().trustedUtcMs) / 1000L).toInt().coerceAtLeast(0)
+                                }
+                            }
+                            val pairCountdownLabel = if (pairRemSec > 0) {
+                                "Expires in ${pairRemSec / 60}m ${pairRemSec % 60}s"
+                            } else {
+                                "Expired — tap 2-Min Pair Code to refresh"
+                            }
+                            if (pairRemSec > 0) {
+                                QrCodeCard(
+                                    payload = pairingOffer!!.qrPayload,
+                                    label = "Scan on second phone ($pairCountdownLabel)",
+                                    sizeDp = 170.dp
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "6-Digit Pair PIN: ${pairingOffer!!.pin6Digit}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                StatusPill(
+                                    text = pairCountdownLabel,
+                                    tone = if (pairRemSec > 15) StatusTone.GOOD else StatusTone.WARNING
+                                )
+                            }
                         }
                         Text("P2P Status: $p2pStatus", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

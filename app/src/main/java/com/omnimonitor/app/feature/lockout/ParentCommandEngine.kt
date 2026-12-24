@@ -142,6 +142,28 @@ object ParentCommandEngine {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("child_last_seq", seq).apply()
     }
 
+    fun getLastAcceptedRequestSequence(context: Context): Long {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("req_last_seq", 0L)
+    }
+
+    fun setLastAcceptedRequestSequence(context: Context, seq: Long) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("req_last_seq", seq).apply()
+    }
+
+    fun isPairOfferConsumed(context: Context, offerKey: String): Boolean {
+        val set = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet("consumed_pair_offers", emptySet()) ?: emptySet()
+        return offerKey in set
+    }
+
+    fun markPairOfferConsumed(context: Context, offerKey: String) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val next = (prefs.getStringSet("consumed_pair_offers", emptySet()) ?: emptySet()).toMutableSet()
+        if (next.size > 32) next.clear()
+        next.add(offerKey)
+        prefs.edit().putStringSet("consumed_pair_offers", next).apply()
+    }
+
     fun signCommand(
         secretBytes: ByteArray,
         type: ParentCommandType,
