@@ -13,6 +13,16 @@ fun interface ShellCommandExecutor {
 }
 
 object LockoutEnforcer {
+    fun executeSuspendCommand(packageName: String, userSerial: Int, executor: ShellCommandExecutor): Pair<Int, String> {
+        val primary = executor.run("cmd package suspend --user $userSerial $packageName")
+        return if (primary.first == 0) primary else executor.run("pm suspend --user $userSerial $packageName")
+    }
+
+    fun executeUnsuspendCommand(packageName: String, userSerial: Int, executor: ShellCommandExecutor): Pair<Int, String> {
+        val primary = executor.run("cmd package unsuspend --user $userSerial $packageName")
+        return if (primary.first == 0) primary else executor.run("pm unsuspend --user $userSerial $packageName")
+    }
+
     suspend fun suspendPackageWithJournal(
         context: Context,
         dao: LockDao,
@@ -31,7 +41,7 @@ object LockoutEnforcer {
             (flags and ApplicationInfo.FLAG_SUSPENDED) != 0
         }.getOrDefault(false)
 
-        val (exit, output) = executor.run("pm suspend --user $userSerial $packageName")
+        val (exit, output) = executeSuspendCommand(packageName, userSerial, executor)
         val verifiedSuspended = if (exit == 0) {
             runCatching {
                 val flags = context.packageManager.getApplicationInfo(packageName, 0).flags
@@ -76,7 +86,7 @@ object LockoutEnforcer {
         executor: ShellCommandExecutor
     ): Boolean {
         val nowUtc = System.currentTimeMillis()
-        val (exit, output) = executor.run("pm unsuspend --user $userSerial $packageName")
+        val (exit, output) = executeUnsuspendCommand(packageName, userSerial, executor)
         if (exit == 0) {
             dao.markSuspensionRestored(packageName, userSerial, nowUtc)
         }
