@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.dao.SampleDao
 import com.omnimonitor.app.core.database.dao.Sprint0Dao
 import com.omnimonitor.app.core.database.dao.TimelineDao
@@ -16,12 +17,22 @@ import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
 import com.omnimonitor.app.core.database.entity.DeviceEventEntity
 import com.omnimonitor.app.core.database.entity.HotspotSessionEntity
 import com.omnimonitor.app.core.database.entity.IntelligenceInsightEntity
+import com.omnimonitor.app.core.database.entity.LockEventEntity
+import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
+import com.omnimonitor.app.core.database.entity.LockRuleEntity
+import com.omnimonitor.app.core.database.entity.LockRuleMemberEntity
+import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
+import com.omnimonitor.app.core.database.entity.LockTimerEntity
+import com.omnimonitor.app.core.database.entity.LockUsageJournalEntity
 import com.omnimonitor.app.core.database.entity.MonitoringSessionEntity
 import com.omnimonitor.app.core.database.entity.NetworkSampleEntity
 import com.omnimonitor.app.core.database.entity.NotificationRecordEntity
+import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
 import com.omnimonitor.app.core.database.entity.ScreenEventEntity
 import com.omnimonitor.app.core.database.entity.SignalDeadzoneEntity
 import com.omnimonitor.app.core.database.entity.TimelineNoteEntity
+import com.omnimonitor.app.core.database.entity.TotpConfigEntity
+import com.omnimonitor.app.core.database.entity.TotpRecoveryCodeEntity
 import com.omnimonitor.app.core.database.entity.UsageEventEntity
 import com.omnimonitor.app.core.database.migrations.DatabaseMigrations
 
@@ -42,15 +53,26 @@ import com.omnimonitor.app.core.database.migrations.DatabaseMigrations
         CollectorCoverageEntity::class,
         ChargeSessionEntity::class,
         TimelineNoteEntity::class,
-        SignalDeadzoneEntity::class
+        SignalDeadzoneEntity::class,
+        LockRuleEntity::class,
+        LockRuleMemberEntity::class,
+        LockPoolUsageEntity::class,
+        LockUsageJournalEntity::class,
+        LockEventEntity::class,
+        LockTimerEntity::class,
+        LockSuspensionEntity::class,
+        PipAppOpJournalEntity::class,
+        TotpConfigEntity::class,
+        TotpRecoveryCodeEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun timelineDao(): TimelineDao
     abstract fun sampleDao(): SampleDao
     abstract fun sprint0Dao(): Sprint0Dao
+    abstract fun lockDao(): LockDao
 
     companion object {
         @Volatile

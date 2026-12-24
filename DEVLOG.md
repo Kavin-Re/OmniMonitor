@@ -293,5 +293,11 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
 - Moto G34 5G not attached during verification (`adb devices` empty); queued in `PENDING DEVICE VERIFY`.
 
+### 33. Pass 7A Slice A — Lockout Schema & MIGRATION_4_5
+- Added `LockEntities.kt` (`lock_rules`, `lock_rule_members`, `lock_pool_usage` with `('*', -1)` union row, `lock_usage_journal`, `lock_events`, `lock_timers`, `lock_suspensions`, `pip_appop_journal`, `totp_config`, `totp_recovery_codes`) with no SQL `CHECK` constraints or partial indexes.
+- Added `LockDao.kt`, bumped `AppDatabase` to `version = 5`, exported `5.json`, added `MIGRATION_4_5` in `DatabaseMigrations.kt`, and updated `MigrationIntegrityTest.kt`.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`); Moto G34 5G not attached (`adb devices` empty).
+
 ## PENDING DEVICE VERIFY
 - [ ] Sprint A2 (`AppDossierScreen`, `StorageForecast`, T0 `appStandbyBucket`, Unused Apps 30d+) — adb install, Room DB & logcat check
+- [ ] Pass 7A Slice A (`MIGRATION_4_5`, `user_version = 5`, `lock_*` & `totp_*` tables) — adb install & Room migration check

@@ -54,5 +54,25 @@ class MigrationIntegrityTest {
                 assertTrue("v4 schema missing $table", v4Text.contains("\"$table\""))
             }
         }
+
+        val v5 = File(schemaDir, "5.json")
+        if (v5.exists()) {
+            val v5Text = v5.readText()
+            listOf(
+                "lock_rules",
+                "lock_rule_members",
+                "lock_pool_usage",
+                "lock_usage_journal",
+                "lock_events",
+                "lock_timers",
+                "lock_suspensions",
+                "pip_appop_journal",
+                "totp_config",
+                "totp_recovery_codes"
+            ).forEach { table ->
+                assertTrue("v5 schema missing $table", v5Text.contains("\"$table\""))
+            }
+            assertTrue("v5 schema must not contain SQL CHECK constraints", !v5Text.contains("CHECK("))
+        }
     }
 }

@@ -142,5 +142,187 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `lock_rules` (
+                    `ruleId` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `isPoolRule` INTEGER NOT NULL,
+                    `dailyBudgetMs` INTEGER NOT NULL,
+                    `maxSessionMs` INTEGER NOT NULL,
+                    `cooldownMinutes` INTEGER NOT NULL,
+                    `gapForgivenessMs` INTEGER NOT NULL,
+                    `zoneId` TEXT NOT NULL,
+                    `resetHour` INTEGER NOT NULL,
+                    `rolloverEnabled` INTEGER NOT NULL,
+                    `enabled` INTEGER NOT NULL,
+                    `strictMode` INTEGER NOT NULL,
+                    `updatedAtUtc` INTEGER NOT NULL,
+                    PRIMARY KEY(`ruleId`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_rules_enabled` ON `lock_rules` (`enabled`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `lock_rule_members` (
+                    `ruleId` TEXT NOT NULL,
+                    `packageName` TEXT NOT NULL,
+                    `userSerial` INTEGER NOT NULL,
+                    `signerSha256` TEXT,
+                    `source` TEXT NOT NULL,
+                    `excluded` INTEGER NOT NULL,
+                    PRIMARY KEY(`ruleId`, `packageName`, `userSerial`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_rule_members_packageName_userSerial` ON `lock_rule_members` (`packageName`, `userSerial`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `lock_pool_usage` (
+                    `ruleId` TEXT NOT NULL,
+                    `cycleKey` TEXT NOT NULL,
+                    `packageName` TEXT NOT NULL,
+                    `userSerial` INTEGER NOT NULL,
+                    `usedMs` INTEGER NOT NULL,
+                    `saveGraceUsed` INTEGER NOT NULL,
+                    `lastUpdatedUtc` INTEGER NOT NULL,
+                    PRIMARY KEY(`ruleId`, `cycleKey`, `packageName`, `userSerial`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_pool_usage_cycleKey` ON `lock_pool_usage` (`cycleKey`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `lock_usage_journal` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `ruleId` TEXT NOT NULL,
+                    `cycleKey` TEXT NOT NULL,
+                    `packageName` TEXT NOT NULL,
+                    `userSerial` INTEGER NOT NULL,
+                    `bootId` TEXT NOT NULL,
+                    `startElapsedMs` INTEGER NOT NULL,
+                    `endElapsedMs` INTEGER NOT NULL,
+                    `deltaMs` INTEGER NOT NULL,
+                    `source` TEXT NOT NULL,
+                    `recordedAtUtc` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_usage_journal_ruleId_cycleKey` ON `lock_usage_journal` (`ruleId`, `cycleKey`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_usage_journal_packageName_userSerial` ON `lock_usage_journal` (`packageName`, `userSerial`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `lock_events` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `timestampUtc` INTEGER NOT NULL,
+                    `elapsedRealtimeMs` INTEGER NOT NULL,
+                    `bootId` TEXT NOT NULL,
+                    `ruleId` TEXT,
+                    `packageName` TEXT,
+                    `userSerial` INTEGER,
+                    `eventType` TEXT NOT NULL,
+                    `detail` TEXT NOT NULL,
+                    `metadataJson` TEXT
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_events_timestampUtc` ON `lock_events` (`timestampUtc`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_events_ruleId_timestampUtc` ON `lock_events` (`ruleId`, `timestampUtc`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_events_eventType` ON `lock_events` (`eventType`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `lock_timers` (
+                    `timerKey` TEXT NOT NULL,
+                    `ruleId` TEXT NOT NULL,
+                    `packageName` TEXT NOT NULL,
+                    `userSerial` INTEGER NOT NULL,
+                    `timerType` TEXT NOT NULL,
+                    `startedAtUtc` INTEGER NOT NULL,
+                    `expiresAtUtc` INTEGER NOT NULL,
+                    `lastActiveElapsedMs` INTEGER NOT NULL,
+                    `bootId` TEXT NOT NULL,
+                    `active` INTEGER NOT NULL,
+                    PRIMARY KEY(`timerKey`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_timers_ruleId_active` ON `lock_timers` (`ruleId`, `active`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `lock_suspensions` (
+                    `packageName` TEXT NOT NULL,
+                    `userSerial` INTEGER NOT NULL,
+                    `ruleId` TEXT NOT NULL,
+                    `suspendedAtUtc` INTEGER NOT NULL,
+                    `priorFlagSuspended` INTEGER NOT NULL,
+                    `restoredAtUtc` INTEGER,
+                    `status` TEXT NOT NULL,
+                    PRIMARY KEY(`packageName`, `userSerial`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_suspensions_status` ON `lock_suspensions` (`status`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `pip_appop_journal` (
+                    `packageName` TEXT NOT NULL,
+                    `uid` INTEGER NOT NULL,
+                    `priorMode` INTEGER NOT NULL,
+                    `changedAtUtc` INTEGER NOT NULL,
+                    `restoredAtUtc` INTEGER,
+                    `active` INTEGER NOT NULL,
+                    PRIMARY KEY(`packageName`, `uid`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_pip_appop_journal_active` ON `pip_appop_journal` (`active`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `totp_config` (
+                    `id` INTEGER NOT NULL,
+                    `enabled` INTEGER NOT NULL,
+                    `partnerMode` INTEGER NOT NULL,
+                    `algorithm` TEXT NOT NULL,
+                    `digits` INTEGER NOT NULL,
+                    `periodSeconds` INTEGER NOT NULL,
+                    `keystoreAlias` TEXT NOT NULL,
+                    `encryptedSecretBase64` TEXT NOT NULL,
+                    `ivBase64` TEXT NOT NULL,
+                    `lastAcceptedStep` INTEGER NOT NULL,
+                    `failedAttempts` INTEGER NOT NULL,
+                    `lockoutUntilUtc` INTEGER NOT NULL,
+                    `updatedAtUtc` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `totp_recovery_codes` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `codeHashHex` TEXT NOT NULL,
+                    `saltHex` TEXT NOT NULL,
+                    `used` INTEGER NOT NULL,
+                    `usedAtUtc` INTEGER,
+                    `createdAtUtc` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_totp_recovery_codes_used` ON `totp_recovery_codes` (`used`)")
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 }
