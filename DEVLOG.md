@@ -440,3 +440,8 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `OmniUiKit.kt`: `HeroMetricCard`, `BentoTile`, `GroupedSection`, `StatusPill` (`GOOD`/`WARNING`/`CRITICAL`/`INFO`/`MUTED`), `OmniEmptyState`, `SegmentedPillTabs`, `ProLineChart` (gradient area fill, gridlines, min/max readout, interactive drag/tap crosshair with `TextHandleMove` haptics), and `SquarifiedTreemap` (`computeSquarifiedLayout` Bruls-Huizing-van Wijk algorithm).
 - Added `SquarifiedTreemapTest.kt` verifying area conservation, bounds, and zero/empty handling.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 58. Section 8 U3 — Global Shell & Dashboards
+- Upgraded `MainActivity.kt` with Outlined→Filled active bottom navigation icons, collapsing `LargeTopAppBar` (`exitUntilCollapsedScrollBehavior`), and prominent Command Palette search trigger.
+- Rebuilt `DashboardScreen.kt` (`TodayTabScreen`, `NetworkTabScreen`, `DeviceTabScreen`, `ToolsTabScreen`) using `HeroMetricCard` + animated `HealthRingGauge`, 2×2 `BentoTile` grid, GlassWire-style scrubbable `ProLineChart` activity strip, and `GroupedSection` containers.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
