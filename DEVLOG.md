@@ -502,4 +502,4 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
 
 PENDING DEVICE VERIFY:
-- [ ] Moto G34 5G (`ZA222KLZL3`) detached during build: install `app-debug.apk`, test `Scan QR` CameraX preview + `2-Min Pair Code` QR bitmap + `Fix Next` Guard Readiness + `Wi-Fi QR` bitmap.
+- [x] Verified latest QR-enabled APK (`26f1abf`) on both Samsung Galaxy A23 (`RZ8T30YGA8Z`, Child, Android 14) and Moto G34 5G (`ZA222KLZL3`, Parent) with zero `AndroidRuntime:E` crashes; live CameraX QR scanner, torch, reticle, Device Admin, Accessibility Settings Guard, and permissions verified on `RZ8T30YGA8Z`.
