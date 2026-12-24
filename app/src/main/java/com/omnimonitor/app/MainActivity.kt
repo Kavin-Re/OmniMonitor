@@ -92,12 +92,14 @@ private sealed class TopTab(
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingRoute by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         com.omnimonitor.app.core.shortcuts.OmniShortcuts.publish(applicationContext)
         com.omnimonitor.app.core.notifications.OmniNotificationRouter.ensureChannels(applicationContext)
-        val initialRoute = intent?.getStringExtra("navigate_to")
+        pendingRoute = intent?.getStringExtra("navigate_to")
         setContent {
             val vm: OmniViewModel = viewModel()
             val rootState by vm.uiState.collectAsStateWithLifecycle()
@@ -105,9 +107,19 @@ class MainActivity : ComponentActivity() {
                 themeMode = rootState.dataPlanSettings.themeMode,
                 useDynamicColor = rootState.dataPlanSettings.useDynamicColor
             ) {
-                OmniMonitorApp(viewModel = vm, initialRoute = initialRoute)
+                OmniMonitorApp(
+                    viewModel = vm,
+                    initialRoute = pendingRoute,
+                    onConsumeInitialRoute = { pendingRoute = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingRoute = intent.getStringExtra("navigate_to")
     }
 }
 
@@ -115,17 +127,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun OmniMonitorApp(
     viewModel: OmniViewModel = viewModel(),
-    initialRoute: String? = null
+    initialRoute: String? = null,
+    onConsumeInitialRoute: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     androidx.compose.runtime.LaunchedEffect(initialRoute) {
-        when (initialRoute) {
-            "lockout", "timeline", "radio", "settings", "hotspot", "dataplan" -> navController.navigate(initialRoute)
+        val route = initialRoute ?: return@LaunchedEffect
+        when (route) {
+            "lockout", "timeline", "radio", "settings", "hotspot", "dataplan" -> navController.navigate(route)
             "mark_moment" -> {
                 viewModel.addTimelineNote("Marked Moment (Shortcut)")
                 navController.navigate("timeline")
             }
         }
+        onConsumeInitialRoute()
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val backStack by navController.currentBackStackEntryAsState()

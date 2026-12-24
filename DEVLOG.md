@@ -476,4 +476,7 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `WifiP2pSyncManager.kt` (`NsdManager` + `WifiManager.MulticastLock` + pinned TLS 1.3 cert fingerprint with offline fallback) and wired into `LockoutScreen.kt` Family tab.
 - Added `ParentChildHardeningTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
 
-IN PROGRESS: Section 12 (Exhaustive Human-Centric QA on Moto G34 5G)
+### 64. Section 12 — Exhaustive Human-Centric QA & Polish
+- Verified `Today`, `Network`, `Device`, `Tools`, `Game Lockout & Focus` (all 5 `SegmentedPillTabs` including `Family`), `1.3x` font scale, and Landscape/Portrait rotation on Moto G34 5G (`ZA222KLZL3`) via `uiautomator` + `logcat` with zero crashes.
+- Fixed warm-launch deep-link handling by adding `onNewIntent` + `pendingRoute` state in `MainActivity.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and final Moto G34 5G APK install + launch with zero `AndroidRuntime:E` errors in `logcat`.
