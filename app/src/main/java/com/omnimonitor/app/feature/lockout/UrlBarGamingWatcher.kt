@@ -60,6 +60,24 @@ object UrlBarGamingWatcher {
         if (drillMode || pkg !in lockedPackages) return false
         return !ProtectedPackageGuard.isProtectedStatic(pkg).isProtected
     }
+
+    fun isServiceEnabled(context: android.content.Context): Boolean {
+        val am = context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE)
+            as? android.view.accessibility.AccessibilityManager
+        val enabledList = runCatching {
+            am?.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        }.getOrNull().orEmpty()
+        if (enabledList.any { it.resolveInfo?.serviceInfo?.packageName == context.packageName }) {
+            return true
+        }
+        val flat = runCatching {
+            android.provider.Settings.Secure.getString(
+                context.contentResolver,
+                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            )
+        }.getOrNull().orEmpty()
+        return flat.contains("${context.packageName}/")
+    }
 }
 
 class UrlBarGamingWatcherService : AccessibilityService() {

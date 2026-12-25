@@ -48,7 +48,8 @@ data class DataPlanSettings(
     val pinnedRoutes: Set<String> = emptySet(),
     val themeMode: OmniThemeMode = OmniThemeMode.CHARCOAL_DARK,
     val useDynamicColor: Boolean = false,
-    val appExperienceMode: AppExperienceMode = AppExperienceMode.FULL_MONITOR
+    val appExperienceMode: AppExperienceMode = AppExperienceMode.FULL_MONITOR,
+    val onboardingCompleted: Boolean = false
 )
 
 class DataPlanPreferences(private val context: Context) {
@@ -66,6 +67,7 @@ class DataPlanPreferences(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val APP_EXPERIENCE_MODE = stringPreferencesKey("app_experience_mode")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
     }
 
     val settings: Flow<DataPlanSettings> = context.dataStore.data.map { prefs ->
@@ -82,7 +84,8 @@ class DataPlanPreferences(private val context: Context) {
             pinnedRoutes = prefs[Keys.PINNED_ROUTES] ?: emptySet(),
             themeMode = OmniThemeMode.fromKey(prefs[Keys.THEME_MODE]),
             useDynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
-            appExperienceMode = AppExperienceMode.fromKey(prefs[Keys.APP_EXPERIENCE_MODE])
+            appExperienceMode = AppExperienceMode.fromKey(prefs[Keys.APP_EXPERIENCE_MODE]),
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false
         )
     }
 
@@ -137,9 +140,15 @@ class DataPlanPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.APP_EXPERIENCE_MODE] = mode.key }
     }
 
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        setOnboardingCompletedSync(context, completed)
+        context.dataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
+    }
+
     companion object {
         private const val SYNC_PREFS = "omni_app_experience"
         private const val SYNC_KEY_MODE = "mode"
+        private const val SYNC_KEY_ONBOARDING = "onboarding_completed"
 
         fun getAppExperienceModeSync(context: Context): AppExperienceMode {
             val key = context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
@@ -150,6 +159,16 @@ class DataPlanPreferences(private val context: Context) {
         fun setAppExperienceModeSync(context: Context, mode: AppExperienceMode) {
             context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
                 .edit().putString(SYNC_KEY_MODE, mode.key).commit()
+        }
+
+        fun isOnboardingCompletedSync(context: Context): Boolean {
+            return context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(SYNC_KEY_ONBOARDING, false)
+        }
+
+        fun setOnboardingCompletedSync(context: Context, completed: Boolean) {
+            context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(SYNC_KEY_ONBOARDING, completed).commit()
         }
     }
 }

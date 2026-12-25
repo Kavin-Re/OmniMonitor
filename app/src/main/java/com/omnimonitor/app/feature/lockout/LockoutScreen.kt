@@ -120,8 +120,18 @@ fun LockoutRoute(
     var showQrScanner by remember { mutableStateOf(false) }
     var autoSetChildAfterScan by remember { mutableStateOf(false) }
     var scannedChildRequest by remember { mutableStateOf<SignedChildRequest?>(null) }
+    var liveA11yEnabled by remember { mutableStateOf(UrlBarGamingWatcher.isServiceEnabled(context)) }
+    var liveUsageGranted by remember(usageAccessGranted) {
+        mutableStateOf(usageAccessGranted || com.omnimonitor.app.core.PermissionChecker.hasUsageStatsPermission(context))
+    }
+    var attemptedA11yEnable by remember { mutableStateOf(false) }
+    var showA11yPrePrompt by remember { mutableStateOf(false) }
 
     suspend fun refreshState() {
+        val a11yNow = UrlBarGamingWatcher.isServiceEnabled(context)
+        val usageNow = com.omnimonitor.app.core.PermissionChecker.hasUsageStatsPermission(context)
+        liveA11yEnabled = a11yNow
+        liveUsageGranted = usageNow
         withContext(Dispatchers.IO) {
             val defaultRule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
             discoveredGames = GameLockoutCoordinator.discoverInstalledGames(context, defaultRule.ruleId)
@@ -131,11 +141,12 @@ fun LockoutRoute(
             val nowUtc = TrustedTimeClock.now().trustedUtcMs
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, defaultRule.zoneId, defaultRule.resetHour)
             usages = listOfNotNull(dao.getPoolUsage(defaultRule.ruleId, cycleKey))
+            val a11yExpected = ParentCommandEngine.hasLocalParentPin(context) || defaultRule.enabled
             healthStatus = ProtectionHealthMonitor.evaluate(
                 context = context,
-                usageAccessGranted = usageAccessGranted,
-                accessibilityWatcherEnabled = false,
-                accessibilityExpected = false,
+                usageAccessGranted = usageNow,
+                accessibilityWatcherEnabled = a11yNow,
+                accessibilityExpected = a11yExpected,
                 heartbeatAgeMs = 0L
             )
         }
@@ -211,6 +222,28 @@ fun LockoutRoute(
     val isOwner = remember(selectedTab) { DeviceOwnerEnforcer.isDeviceOwner(context) }
     val effectiveRole = if (isOwner) DeviceRole.CHILD_MANAGED else deviceRole
     val isChildLocked = ChildModePolicy.isChildRestricted(effectiveRole, isOwner)
+
+    if (showA11yPrePrompt) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showA11yPrePrompt = false },
+            title = { Text("Enable Browser & App Watcher") },
+            text = {
+                Text("If Android 13–16 says 'Restricted setting', tap OK and come back here — we'll show the 1-tap App Info button to allow it.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showA11yPrePrompt = false
+                    attemptedA11yEnable = true
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }) { Text("Open Accessibility") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showA11yPrePrompt = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     if (showQrScanner) {
         QrScannerDialog(
@@ -291,6 +324,63 @@ fun LockoutRoute(
             item {
                 GroupedSection {
                     Text(statusMessage!!, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        val guardActive = ParentCommandEngine.hasLocalParentPin(context) || (mainRule?.enabled == true)
+        if (guardActive && (!liveUsageGranted || !liveA11yEnabled)) {
+            item {
+                GroupedSection(title = "Permission Check") {
+                    Text(
+                        text = if (!liveUsageGranted && !liveA11yEnabled) {
+                            "Usage Access and Browser/App Watcher are off. Focus Guard needs them to count time and catch browser YouTube."
+                        } else if (!liveUsageGranted) {
+                            "Usage Access was turned off — re-enable it so Focus Guard can track daily time."
+                        } else if (attemptedA11yEnable) {
+                            "Android 13–16 Restricted Settings guide: 1. Open App Info → 2. Tap ⋮ (top-right) → 3. Tap Allow restricted settings, then tap Enable Watcher."
+                        } else {
+                            "Browser/App Watcher is off — enable it to catch browser YouTube & settings tampering."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!liveUsageGranted) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Usage Access") }
+                        }
+                        if (!liveA11yEnabled) {
+                            if (attemptedA11yEnable) {
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    android.net.Uri.parse("package:${context.packageName}")
+                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("App Info") }
+                            }
+                            Button(
+                                onClick = { showA11yPrePrompt = true },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Enable Watcher") }
+                        }
+                    }
                 }
             }
         }

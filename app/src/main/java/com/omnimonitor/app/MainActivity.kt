@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -308,6 +309,21 @@ fun OmniMonitorApp(
         return
     }
 
+    if (!uiState.dataPlanSettings.onboardingCompleted) {
+        WelcomeIntentGate(
+            onChooseFocusShared = {
+                viewModel.setAppExperienceMode(com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST)
+                viewModel.setOnboardingCompleted(true)
+            },
+            onChooseFullMonitor = {
+                viewModel.setAppExperienceMode(com.omnimonitor.app.core.datastore.AppExperienceMode.FULL_MONITOR)
+                viewModel.setOnboardingCompleted(true)
+            },
+            onSkip = { viewModel.setOnboardingCompleted(true) }
+        )
+        return
+    }
+
     val isFocusFirst = uiState.dataPlanSettings.appExperienceMode ==
         com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
     val initialStartRoute = remember {
@@ -317,6 +333,17 @@ fun OmniMonitorApp(
             TopTab.Focus.route
         } else {
             TopTab.Today.route
+        }
+    }
+    var previousFocusFirst by remember { mutableStateOf(isFocusFirst) }
+    androidx.compose.runtime.LaunchedEffect(isFocusFirst) {
+        if (previousFocusFirst != isFocusFirst) {
+            previousFocusFirst = isFocusFirst
+            val targetRoot = if (isFocusFirst) TopTab.Focus.route else TopTab.Today.route
+            navController.navigate(targetRoot) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
         }
     }
     val topTabs = if (isFocusFirst) {
@@ -631,6 +658,72 @@ fun OmniMonitorApp(
                 )
             }
             composable(MonitorCategory.GNSS_LOCATION.route) { GnssScreen(uiState) }
+        }
+    }
+}
+
+@Composable
+private fun WelcomeIntentGate(
+    onChooseFocusShared: () -> Unit,
+    onChooseFullMonitor: () -> Unit,
+    onSkip: () -> Unit
+) {
+    androidx.compose.material3.Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        androidx.compose.foundation.layout.Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+        ) {
+            Text(
+                text = "Welcome to OmniMonitor",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            )
+            androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Choose how you want to use OmniMonitor today. You can switch anytime in Settings.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            androidx.compose.foundation.layout.Spacer(Modifier.height(24.dp))
+            com.omnimonitor.app.ui.components.GroupedSection(title = "Focus & Shared Phone") {
+                Text(
+                    text = "Calm 3-tab shell: Focus Guard, Activity, and All Tools. Great for shared phones, YouTube/Spotify quotas, and Night Quiet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                androidx.compose.material3.Button(
+                    onClick = onChooseFocusShared,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Use Focus & Shared Mode")
+                }
+            }
+            androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+            com.omnimonitor.app.ui.components.GroupedSection(title = "Full Device Monitor") {
+                Text(
+                    text = "All telemetry tabs upfront: Today, Network, Device, and Tools — including Focus Guard.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                androidx.compose.material3.OutlinedButton(
+                    onClick = onChooseFullMonitor,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Use Full Device Monitor")
+                }
+            }
+            androidx.compose.foundation.layout.Spacer(Modifier.height(16.dp))
+            androidx.compose.material3.TextButton(
+                onClick = onSkip,
+                modifier = Modifier.align(androidx.compose.ui.Alignment.End)
+            ) {
+                Text("Skip")
+            }
         }
     }
 }

@@ -849,3 +849,10 @@ PENDING DEVICE VERIFY:
 - Fixed `SharedAppSessionManager.onForegroundChanged()` `UNTIL_CLOSE` for browser YouTube by checking browser visibility + `UrlBarGamingWatcher` match, and added a 30s brief-switch grace ignoring IME/transient system dialogs.
 - Updated `SharedAppSessionManager.onScreenOff()` to end all Adult Sessions (including `15m`/`30m`/`60m` presets) on screen off, and validated `Settings.Global.BOOT_COUNT` in `restoreFromPrefs()`.
 - Expanded `SharedAppSessionManagerTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 120. F1 & F2 — Welcome Intent Gate, Live Mode Switch, Real Accessibility Check & Restricted Settings Rescue
+- Added `onboardingCompleted` in `DataPlanPreferences.kt` (DataStore + sync SharedPreferences) and a 1-screen skippable **Welcome Intent Gate** in `MainActivity.kt` (`Focus & Shared Phone` vs `Full Device Monitor`).
+- Fixed live `AppExperienceMode` switching in `MainActivity.kt` so toggling `FULL_MONITOR ↔ FOCUS_FIRST` immediately navigates and clears the back stack (`popUpTo(0)`) to `Focus` or `Today`.
+- Added `UrlBarGamingWatcher.isServiceEnabled()` and wired real live Accessibility + Usage Access state into `ProtectionHealthMonitor.evaluate(...)` and `ON_RESUME` rescue banners in `LockoutScreen.kt`.
+- Implemented Value-First setup (Quick PIN + YouTube/Spotify + daily limit before permissions) in `SetupWizardScreen.kt` and the 2-step Android 13–16 Restricted Settings rescue (pre-prompt + 3-step guide + 1-tap `App Info` button) in both `SetupWizardScreen.kt` and `LockoutScreen.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

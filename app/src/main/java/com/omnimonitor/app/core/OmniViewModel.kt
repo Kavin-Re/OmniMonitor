@@ -160,7 +160,8 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         OmniUiState(
             dataPlanSettings = DataPlanSettings(
-                appExperienceMode = DataPlanPreferences.getAppExperienceModeSync(context)
+                appExperienceMode = DataPlanPreferences.getAppExperienceModeSync(context),
+                onboardingCompleted = DataPlanPreferences.isOnboardingCompletedSync(context)
             )
         )
     )
@@ -254,6 +255,12 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     fun setAppExperienceMode(mode: com.omnimonitor.app.core.datastore.AppExperienceMode) {
         viewModelScope.launch(Dispatchers.IO) {
             prefs.setAppExperienceMode(mode)
+        }
+    }
+
+    fun setOnboardingCompleted(completed: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.setOnboardingCompleted(completed)
         }
     }
 
