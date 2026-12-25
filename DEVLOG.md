@@ -659,3 +659,12 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `UsageSessionAggregator.kt` to group contiguous `LockUsageJournalEntity` ticks (within 3-min gap) into readable `UsageSessionBlock`s, per-app `AppTimeSummary` shares, and time-of-day rhythm buckets (`Morning`/`Afternoon`/`Evening`/`Night`).
 - Added **"Where Today's Time Went"** (rhythm pills + tappable per-app progress bars to filter) and **"Session Timeline"** (`h:mm a – h:mm a`, app name, duration, expandable) to `ChildMySpaceScreen.kt`.
 - Added unit test in `ParentChildHardeningTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 93. Phase 1 Hardening Closed (WebCompanionServer, AppLockGuard & AutomationReceiver)
+- Hardened `WebCompanionServer.kt` to bind strictly to `127.0.0.1` (never `0.0.0.0`), verify Bearer tokens in constant time (`MessageDigest.isEqual`), and enforce strict `Host` (`127.0.0.1` / `localhost`) + `Origin` DNS-rebinding checks with `403 Forbidden` rejection.
+- Added explicit Shared-Phone `BiometricPrompt` warning in `SettingsScreen.kt` when `AppLockGuard` is enabled; verified `AppLockGuard` persistence and `AutomationReceiver` opt-in token + `ForegroundServiceStartNotAllowedException` handling.
+- Added `WebCompanionServerTest.kt`, ran `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+PENDING DEVICE VERIFY:
+- Phase 1 Hardening (`WebCompanionServer`, `AppLockGuard` warning) — install & smoke-test when `ZA222KLZL3` / `RZ8T30YGA8Z` reconnects.
+

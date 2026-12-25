@@ -30,10 +30,11 @@ class WebCompanionServer(
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
-    fun start(allowLan: Boolean = false, port: Int = 8765): WebCompanionState {
+    fun start(@Suppress("UNUSED_PARAMETER") allowLan: Boolean = false, port: Int = 8765): WebCompanionState {
         stop()
         val token = generate256BitToken()
-        val host = if (allowLan) "0.0.0.0" else "127.0.0.1"
+        // Never serve plaintext HTTP on 0.0.0.0; always bind strictly to loopback 127.0.0.1
+        val host = "127.0.0.1"
         val socket = ServerSocket(port, 16, InetAddress.getByName(host))
         serverSocket = socket
 
@@ -44,7 +45,7 @@ class WebCompanionServer(
                 } catch (_: Exception) {
                     break
                 }
-                launch { handleClient(client, token) }
+                launch { handleClient(client, token, port) }
             }
         }
         return WebCompanionState(isRunning = true, bindHost = host, port = port, ephemeralToken = token)
@@ -60,7 +61,7 @@ class WebCompanionServer(
         return WebCompanionState(isRunning = false)
     }
 
-    private fun handleClient(client: Socket, expectedToken: String) {
+    private fun handleClient(client: Socket, expectedToken: String, boundPort: Int) {
         client.use { sock ->
             sock.soTimeout = 3000
             val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
@@ -68,12 +69,24 @@ class WebCompanionServer(
             val path = requestLine.split(" ").getOrNull(1) ?: "/"
 
             var authHeader: String? = null
+            var hostHeader: String? = null
+            var originHeader: String? = null
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
-                if (line.startsWith("Authorization:", ignoreCase = true)) {
-                    authHeader = line.substringAfter(":").trim()
+                when {
+                    line.startsWith("Authorization:", ignoreCase = true) ->
+                        authHeader = line.substringAfter(":").trim()
+                    line.startsWith("Host:", ignoreCase = true) ->
+                        hostHeader = line.substringAfter(":").trim()
+                    line.startsWith("Origin:", ignoreCase = true) ->
+                        originHeader = line.substringAfter(":").trim()
                 }
+            }
+
+            if (!isAllowedHostAndOrigin(hostHeader, originHeader, boundPort)) {
+                writeResponse(sock, "403 Forbidden", "{\"error\":\"forbidden_host_or_origin\"}")
+                return
             }
 
             if (!isAuthorized(authHeader, expectedToken)) {
@@ -112,12 +125,30 @@ class WebCompanionServer(
             return bytes.joinToString("") { "%02x".format(it) }
         }
 
+        fun isAllowedHostAndOrigin(hostHeader: String?, originHeader: String?, boundPort: Int): Boolean {
+            val h = hostHeader?.trim()?.lowercase() ?: return false
+            val validHosts = setOf("127.0.0.1", "localhost", "127.0.0.1:$boundPort", "localhost:$boundPort")
+            if (h !in validHosts) return false
+            if (!originHeader.isNullOrBlank()) {
+                val o = originHeader.trim().lowercase()
+                val okOrigin = o == "http://127.0.0.1" ||
+                    o == "http://localhost" ||
+                    o.startsWith("http://127.0.0.1:") ||
+                    o.startsWith("http://localhost:")
+                if (!okOrigin) return false
+            }
+            return true
+        }
+
         fun isAuthorized(authHeader: String?, expectedToken: String): Boolean {
             if (authHeader == null || expectedToken.isEmpty()) return false
             val prefix = "Bearer "
             if (!authHeader.startsWith(prefix, ignoreCase = true)) return false
             val provided = authHeader.substring(prefix.length).trim()
-            return provided == expectedToken
+            return java.security.MessageDigest.isEqual(
+                provided.toByteArray(Charsets.UTF_8),
+                expectedToken.toByteArray(Charsets.UTF_8)
+            )
         }
 
         fun buildStatusJson(ui: OmniUiState): String {

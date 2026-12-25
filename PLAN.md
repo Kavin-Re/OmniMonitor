@@ -330,3 +330,13 @@ After Sections 8–11 are implemented and committed, run repeated **human-simula
 - Walk every flow across **Standalone**, **Adult Parent**, and **Child "My Space"** roles: onboarding, first-run empty states, permission denied/revoked states, every bottom tab, every Hub/Settings screen, `CommandPalette`, `DiagnosticsHub`, `Timeline` scrubbing, `Lockout` (budget, grace, Save Point, TOTP, recovery, `Ask for 15m`, `OMNI1`/`OMNI_REQ1`/`OMNI_STAT1`), `Focus Streak`, QS tiles, and widgets.
 - Test real human edge cases: rapid double-taps, back-button spam, rotation, large font scale (`1.3x`), Light / Charcoal Dark / AMOLED contrast, `TalkBack` labels, cold launch after force-stop, DND enabled, offline mode, and incoming-call overlay yield.
 - Log every visual flaw, jitter, dead-end, confusing label, overflow/clip, or crash with severity; fix in small committed slices, re-build, re-verify via `adb` + `uiautomator`/screenshots + `logcat`, and repeat QA cycles until **zero P0/P1 issues and zero unhandled friction items** remain. Only then present the final report.
+
+## 13. Shared App "Adult Session" Flow (Planned — Do Not Deliver Yet)
+
+For **Shared Phone Mode** where both the adult and child share the same YouTube/Spotify app (and **browser YouTube**: `youtube.com`, `m.youtube.com`, `youtu.be` via `UrlBarGamingWatcher`, without blocking the rest of the browser) on one phone:
+- **Status:** Parked in plan only — **do not implement yet** until requested.
+- **2-Choice Launch Prompt** (shown once per session when opening a shared app, sticky until screen off / idle gap):
+  - `Continue (uses budget • Xm left)` — 1 tap, no PIN, counts toward daily quota (hidden/disabled at `0m`).
+  - `Adult Session (Quick PIN)` — uncounted session so the adult's usage never drains the child's quota, timeline, or Focus Streak.
+- **Duration Options:** **`Until I Close`** (auto-ends when leaving/closing the app), **`Until I Lock`** (auto-ends immediately on `ACTION_SCREEN_OFF`), plus optional safety-net presets (`15m / 30m / 60m`), and a quiet ongoing notification with a 1-tap **`End Adult Session`** button for direct unlocked hand-offs.
+- **When Session Ends:** Always **locks/returns the app to the chooser gate** immediately (so an adult's session never silently turns into the child's session). If the child has `0m` left, it stays locked; if they still have time left, they simply tap `Continue (uses budget • Xm left)` (1 tap, no PIN) to start their own counted session.

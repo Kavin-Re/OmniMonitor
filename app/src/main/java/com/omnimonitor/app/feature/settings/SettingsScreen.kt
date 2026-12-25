@@ -167,6 +167,13 @@ fun SettingsScreen(
                             }
                         )
                     }
+                    if (appLock) {
+                        Text(
+                            text = "Shared-Phone note: Android BiometricPrompt accepts any fingerprint or device PIN enrolled on this phone. Use Quick PIN or Primary Phone TOTP for child restrictions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
