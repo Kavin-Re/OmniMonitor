@@ -78,6 +78,10 @@ class BluetoothRfTelemetry(private val context: Context) {
             else -> "Disabled"
         }
 
+        val beaconsSnapshot = synchronized(discovered) {
+            discovered.values.sortedByDescending { it.rssiDbm }
+        }
+
         return BluetoothRfSnapshot(
             bluetoothState = btState,
             bleSupported = context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE),
@@ -86,7 +90,7 @@ class BluetoothRfTelemetry(private val context: Context) {
             needsBluetoothPermission = adapter != null && !hasBtPerm,
             nfcState = nfcState,
             isScanningBle = isScanning,
-            bleBeacons = discovered.values.sortedByDescending { it.rssiDbm }
+            bleBeacons = beaconsSnapshot
         )
     }
 
@@ -110,12 +114,17 @@ class BluetoothRfTelemetry(private val context: Context) {
         } else true
         if (!hasScanPerm) return false
 
-        discovered.clear()
+        synchronized(discovered) { discovered.clear() }
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val addr = result.device?.address ?: return
                 val name = result.scanRecord?.deviceName ?: "BLE Beacon"
-                discovered[addr] = BleBeaconEntry(addr, name, result.rssi)
+                synchronized(discovered) {
+                    if (discovered.size >= 100 && addr !in discovered) {
+                        discovered.keys.firstOrNull()?.let { discovered.remove(it) }
+                    }
+                    discovered[addr] = BleBeaconEntry(addr, name, result.rssi)
+                }
                 onUpdate()
             }
         }

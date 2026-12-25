@@ -60,7 +60,7 @@ object ForensicsTools {
 
     fun readExitReasons(context: Context): List<ExitReasonEntry> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return emptyList()
         return try {
             am.getHistoricalProcessExitReasons(null, 0, 20).map { info ->
                 ExitReasonEntry(
@@ -88,17 +88,28 @@ object ForensicsTools {
     }
 
     fun observeCameraBusy(context: Context): Flow<String> = callbackFlow {
-        val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        if (cm == null) {
+            trySend("Camera service unavailable")
+            awaitClose { }
+            return@callbackFlow
+        }
         val activeCameras = mutableSetOf<String>()
         val cb = object : CameraManager.AvailabilityCallback() {
             override fun onCameraAvailable(cameraId: String) {
-                activeCameras.remove(cameraId)
-                trySend(if (activeCameras.isEmpty()) "All cameras idle" else "In use: ${activeCameras.joinToString()}")
+                val msg = synchronized(activeCameras) {
+                    activeCameras.remove(cameraId)
+                    if (activeCameras.isEmpty()) "All cameras idle" else "In use: ${activeCameras.joinToString()}"
+                }
+                trySend(msg)
             }
 
             override fun onCameraUnavailable(cameraId: String) {
-                activeCameras.add(cameraId)
-                trySend("In use: ${activeCameras.joinToString()}")
+                val msg = synchronized(activeCameras) {
+                    activeCameras.add(cameraId)
+                    "In use: ${activeCameras.joinToString()}"
+                }
+                trySend(msg)
             }
         }
         trySend("All cameras idle")

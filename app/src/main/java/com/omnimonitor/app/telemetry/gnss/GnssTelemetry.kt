@@ -36,8 +36,9 @@ data class GnssSnapshot(
 class GnssTelemetry(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun sample(satellites: List<GnssSatelliteInfo> = emptyList()): GnssSnapshot {
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        val providers = lm.getProviders(true)
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return GnssSnapshot(lastFixSummary = "Location service unavailable")
+        val providers = runCatching { lm.getProviders(true) }.getOrDefault(emptyList())
         val hasPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION

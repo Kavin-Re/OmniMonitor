@@ -776,3 +776,14 @@ PENDING DEVICE VERIFY:
 - Implemented the 2-Choice Launch Prompt in `LockedAppActivity.kt` (`Continue (uses budget • Xm left)` — 1 tap, no PIN, disabled at 0m — vs `Adult Session (Quick PIN)` — uncounted, excluded from quota, Session Timeline, and Focus Streak).
 - Added duration options (`Until I Close`, `Until I Lock`, `15m`, `30m`, `60m`), a quiet ongoing notification with 1-tap `End Adult Session`, immediate `ACTION_SCREEN_OFF` handling in `LiveMonitorService.kt`, and automatic return to the chooser gate when an Adult Session ends.
 - Added unit tests in `SharedAppSessionManagerTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### Phase 3 — Auto-Generated Deepening Cycles (N–P)
+- **Cycle N:** `GnssTelemetry`, `BluetoothRfTelemetry` & `ForensicsTools` (permission/null-service safety, resource cleanup, ELF bounds).
+- **Cycle O:** `ShareLinkUtils`, `QrPairingAndCommandHandler` & `ParentCommandEngine` (payload bounds, replay/skew edge cases).
+- **Cycle P:** `IntelligenceEngine`, `UsageSessionAggregator` & `BatteryAnalytics` (edge-case guards & unit tests).
+
+### 109. Cycle N — BluetoothRfTelemetry, GnssTelemetry & ForensicsTools Hardening
+- Synchronized `BluetoothRfTelemetry.discovered` (`synchronized(discovered)`) across `sample()` and BLE `ScanCallback`, and capped the discovered beacon map to 100 entries.
+- Added safe `as? LocationManager` cast and `runCatching { lm.getProviders(true) }` guard in `GnssTelemetry.sample()`.
+- Added safe `as? ActivityManager` / `as? CameraManager` casts and `synchronized(activeCameras)` in `ForensicsTools.observeCameraBusy()`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
