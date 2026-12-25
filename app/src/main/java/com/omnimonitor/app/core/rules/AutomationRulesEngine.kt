@@ -62,6 +62,9 @@ object AutomationRulesEngine {
         if (globalKillSwitch || !rule.enabled) {
             return RuleEvalResult(false, state.copy(active = false), "DISABLED_OR_KILL_SWITCH")
         }
+        if (!currentValue.isFinite()) {
+            return RuleEvalResult(false, state, "NON_FINITE_VALUE")
+        }
 
         if (state.active) {
             return if (currentValue <= rule.clearBelow) {

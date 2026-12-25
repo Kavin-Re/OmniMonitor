@@ -701,3 +701,10 @@ PENDING DEVICE VERIFY:
 - Added `ihl < 20` validation in `LocalFirewallVpnService.parseIpv4Packet()` and explicit UDP destination port 53 check in `DnsNxdomainBuilder.buildNxdomainResponse()`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
+
+### 99. Cycle F — Shortcuts, Widget Async IO & AutomationRulesEngine Hardening
+- Filtered `OmniShortcuts.publish()` so restricted devices only expose `"My Space"` instead of admin/surveillance shortcuts.
+- Refactored `OmniWidgetProvider.onUpdate()` to use `goAsync()` + `Dispatchers.IO` (removing main-thread `runBlocking` ANR risk) and include `Holiday Grace` in remaining budget.
+- Added `!currentValue.isFinite()` guard in `AutomationRulesEngine.evaluate()`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
