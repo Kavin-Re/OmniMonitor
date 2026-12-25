@@ -666,7 +666,7 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `WebCompanionServerTest.kt`, ran `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
 PENDING DEVICE VERIFY:
-- Phase 1 Hardening (`WebCompanionServer`, `AppLockGuard` warning) — install & smoke-test when `ZA222KLZL3` / `RZ8T30YGA8Z` reconnects.
+- Phase 1 Hardening (`WebCompanionServer`, `AppLockGuard` warning) & Cycles A–H — verified on Moto G34 5G (`ZA222KLZL3`: install, launch, 0 `AndroidRuntime:E` crashes); `RZ8T30YGA8Z` pending when reattached.
 
 
 ### 94. Cycle A — Database, Migrations, Ingestion & Backup Hardening
@@ -719,3 +719,9 @@ PENDING DEVICE VERIFY:
 - **Cycle I:** StorageForecast, AppDossier, PackageInventoryRepository & Hardware/Radio probes.
 - **Cycle J:** Cross-module edge cases (DST, TimeUtils, FormatUtils, TimelineComparisonEngine) & regression tests.
 
+
+### 101. Cycle H — TelemetryExporter & SafeReportExporter Hardening
+- Updated `TelemetryExporter.neutralizeCsvCell()` to `trimStart()` before checking CSV formula-injection triggers (`=`, `+`, `-`, `@`, `\t`, `\r`), neutralizing leading-space formula payloads.
+- Updated `SafeReportExporter.exportMarkdown()` to escape `|`, `\n`, and `\r` in `title`, `eventType`, `source`, and `summary` fields.
+- Added unit tests in `SafeReportExporterTest.kt` for leading-space CSV formula neutralization, HTML XSS escaping, and Markdown table escaping.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and installed/smoke-tested on Moto G34 5G (`ZA222KLZL3`, 0 `AndroidRuntime:E` crashes).

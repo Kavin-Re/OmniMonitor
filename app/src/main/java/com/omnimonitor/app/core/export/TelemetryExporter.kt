@@ -14,11 +14,10 @@ object TelemetryExporter {
     private val formulaTriggers = charArrayOf('=', '+', '-', '@', '\t', '\r')
 
     fun neutralizeCsvCell(value: String): String {
-        val safe = if (value.isNotEmpty() && value[0] in formulaTriggers) {
-            "'$value"
-        } else {
-            value
-        }
+        val trimmed = value.trimStart()
+        val needsPrefix = (trimmed.isNotEmpty() && trimmed[0] in formulaTriggers) ||
+            (value.isNotEmpty() && (value[0] == '\t' || value[0] == '\r'))
+        val safe = if (needsPrefix) "'$value" else value
         return "\"${safe.replace("\"", "\"\"")}\""
     }
 

@@ -21,13 +21,16 @@ object SafeReportExporter {
 
     fun exportMarkdown(title: String, events: List<DeviceEventEntity>): String {
         val sb = StringBuilder()
-        sb.appendLine("# $title")
+        val safeTitle = title.replace("\n", " ").replace("\r", " ")
+        sb.appendLine("# $safeTitle")
         sb.appendLine()
         sb.appendLine("| Timestamp (UTC) | Type | Source | Summary |")
         sb.appendLine("|---|---|---|---|")
         for (e in events) {
-            val safeSummary = e.summary.replace("|", "\\|").replace("\n", " ")
-            sb.appendLine("| ${e.timestampUtc} | ${e.eventType} | ${e.source} | $safeSummary |")
+            val safeType = e.eventType.replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+            val safeSource = e.source.replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+            val safeSummary = e.summary.replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+            sb.appendLine("| ${e.timestampUtc} | $safeType | $safeSource | $safeSummary |")
         }
         return sb.toString()
     }
