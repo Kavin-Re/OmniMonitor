@@ -756,3 +756,9 @@ PENDING DEVICE VERIFY:
 - Added an 8-second `process.waitFor(8, TimeUnit.SECONDS)` timeout, `destroyForcibly()` on timeout, and `process.destroy()` cleanup to both `ShizukuShellExecutor.run()` and `ShizukuBridge.runCommand()` so stalled privileged shell commands can never hang threads.
 - Removed redundant `IBinder.linkToDeath` registration alongside `Shizuku.addBinderDeadListener` in `ShizukuBridge.registerDeathRecipient()` to avoid duplicate death callbacks and binder leaks.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+
+### 106. Cycle M — MainActivity AppLock Background Re-Lock & Deep-Link Gate
+- Added `MainActivity.onStop()` re-lock when `AppLockGuard.appLockEnabled && AppLockGuard.isDeviceSecure()` (ignoring configuration changes so rotation does not re-prompt), preventing bypass via Recents after leaving the app.
+- Gated `LaunchedEffect(pendingSyncToken, appUnlocked)` on `appUnlocked == true` so incoming deep-link sync payloads cannot execute before `AppLockGuard` authentication succeeds.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

@@ -99,12 +99,15 @@ private sealed class TopTab(
 class MainActivity : ComponentActivity() {
     private var pendingRoute by mutableStateOf<String?>(null)
     private var pendingSyncToken by mutableStateOf<String?>(null)
+    private var appUnlockedState by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         com.omnimonitor.app.core.security.AppLockGuard.init(applicationContext)
         com.omnimonitor.app.core.security.AppLockGuard.applyFlagSecure(this, com.omnimonitor.app.core.security.AppLockGuard.flagSecureEnabled)
+        appUnlockedState = !com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled ||
+            !com.omnimonitor.app.core.security.AppLockGuard.isDeviceSecure(this)
         com.omnimonitor.app.core.shortcuts.OmniShortcuts.publish(applicationContext)
         com.omnimonitor.app.core.notifications.OmniNotificationRouter.ensureChannels(applicationContext)
         if (com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
@@ -128,16 +131,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: OmniViewModel = viewModel()
             val rootState by vm.uiState.collectAsStateWithLifecycle()
-            var appUnlocked by remember {
-                mutableStateOf(
-                    !com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled ||
-                        !com.omnimonitor.app.core.security.AppLockGuard.isDeviceSecure(this)
-                )
-            }
+            val appUnlocked = appUnlockedState
             var lockError by remember { mutableStateOf<String?>(null) }
             var syncBanner by remember { mutableStateOf<String?>(null) }
 
-            androidx.compose.runtime.LaunchedEffect(pendingSyncToken) {
+            androidx.compose.runtime.LaunchedEffect(pendingSyncToken, appUnlocked) {
+                if (!appUnlocked) return@LaunchedEffect
                 val tok = pendingSyncToken ?: return@LaunchedEffect
                 val trimmedTok = tok.trim()
                 val isAllowedDeepLinkToken = trimmedTok.startsWith("OMNI1|") ||
@@ -181,7 +180,7 @@ class MainActivity : ComponentActivity() {
                 if (!appUnlocked) {
                     com.omnimonitor.app.core.security.AppLockGuard.promptUnlock(
                         activity = this@MainActivity,
-                        onUnlocked = { appUnlocked = true },
+                        onUnlocked = { appUnlockedState = true },
                         onError = { msg -> lockError = msg }
                     )
                 }
@@ -207,7 +206,7 @@ class MainActivity : ComponentActivity() {
                                 lockError = null
                                 com.omnimonitor.app.core.security.AppLockGuard.promptUnlock(
                                     activity = this@MainActivity,
-                                    onUnlocked = { appUnlocked = true },
+                                    onUnlocked = { appUnlockedState = true },
                                     onError = { msg -> lockError = msg }
                                 )
                             }) { Text("Unlock") }
@@ -221,6 +220,16 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations &&
+            com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled &&
+            com.omnimonitor.app.core.security.AppLockGuard.isDeviceSecure(this)
+        ) {
+            appUnlockedState = false
         }
     }
 
