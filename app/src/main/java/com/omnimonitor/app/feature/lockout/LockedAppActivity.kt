@@ -85,12 +85,18 @@ class LockedAppActivity : ComponentActivity() {
     private var pkgNameState by mutableStateOf("unknown")
     private var reasonState by mutableStateOf("Daily time budget reached")
     private var isMindfulPauseState by mutableStateOf(false)
+    private var isSharedChooserState by mutableStateOf(false)
+    private var sharedRemainingMinState by mutableIntStateOf(0)
+    private var sharedZeroBudgetState by mutableStateOf(false)
 
     private fun applyIntentExtras(intent: Intent?) {
         ruleIdState = intent?.getStringExtra(EXTRA_RULE_ID) ?: GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID
         pkgNameState = intent?.getStringExtra(EXTRA_PACKAGE_NAME) ?: "unknown"
         reasonState = intent?.getStringExtra(EXTRA_REASON) ?: "Daily time budget reached"
         isMindfulPauseState = intent?.getBooleanExtra(EXTRA_MINDFUL_PAUSE, false) ?: false
+        isSharedChooserState = intent?.getBooleanExtra(EXTRA_SHARED_CHOOSER, false) ?: false
+        sharedRemainingMinState = intent?.getIntExtra(EXTRA_REMAINING_MINUTES, 0) ?: 0
+        sharedZeroBudgetState = intent?.getBooleanExtra(EXTRA_SHARED_ZERO_BUDGET, false) ?: false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -110,6 +116,9 @@ class LockedAppActivity : ComponentActivity() {
             val pkgName = pkgNameState
             val reason = reasonState
             val isMindfulPause = isMindfulPauseState
+            val isSharedChooser = isSharedChooserState
+            val sharedRemainingMin = sharedRemainingMinState
+            val sharedZeroBudget = sharedZeroBudgetState
             val prefs = remember { DataPlanPreferences(applicationContext) }
             val planSettings by prefs.settings.collectAsState(initial = DataPlanSettings())
             OmniMonitorTheme(
@@ -128,14 +137,20 @@ class LockedAppActivity : ComponentActivity() {
 
                 val context = LocalContext.current
                 val (appLabel, appIconBitmap) = remember(pkgName) {
-                    try {
-                        val pm = context.packageManager
-                        val info = pm.getApplicationInfo(pkgName, 0)
-                        val label = pm.getApplicationLabel(info).toString()
-                        val bmp = pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap()
-                        label to bmp
-                    } catch (_: Throwable) {
-                        pkgName to null
+                    if (pkgName.startsWith("webgame:")) {
+                        val domain = pkgName.removePrefix("webgame:")
+                        val label = if (SharedAppSessionManager.isSharedTarget(pkgName)) "YouTube ($domain)" else domain
+                        label to null
+                    } else {
+                        try {
+                            val pm = context.packageManager
+                            val info = pm.getApplicationInfo(pkgName, 0)
+                            val label = pm.getApplicationLabel(info).toString()
+                            val bmp = pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap()
+                            label to bmp
+                        } catch (_: Throwable) {
+                            pkgName to null
+                        }
                     }
                 }
 
@@ -215,12 +230,20 @@ class LockedAppActivity : ComponentActivity() {
 
                         Spacer(Modifier.height(16.dp))
                         StatusPill(
-                            text = if (isMindfulPause) "Mindful Pause" else "Saved for Later",
-                            tone = if (isMindfulPause) StatusTone.INFO else StatusTone.WARNING
+                            text = when {
+                                isSharedChooser -> "Shared App"
+                                isMindfulPause -> "Mindful Pause"
+                                else -> "Saved for Later"
+                            },
+                            tone = if (isMindfulPause || isSharedChooser) StatusTone.INFO else StatusTone.WARNING
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = if (isMindfulPause) "Take a 10-Second Breath" else "$appLabel is Resting",
+                            text = when {
+                                isSharedChooser -> "Choose Session for $appLabel"
+                                isMindfulPause -> "Take a 10-Second Breath"
+                                else -> "$appLabel is Resting"
+                            },
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center
@@ -238,7 +261,125 @@ class LockedAppActivity : ComponentActivity() {
 
                         Spacer(Modifier.height(22.dp))
                         GroupedSection {
-                            if (isMindfulPause) {
+                            if (isSharedChooser) {
+                                var adultPin by remember { mutableStateOf("") }
+                                var selectedDuration by remember { mutableStateOf(AdultSessionDuration.UNTIL_CLOSE) }
+                                var chooserError by remember { mutableStateOf<String?>(null) }
+
+                                if (!sharedZeroBudget && sharedRemainingMin > 0) {
+                                    Button(
+                                        onClick = {
+                                            SharedAppSessionManager.startChildCountedSession(pkgName)
+                                            finish()
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Continue (uses budget • ${sharedRemainingMin}m left)")
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Daily budget is at 0m. Only Adult Session (Quick PIN) is available.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = sem.warning
+                                    )
+                                }
+
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = "Adult Session (Quick PIN)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Uncounted — excluded from quota, Session Timeline, and Focus Streak.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        AdultSessionDuration.UNTIL_CLOSE,
+                                        AdultSessionDuration.UNTIL_LOCK
+                                    ).forEach { dur ->
+                                        val selected = selectedDuration == dur
+                                        if (selected) {
+                                            Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(dur.label) }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = { selectedDuration = dur },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text(dur.label) }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        AdultSessionDuration.MIN_15,
+                                        AdultSessionDuration.MIN_30,
+                                        AdultSessionDuration.MIN_60
+                                    ).forEach { dur ->
+                                        val selected = selectedDuration == dur
+                                        if (selected) {
+                                            Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(dur.label) }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = { selectedDuration = dur },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text(dur.label) }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = adultPin,
+                                    onValueChange = { adultPin = it.filter(Char::isDigit).take(8) },
+                                    label = { Text("Quick PIN") },
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (chooserError != null) {
+                                    Text(
+                                        text = chooserError!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = sem.critical
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { goHome() },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Back") }
+                                    Button(
+                                        onClick = {
+                                            val res = ParentCommandEngine.verifyLocalParentPinWithGuard(applicationContext, adultPin)
+                                            if (res.authorized) {
+                                                SharedAppSessionManager.startAdultSession(
+                                                    context = applicationContext,
+                                                    targetKey = pkgName,
+                                                    duration = selectedDuration
+                                                )
+                                                finish()
+                                            } else {
+                                                chooserError = res.message
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Start Adult Session") }
+                                }
+                            } else if (isMindfulPause) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -439,6 +580,9 @@ class LockedAppActivity : ComponentActivity() {
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
         const val EXTRA_REASON = "extra_reason"
         const val EXTRA_MINDFUL_PAUSE = "extra_mindful_pause"
+        const val EXTRA_SHARED_CHOOSER = "extra_shared_chooser"
+        const val EXTRA_REMAINING_MINUTES = "extra_remaining_minutes"
+        const val EXTRA_SHARED_ZERO_BUDGET = "extra_shared_zero_budget"
     }
 }
 

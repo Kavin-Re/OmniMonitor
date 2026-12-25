@@ -769,3 +769,10 @@ PENDING DEVICE VERIFY:
 - Added the **App Mode** selector in `SettingsScreen.kt` (gating switching from `FOCUS_FIRST` back to `FULL_MONITOR` behind Quick PIN when Focus Guard is active) and `SetupWizardScreen.kt`.
 - Simplified the bottom navigation bar to `Focus | Activity | All Tools` when `FOCUS_FIRST` is active (keeping every deep route reachable via All Tools and Command Palette), and added `PasswordVisualTransformation` + `KeyboardType.NumberPassword` masking to the Quick PIN field in `LockoutScreen.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+
+### 108. Section 13 — Shared App "Adult Session" Flow (YouTube, Spotify & Browser YouTube)
+- Added `SharedAppSessionManager.kt` supporting YouTube (`com.google.android.youtube`), Spotify (`com.spotify.music`), and browser YouTube (`youtube.com`, `m.youtube.com`, `youtu.be` via `UrlBarGamingWatcher` without blocking the rest of the browser).
+- Implemented the 2-Choice Launch Prompt in `LockedAppActivity.kt` (`Continue (uses budget • Xm left)` — 1 tap, no PIN, disabled at 0m — vs `Adult Session (Quick PIN)` — uncounted, excluded from quota, Session Timeline, and Focus Streak).
+- Added duration options (`Until I Close`, `Until I Lock`, `15m`, `30m`, `60m`), a quiet ongoing notification with 1-tap `End Adult Session`, immediate `ACTION_SCREEN_OFF` handling in `LiveMonitorService.kt`, and automatic return to the chooser gate when an Adult Session ends.
+- Added unit tests in `SharedAppSessionManagerTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

@@ -384,13 +384,21 @@ object GameLockoutCoordinator {
             if (foregroundPkg != null) add(foregroundPkg)
             if (activeWebGameTag != null) add(activeWebGameTag)
         }
+        if (!isInteractive || isKeyguardLocked) {
+            SharedAppSessionManager.onScreenOff(context)
+        }
+        SharedAppSessionManager.onForegroundChanged(context, visiblePackages, context.packageName, nowElapsed)
         val snoozedSet = mutableSetOf<String>()
         val lockedNowSet = mutableSetOf<String>()
 
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
             val baseMembers = dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.map { it.packageName }.toSet()
-            val members = if (activeWebGameTag != null && rule.isPoolRule) baseMembers + activeWebGameTag else baseMembers
+            val includeWebTarget = activeWebGameTag != null && (
+                rule.isPoolRule ||
+                    (SharedAppSessionManager.isSharedTarget(activeWebGameTag) && "com.google.android.youtube" in baseMembers)
+                )
+            val members = if (includeWebTarget) baseMembers + activeWebGameTag!! else baseMembers
             if (members.isEmpty()) continue
 
             val currentUsage = dao.getPoolUsage(rule.ruleId, cycleKey)
@@ -412,6 +420,51 @@ object GameLockoutCoordinator {
             val effectiveRule = if (effectiveBudgetMs != rule.dailyBudgetMs) {
                 rule.copy(dailyBudgetMs = effectiveBudgetMs)
             } else rule
+
+            val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
+            val isScheduledLock = isSleepNow || ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
+            val remainingMsForShared = (effectiveBudgetMs - (currentUsage?.usedMs ?: 0L)).coerceAtLeast(0L)
+            val sharedTarget = visiblePackages.firstOrNull { pkg ->
+                pkg in members && SharedAppSessionManager.isSharedTarget(pkg)
+            }
+            if (sharedTarget != null && isInteractive && !isKeyguardLocked) {
+                when (
+                    SharedAppSessionManager.evaluateSharedTarget(
+                        sharedModeActive = SharedAppSessionManager.isSharedModeActive(context),
+                        targetKey = sharedTarget,
+                        remainingBudgetMs = remainingMsForShared,
+                        isScheduledLock = isScheduledLock,
+                        nowElapsedMs = nowElapsed,
+                        context = context
+                    )
+                ) {
+                    SharedGateDecision.ALLOW_ADULT_UNCOUNTED -> continue
+                    SharedGateDecision.SHOW_CHOOSER,
+                    SharedGateDecision.SHOW_CHOOSER_LOCKED_AT_ZERO -> {
+                        val remMin = (remainingMsForShared / 60_000L).toInt().coerceAtLeast(0)
+                        val zeroBudget = isScheduledLock || remainingMsForShared <= 0L
+                        if (!drillModeEnabled && Settings.canDrawOverlays(context)) {
+                            val chooserIntent = Intent(context, LockedAppActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                putExtra(LockedAppActivity.EXTRA_RULE_ID, rule.ruleId)
+                                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, sharedTarget)
+                                putExtra(
+                                    LockedAppActivity.EXTRA_REASON,
+                                    if (zeroBudget) "Daily budget reached — Adult Session (Quick PIN) available"
+                                    else "Shared app — choose how to continue"
+                                )
+                                putExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, true)
+                                putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, remMin)
+                                putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, zeroBudget)
+                            }
+                            runCatching { context.startActivity(chooserIntent) }
+                        }
+                        continue
+                    }
+                    SharedGateDecision.ALLOW_CHILD_COUNTED,
+                    SharedGateDecision.NOT_SHARED -> Unit
+                }
+            }
 
             val tickResult = SessionEnforcementEngine.evaluateTick(
                 SessionTickInput(
@@ -484,29 +537,6 @@ object GameLockoutCoordinator {
                     remainingBudgetMs = tickResult.remainingBudgetMs,
                     warningMinutesLeft = tickResult.warningMinutesLeft
                 )
-            }
-
-            val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
-            val isScheduledLock = isSleepNow || ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
-
-            // User-chosen wind-down cue before Night Quiet starts (SDT autonomy-supportive warning)
-            if (sleepSchedule.enabled && !isSleepNow && tickResult.triggeringPackage != null) {
-                val windDownMin = context.getSharedPreferences("omni_child_space", Context.MODE_PRIVATE)
-                    .getInt("wind_down_min", 5).coerceIn(1, 30)
-                val zdt = java.time.Instant.ofEpochMilli(nowUtc).atZone(ZoneId.of(sleepSchedule.zoneId))
-                val curMin = zdt.hour * 60 + zdt.minute
-                val diff = ((sleepSchedule.startMinuteOfDay - curMin) + 1440) % 1440
-                if (diff in 1..windDownMin) {
-                    com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
-                        context = context,
-                        tier = com.omnimonitor.app.core.notifications.NotificationTier.P2_HEADS_UP,
-                        dedupKey = "night_winddown_${zdt.toLocalDate()}",
-                        title = "Night Quiet in ${diff}m",
-                        body = "Wrap up your round and hit Save Point — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}.",
-                        targetRoute = "lockout",
-                        cooldownMs = 12 * 3_600_000L
-                    )
-                }
             }
 
             val launchBurstTriggered = if (foregroundPkg != null && foregroundPkg != lastObservedForegroundPkg && foregroundPkg in members) {

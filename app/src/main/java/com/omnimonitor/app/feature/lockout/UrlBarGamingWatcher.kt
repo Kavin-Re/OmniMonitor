@@ -42,6 +42,7 @@ object UrlBarGamingWatcher {
     ): UrlMatchObservation? {
         if (browserPackage !in BROWSER_PACKAGES || text.isNullOrBlank()) return null
         val matched = GamingDomainPack.matchesGamingDomain(text.toString(), customDomains)
+            ?: SharedAppSessionManager.matchesSharedWebDomain(text.toString())
         if (matched == null) {
             if (_lastMatch.value?.browserPackage == browserPackage) {
                 _lastMatch.value = null

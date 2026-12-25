@@ -4,8 +4,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.omnimonitor.app.MainActivity
@@ -34,8 +36,30 @@ class LiveMonitorService : Service() {
     private var monitorJob: Job? = null
     private var p2pManager: com.omnimonitor.app.feature.lockout.WifiP2pSyncManager? = null
     private var bleManager: com.omnimonitor.app.feature.lockout.BleP2pSyncManager? = null
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                com.omnimonitor.app.feature.lockout.SharedAppSessionManager.onScreenOff(applicationContext)
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        runCatching {
+            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_END_ADULT_SESSION) {
+            com.omnimonitor.app.feature.lockout.SharedAppSessionManager.endAdultSession(applicationContext)
+            scope.launch {
+                runCatching {
+                    com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(applicationContext)
+                }
+            }
+        }
         if (intent?.action == ACTION_STOP) {
             val isRestricted = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
                 com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext),
@@ -69,6 +93,7 @@ class LiveMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenOffReceiver) }
         _isRunning.value = false
         p2pManager?.stopDiscovery()
         p2pManager = null
@@ -229,6 +254,7 @@ class LiveMonitorService : Service() {
         const val ACTION_START = "com.omnimonitor.app.LIVE_START"
         const val ACTION_STOP = "com.omnimonitor.app.LIVE_STOP"
         const val ACTION_FLUSH_P2P = "com.omnimonitor.app.LIVE_FLUSH_P2P"
+        const val ACTION_END_ADULT_SESSION = "com.omnimonitor.app.ACTION_END_ADULT_SESSION"
         private const val CHANNEL_ID = "omnimonitor_live"
         private const val NOTIF_ID = 4201
 
