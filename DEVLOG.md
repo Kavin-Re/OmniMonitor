@@ -825,3 +825,7 @@ PENDING DEVICE VERIFY:
 - Updated `HardwareTelemetry.collect()` with safe `as? PowerManager` / `as? DisplayManager` casts and `runCatching { display.mode }`.
 - Isolated `TelemetryWorker.doWork()` usage ingestion with `runCatching` so one collector failure does not abort battery/network sampling or lockout enforcement, and added FGS keepalive (`MonitorRuntime.startForegroundMonitorSafely()`) for restricted/shared-mode devices.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 116. Cycle U — DataPlanScreen UX & Input Hardening
+- Migrated `DataPlanScreen.kt` cards to `GroupedSection`, added `KeyboardType.Number` + `singleLine = true` + length bounds on quota/cycle-day inputs, clamped billing cycle day to `1..28`, and added inline `"Saved"` feedback.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
