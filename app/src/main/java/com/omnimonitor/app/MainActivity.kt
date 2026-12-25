@@ -12,10 +12,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CellTower
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Today
@@ -94,6 +98,9 @@ private sealed class TopTab(
     data object Network : TopTab("tab_network", "Network", Icons.Outlined.CellTower, Icons.Filled.CellTower)
     data object Device : TopTab("tab_device", "Device", Icons.Outlined.Devices, Icons.Filled.Devices)
     data object Tools : TopTab("tab_tools", "Tools", Icons.Outlined.Build, Icons.Filled.Build)
+    data object Focus : TopTab("lockout", "Focus", Icons.Outlined.Lock, Icons.Filled.Lock)
+    data object Activity : TopTab("timeline", "Activity", Icons.Outlined.History, Icons.Filled.History)
+    data object AllTools : TopTab("tab_tools", "All Tools", Icons.Outlined.Build, Icons.Filled.Build)
 }
 
 class MainActivity : ComponentActivity() {
@@ -301,7 +308,22 @@ fun OmniMonitorApp(
         return
     }
 
-    val topTabs = listOf(TopTab.Today, TopTab.Network, TopTab.Device, TopTab.Tools)
+    val isFocusFirst = uiState.dataPlanSettings.appExperienceMode ==
+        com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
+    val initialStartRoute = remember {
+        if (com.omnimonitor.app.core.datastore.DataPlanPreferences.getAppExperienceModeSync(context) ==
+            com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
+        ) {
+            TopTab.Focus.route
+        } else {
+            TopTab.Today.route
+        }
+    }
+    val topTabs = if (isFocusFirst) {
+        listOf(TopTab.Focus, TopTab.Activity, TopTab.AllTools)
+    } else {
+        listOf(TopTab.Today, TopTab.Network, TopTab.Device, TopTab.Tools)
+    }
     val isTopTab = topTabs.any { it.route == currentRoute }
     val activeCategory = MonitorCategory.entries.firstOrNull { it.route == currentRoute }
     val missingAccessCount = uiState.apiDiagnostics.count { it.state == CapabilityState.NEEDS_ACCESS }
@@ -347,8 +369,9 @@ fun OmniMonitorApp(
         TopTab.Today.route -> "OmniMonitor • Today"
         TopTab.Network.route -> "Network & Data"
         TopTab.Device.route -> "Device & Health"
-        TopTab.Tools.route -> "Tools & Lab"
-        "timeline" -> "Between X & Y"
+        TopTab.Tools.route -> if (isFocusFirst) "All Tools" else "Tools & Lab"
+        TopTab.Focus.route -> "Focus & Shared Mode"
+        "timeline" -> if (isFocusFirst) "Activity" else "Between X & Y"
         "hotspot" -> "Hotspot & Tethering"
         "dataplan" -> "Data Plans"
         "forensics" -> "Privacy & Forensics"
@@ -449,7 +472,7 @@ fun OmniMonitorApp(
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = TopTab.Today.route,
+            startDestination = initialStartRoute,
             modifier = Modifier.padding(innerPadding)
         ) {
             composable(TopTab.Today.route) {
@@ -525,7 +548,8 @@ fun OmniMonitorApp(
                         onToggleNotificationTitles = viewModel::setStoreNotificationTitles,
                         onToggleWebCompanion = viewModel::toggleWebCompanion,
                         onSelectThemeMode = viewModel::setThemeMode,
-                        onToggleDynamicColor = viewModel::setUseDynamicColor
+                        onToggleDynamicColor = viewModel::setUseDynamicColor,
+                        onSelectAppExperienceMode = viewModel::setAppExperienceMode
                     )
                 }
             }
@@ -552,7 +576,9 @@ fun OmniMonitorApp(
                             optional = cap.name.contains("Shizuku", ignoreCase = true)
                         )
                     },
-                    onGrantStep = { navController.navigate("settings") }
+                    onGrantStep = { navController.navigate("settings") },
+                    appExperienceMode = uiState.dataPlanSettings.appExperienceMode,
+                    onSelectAppExperienceMode = viewModel::setAppExperienceMode
                 )
             }
             composable(MonitorCategory.NETWORK_DATA.route) { NetworkDataScreen(uiState) }

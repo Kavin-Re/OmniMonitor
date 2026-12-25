@@ -39,6 +39,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import com.omnimonitor.app.core.database.entity.BootSessionEntity
 import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
+import com.omnimonitor.app.core.datastore.AppExperienceMode
 import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.core.datastore.OmniThemeMode
 import com.omnimonitor.app.core.diagnostics.ApiDiagnosticItem
@@ -61,7 +62,8 @@ fun SettingsScreen(
     onToggleNotificationTitles: (Boolean) -> Unit,
     onToggleWebCompanion: (Boolean) -> Unit = {},
     onSelectThemeMode: (OmniThemeMode) -> Unit = {},
-    onToggleDynamicColor: (Boolean) -> Unit = {}
+    onToggleDynamicColor: (Boolean) -> Unit = {},
+    onSelectAppExperienceMode: (AppExperienceMode) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -135,6 +137,110 @@ fun SettingsScreen(
                             onCheckedChange = onToggleDynamicColor,
                             enabled = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
                         )
+                    }
+                }
+            }
+        }
+        item {
+            var showPinGateForFullMonitor by remember { mutableStateOf(false) }
+            var modePinInput by remember { mutableStateOf("") }
+            var modePinError by remember { mutableStateOf<String?>(null) }
+
+            if (showPinGateForFullMonitor) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = {
+                        showPinGateForFullMonitor = false
+                        modePinInput = ""
+                        modePinError = null
+                    },
+                    title = { Text("Enter Quick PIN") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Focus Guard is active. Enter your Quick PIN to switch back to Full Device Monitor.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedTextField(
+                                value = modePinInput,
+                                onValueChange = { modePinInput = it.filter(Char::isDigit).take(8) },
+                                label = { Text("Quick PIN") },
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword
+                                ),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (modePinError != null) {
+                                Text(modePinError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            val res = com.omnimonitor.app.feature.lockout.ParentCommandEngine.verifyLocalParentPinWithGuard(context, modePinInput)
+                            if (res.authorized) {
+                                showPinGateForFullMonitor = false
+                                modePinInput = ""
+                                modePinError = null
+                                onSelectAppExperienceMode(AppExperienceMode.FULL_MONITOR)
+                            } else {
+                                modePinError = res.message
+                            }
+                        }) { Text("Unlock") }
+                    },
+                    dismissButton = {
+                        OutlinedButton(onClick = {
+                            showPinGateForFullMonitor = false
+                            modePinInput = ""
+                            modePinError = null
+                        }) { Text("Cancel") }
+                    }
+                )
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "App Mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Choose Focus & Shared Mode to launch straight into Focus Guard with a 3-tab shell, or Full Device Monitor for all telemetry.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppExperienceMode.entries.forEach { mode ->
+                            val selected = settings.appExperienceMode == mode
+                            val label = if (mode == AppExperienceMode.FOCUS_FIRST) "Focus & Shared" else "Full Monitor"
+                            if (selected) {
+                                Button(onClick = {}, modifier = Modifier.weight(1f)) {
+                                    Text(label)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        val isProtected = com.omnimonitor.app.feature.lockout.ParentCommandEngine.hasLocalParentPin(context)
+                                        if (settings.appExperienceMode == AppExperienceMode.FOCUS_FIRST &&
+                                            mode == AppExperienceMode.FULL_MONITOR &&
+                                            isProtected
+                                        ) {
+                                            showPinGateForFullMonitor = true
+                                        } else {
+                                            onSelectAppExperienceMode(mode)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(label)
+                                }
+                            }
+                        }
                     }
                 }
             }

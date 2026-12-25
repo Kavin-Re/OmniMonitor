@@ -157,7 +157,13 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     private val bluetoothRfTelemetry = BluetoothRfTelemetry(context)
     private val gnssTelemetry = GnssTelemetry(context)
 
-    private val _uiState = MutableStateFlow(OmniUiState())
+    private val _uiState = MutableStateFlow(
+        OmniUiState(
+            dataPlanSettings = DataPlanSettings(
+                appExperienceMode = DataPlanPreferences.getAppExperienceModeSync(context)
+            )
+        )
+    )
     val uiState: StateFlow<OmniUiState> = _uiState.asStateFlow()
 
     private var selectedTimelineHours = 6
@@ -242,6 +248,12 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemeMode(mode: OmniThemeMode) {
         viewModelScope.launch(Dispatchers.IO) {
             prefs.setThemeMode(mode)
+        }
+    }
+
+    fun setAppExperienceMode(mode: com.omnimonitor.app.core.datastore.AppExperienceMode) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.setAppExperienceMode(mode)
         }
     }
 

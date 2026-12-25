@@ -762,3 +762,10 @@ PENDING DEVICE VERIFY:
 - Added `MainActivity.onStop()` re-lock when `AppLockGuard.appLockEnabled && AppLockGuard.isDeviceSecure()` (ignoring configuration changes so rotation does not re-prompt), preventing bypass via Recents after leaving the app.
 - Gated `LaunchedEffect(pendingSyncToken, appUnlocked)` on `appUnlocked == true` so incoming deep-link sync payloads cannot execute before `AppLockGuard` authentication succeeds.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+
+### 107. AppExperienceMode (Focus & Shared vs Full Monitor) & Quick PIN Masking
+- Added `AppExperienceMode` (`FULL_MONITOR`, `FOCUS_FIRST`) in `DataPlanPreferences.kt` (persisted in DataStore and mirrored synchronously to `omni_app_experience` SharedPreferences so `MainActivity` + `OmniViewModel` resolve `startDestination` before `NavHost` composes with zero flicker).
+- Added the **App Mode** selector in `SettingsScreen.kt` (gating switching from `FOCUS_FIRST` back to `FULL_MONITOR` behind Quick PIN when Focus Guard is active) and `SetupWizardScreen.kt`.
+- Simplified the bottom navigation bar to `Focus | Activity | All Tools` when `FOCUS_FIRST` is active (keeping every deep route reachable via All Tools and Command Palette), and added `PasswordVisualTransformation` + `KeyboardType.NumberPassword` masking to the Quick PIN field in `LockoutScreen.kt`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

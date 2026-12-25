@@ -23,6 +23,16 @@ enum class OmniThemeMode(val key: String, val label: String) {
     }
 }
 
+enum class AppExperienceMode(val key: String, val label: String) {
+    FULL_MONITOR("full_monitor", "Full Device Monitor"),
+    FOCUS_FIRST("focus_first", "Focus & Shared Mode");
+
+    companion object {
+        fun fromKey(key: String?): AppExperienceMode =
+            entries.firstOrNull { it.key == key } ?: FULL_MONITOR
+    }
+}
+
 private val Context.dataStore by preferencesDataStore(name = "omnimonitor_prefs")
 
 data class DataPlanSettings(
@@ -37,7 +47,8 @@ data class DataPlanSettings(
     val notificationRetentionDays: Int = 14,
     val pinnedRoutes: Set<String> = emptySet(),
     val themeMode: OmniThemeMode = OmniThemeMode.CHARCOAL_DARK,
-    val useDynamicColor: Boolean = false
+    val useDynamicColor: Boolean = false,
+    val appExperienceMode: AppExperienceMode = AppExperienceMode.FULL_MONITOR
 )
 
 class DataPlanPreferences(private val context: Context) {
@@ -54,6 +65,7 @@ class DataPlanPreferences(private val context: Context) {
         val PINNED_ROUTES = stringSetPreferencesKey("pinned_routes")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
+        val APP_EXPERIENCE_MODE = stringPreferencesKey("app_experience_mode")
     }
 
     val settings: Flow<DataPlanSettings> = context.dataStore.data.map { prefs ->
@@ -69,7 +81,8 @@ class DataPlanPreferences(private val context: Context) {
             notificationRetentionDays = prefs[Keys.NOTIF_RETENTION_DAYS] ?: 14,
             pinnedRoutes = prefs[Keys.PINNED_ROUTES] ?: emptySet(),
             themeMode = OmniThemeMode.fromKey(prefs[Keys.THEME_MODE]),
-            useDynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false
+            useDynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
+            appExperienceMode = AppExperienceMode.fromKey(prefs[Keys.APP_EXPERIENCE_MODE])
         )
     }
 
@@ -117,5 +130,26 @@ class DataPlanPreferences(private val context: Context) {
 
     suspend fun setUseDynamicColor(enabled: Boolean) {
         context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setAppExperienceMode(mode: AppExperienceMode) {
+        setAppExperienceModeSync(context, mode)
+        context.dataStore.edit { it[Keys.APP_EXPERIENCE_MODE] = mode.key }
+    }
+
+    companion object {
+        private const val SYNC_PREFS = "omni_app_experience"
+        private const val SYNC_KEY_MODE = "mode"
+
+        fun getAppExperienceModeSync(context: Context): AppExperienceMode {
+            val key = context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
+                .getString(SYNC_KEY_MODE, null)
+            return AppExperienceMode.fromKey(key)
+        }
+
+        fun setAppExperienceModeSync(context: Context, mode: AppExperienceMode) {
+            context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
+                .edit().putString(SYNC_KEY_MODE, mode.key).commit()
+        }
     }
 }

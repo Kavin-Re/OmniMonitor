@@ -30,6 +30,8 @@ data class SetupWizardStep(
 fun SetupWizardScreen(
     steps: List<SetupWizardStep>,
     onGrantStep: (String) -> Unit,
+    appExperienceMode: com.omnimonitor.app.core.datastore.AppExperienceMode = com.omnimonitor.app.core.datastore.AppExperienceMode.FULL_MONITOR,
+    onSelectAppExperienceMode: (com.omnimonitor.app.core.datastore.AppExperienceMode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -49,6 +51,31 @@ fun SetupWizardScreen(
                 text = "$completed of ${steps.size} capabilities configured",
                 style = MaterialTheme.typography.bodySmall
             )
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Choose Your App Mode", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Focus & Shared Mode opens directly to Focus Guard with a 3-tab bar. Full Monitor shows all device telemetry.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.omnimonitor.app.core.datastore.AppExperienceMode.entries.forEach { mode ->
+                            val selected = appExperienceMode == mode
+                            val label = if (mode == com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST) "Focus & Shared" else "Full Monitor"
+                            if (selected) {
+                                Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(label) }
+                            } else {
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = { onSelectAppExperienceMode(mode) },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(label) }
+                            }
+                        }
+                    }
+                }
+            }
         }
         items(steps, key = { it.id }) { step ->
             Card(modifier = Modifier.fillMaxWidth()) {

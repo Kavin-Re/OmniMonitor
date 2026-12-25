@@ -599,6 +599,10 @@ fun LockoutRoute(
                                 value = sharedPinInput,
                                 onValueChange = { sharedPinInput = it.filter { c -> c.isDigit() }.take(8) },
                                 label = { Text(if (pinConfigured) "New / Current Quick PIN (4–8 digits)" else "Set 4–8 Digit Quick PIN") },
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword
+                                ),
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
