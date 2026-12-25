@@ -43,6 +43,13 @@ object NotificationSnoozeRegistry {
 
 class NotificationHistoryService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val timelineRepo by lazy {
+        TimelineRepository(
+            applicationContext,
+            AppDatabase.getInstance(applicationContext),
+            DataPlanPreferences(applicationContext)
+        )
+    }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -63,12 +70,13 @@ class NotificationHistoryService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
+        if (sbn.packageName == applicationContext.packageName) return
         if (sbn.packageName in NotificationSnoozeRegistry.snoozedPackages) {
             runCatching { snoozeNotification(sbn.key, NotificationSnoozeRegistry.snoozeDurationMs) }
         }
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().take(120)
         NotificationHistoryStore.record(
             NotificationEvent(
                 id = sbn.id,
@@ -79,13 +87,8 @@ class NotificationHistoryService : NotificationListenerService() {
             )
         )
 
-        val repo = TimelineRepository(
-            applicationContext,
-            AppDatabase.getInstance(applicationContext),
-            DataPlanPreferences(applicationContext)
-        )
         serviceScope.launch {
-            repo.recordNotification(
+            timelineRepo.recordNotification(
                 id = sbn.id,
                 packageName = sbn.packageName,
                 category = sbn.notification.category,

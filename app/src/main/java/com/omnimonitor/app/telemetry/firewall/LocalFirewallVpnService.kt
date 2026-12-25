@@ -122,7 +122,7 @@ class LocalFirewallVpnService : VpnService() {
         val version = (data[0].toInt() ushr 4) and 0xF
         if (version != 4) return null
         val ihl = (data[0].toInt() and 0xF) * 4
-        if (length < ihl + 4) return null
+        if (ihl < 20 || length < ihl + 4) return null
 
         val protoNum = data[9].toInt() and 0xFF
         val proto = when (protoNum) {

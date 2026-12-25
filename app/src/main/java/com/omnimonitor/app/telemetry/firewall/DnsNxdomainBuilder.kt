@@ -12,7 +12,9 @@ object DnsNxdomainBuilder {
         val version = (queryPacket[0].toInt() shr 4) and 0x0F
         val ihl = (queryPacket[0].toInt() and 0x0F) * 4
         if (version != 4 || ihl < 20 || length < ihl + 20) return null
-        if ((queryPacket[ihl - ihl + 9].toInt() and 0xFF) != 17) return null // must be UDP
+        if ((queryPacket[9].toInt() and 0xFF) != 17) return null // must be UDP
+        val destPort = ((queryPacket[ihl + 2].toInt() and 0xFF) shl 8) or (queryPacket[ihl + 3].toInt() and 0xFF)
+        if (destPort != 53) return null // must be DNS port 53
 
         val dnsOffset = ihl + 8
         val dnsLen = length - dnsOffset

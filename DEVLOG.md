@@ -695,3 +695,9 @@ PENDING DEVICE VERIFY:
 - Added `TLS` provider fallback in `WifiP2pSyncManager.createServerTls13Context()` for Android 10 (API 29) compatibility.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
+
+### 98. Cycle E — Firewall, DNS NXDOMAIN & NotificationHistoryService Hardening
+- Reused a lazy `TimelineRepository` in `NotificationHistoryService.kt` instead of reallocating per notification, skipped self-notifications, and capped stored body preview to 120 chars.
+- Added `ihl < 20` validation in `LocalFirewallVpnService.parseIpv4Packet()` and explicit UDP destination port 53 check in `DnsNxdomainBuilder.buildNxdomainResponse()`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
