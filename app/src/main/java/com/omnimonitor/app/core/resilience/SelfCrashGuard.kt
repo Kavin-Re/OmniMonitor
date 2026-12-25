@@ -21,7 +21,12 @@ object SelfCrashGuard {
             runCatching {
                 val now = System.currentTimeMillis()
                 val line = "$now|${thread.name}|${throwable::class.java.simpleName}: ${throwable.message}\n"
-                crashFile.appendText(line)
+                if (crashFile.exists() && crashFile.length() > 16_384L) {
+                    val kept = crashFile.readLines().takeLast(25).joinToString("\n")
+                    crashFile.writeText(if (kept.isEmpty()) line else "$kept\n$line")
+                } else {
+                    crashFile.appendText(line)
+                }
             }
             previous?.uncaughtException(thread, throwable)
         }

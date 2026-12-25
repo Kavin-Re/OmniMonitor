@@ -37,8 +37,14 @@ class LiveMonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+            val isRestricted = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
+                com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext),
+                com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
+            )
+            if (!isRestricted) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
         startForegroundNotification()
         startLoop()
@@ -92,6 +98,7 @@ class LiveMonitorService : Service() {
         val prefs = DataPlanPreferences(applicationContext)
         val repo = TimelineRepository(applicationContext, db, prefs)
         val coordinator = MonitoringCoordinator(applicationContext, db, prefs, repo)
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         monitorJob = scope.launch {
             var tickCount = 0
@@ -106,7 +113,6 @@ class LiveMonitorService : Service() {
                     batt.levelPercent,
                     batt.powerWatts
                 )
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIF_ID, buildNotification(summary))
 
                 if (tickCount % 30 == 0) {

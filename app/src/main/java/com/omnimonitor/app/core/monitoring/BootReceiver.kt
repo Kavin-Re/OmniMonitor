@@ -14,6 +14,16 @@ class BootReceiver : BroadcastReceiver() {
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             val appCtx = context.applicationContext
             TelemetryWorker.schedule(appCtx)
+            val role = com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(appCtx)
+            val isRestricted = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
+                role,
+                com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(appCtx)
+            )
+            val isPairedPrimary = role == com.omnimonitor.app.feature.lockout.DeviceRole.ADULT_PARENT &&
+                com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(appCtx) != null
+            if (isRestricted || isPairedPrimary) {
+                MonitorRuntime(appCtx).startForegroundMonitorSafely()
+            }
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {

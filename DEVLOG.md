@@ -674,3 +674,10 @@ PENDING DEVICE VERIFY:
 - Hardened `LockRuleBackup.exportRules()` / `parseRules()` to sanitize `\n`/`\r` and validate `ruleId`, `dailyBudgetMs`, `maxSessionMs`, `cooldownMinutes`, `gapForgivenessMs`, `resetHour`, and `ZoneId`.
 - Added unit tests in `StreakAndBackupTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
+
+### 95. Cycle B — LiveMonitorService, BootReceiver & SelfCrashGuard Hardening
+- Guarded `LiveMonitorService.ACTION_STOP` against stopping when `ChildModePolicy.isChildRestricted(...)` is true, and hoisted `NotificationManager` lookup out of the 1.5s loop.
+- Added 16KB log rotation (keeping last 25 entries) to `SelfCrashGuard.kt`.
+- Updated `BootReceiver.kt` to resume `MonitorRuntime.startForegroundMonitorSafely()` on boot/package-replace for restricted or paired Primary devices.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
