@@ -27,9 +27,14 @@ object EncryptedBackupEngine {
     }
 
     fun deriveKey(passphrase: CharArray, salt: ByteArray): SecretKeySpec {
+        require(passphrase.isNotEmpty()) { "Backup passphrase must not be empty" }
         val spec = PBEKeySpec(passphrase, salt, PBKDF2_ITERATIONS, KEY_BITS)
-        val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-        return SecretKeySpec(raw, "AES")
+        return try {
+            val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            SecretKeySpec(raw, "AES")
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     fun encryptChunked(input: InputStream, output: OutputStream, passphrase: CharArray) {

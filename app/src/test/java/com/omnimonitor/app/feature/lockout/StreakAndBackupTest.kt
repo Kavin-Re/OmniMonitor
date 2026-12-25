@@ -30,4 +30,19 @@ class StreakAndBackupTest {
         val allowed = LockRuleBackup.authorizeImport(listOf(active), looserBackup, authGranted = true)
         assertTrue(allowed is PolicyMutationResult.Allowed)
     }
+
+    @Test
+    fun ruleBackup_rejectsOutOfBoundsAndSanitizesNewlines() {
+        val active = LockRuleEntity("g", "Games\nEvil", true, 1_800_000L, 0L, 0, 0L, "UTC", 4, false, true, false, 1000L)
+        val exported = LockRuleBackup.exportRules(listOf(active))
+        val parsed = LockRuleBackup.parseRules(exported)
+        assertEquals(1, parsed.size)
+        assertEquals("Games Evil", parsed[0].name)
+
+        val negativeBudget = exported.replace("1800000", "-500")
+        assertTrue(LockRuleBackup.authorizeImport(listOf(active), negativeBudget, authGranted = true) is PolicyMutationResult.Denied)
+
+        val badZone = exported.replace("|UTC|", "|Mars/Olympus|")
+        assertTrue(LockRuleBackup.authorizeImport(listOf(active), badZone, authGranted = true) is PolicyMutationResult.Denied)
+    }
 }

@@ -668,3 +668,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 PENDING DEVICE VERIFY:
 - Phase 1 Hardening (`WebCompanionServer`, `AppLockGuard` warning) — install & smoke-test when `ZA222KLZL3` / `RZ8T30YGA8Z` reconnects.
 
+
+### 94. Cycle A — Database, Migrations, Ingestion & Backup Hardening
+- Hardened `EncryptedBackupEngine.deriveKey()` with non-empty passphrase check and `spec.clearPassword()` in `finally`.
+- Hardened `LockRuleBackup.exportRules()` / `parseRules()` to sanitize `\n`/`\r` and validate `ruleId`, `dailyBudgetMs`, `maxSessionMs`, `cooldownMinutes`, `gapForgivenessMs`, `resetHour`, and `ZoneId`.
+- Added unit tests in `StreakAndBackupTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+

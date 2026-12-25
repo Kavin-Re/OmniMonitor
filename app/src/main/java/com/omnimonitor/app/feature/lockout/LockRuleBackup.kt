@@ -3,11 +3,13 @@ package com.omnimonitor.app.feature.lockout
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 
 object LockRuleBackup {
+    private val RULE_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,48}$")
+
     fun exportRules(rules: List<LockRuleEntity>): String {
         return rules.joinToString("\n") { r ->
             listOf(
                 r.ruleId,
-                r.name.replace("|", "/"),
+                r.name.replace("|", "/").replace("\n", " ").replace("\r", " "),
                 r.isPoolRule,
                 r.dailyBudgetMs,
                 r.maxSessionMs,
@@ -30,16 +32,24 @@ object LockRuleBackup {
             .map { line ->
                 val p = line.split("|")
                 require(p.size == 13) { "Invalid rule backup line" }
+                val ruleId = p[0]
+                require(RULE_ID_REGEX.matches(ruleId)) { "Invalid ruleId" }
+                val dailyBudgetMs = p[3].toLong().also { require(it in 0L..86_400_000L) { "Invalid dailyBudgetMs" } }
+                val maxSessionMs = p[4].toLong().also { require(it in 0L..86_400_000L) { "Invalid maxSessionMs" } }
+                val cooldownMinutes = p[5].toInt().also { require(it in 0..1440) { "Invalid cooldownMinutes" } }
+                val gapForgivenessMs = p[6].toLong().also { require(it in 0L..3_600_000L) { "Invalid gapForgivenessMs" } }
+                val zoneId = java.time.ZoneId.of(p[7]).id
+                val resetHour = p[8].toInt().also { require(it in 0..23) { "Invalid resetHour" } }
                 LockRuleEntity(
-                    ruleId = p[0],
+                    ruleId = ruleId,
                     name = p[1],
                     isPoolRule = p[2].toBooleanStrict(),
-                    dailyBudgetMs = p[3].toLong(),
-                    maxSessionMs = p[4].toLong(),
-                    cooldownMinutes = p[5].toInt(),
-                    gapForgivenessMs = p[6].toLong(),
-                    zoneId = p[7],
-                    resetHour = p[8].toInt(),
+                    dailyBudgetMs = dailyBudgetMs,
+                    maxSessionMs = maxSessionMs,
+                    cooldownMinutes = cooldownMinutes,
+                    gapForgivenessMs = gapForgivenessMs,
+                    zoneId = zoneId,
+                    resetHour = resetHour,
                     rolloverEnabled = p[9].toBooleanStrict(),
                     enabled = p[10].toBooleanStrict(),
                     strictMode = p[11].toBooleanStrict(),
