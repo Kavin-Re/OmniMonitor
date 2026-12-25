@@ -120,4 +120,15 @@ class WifiP2pSyncTest {
         val decoded = P2pSyncProtocol.decodeAuthenticated(String(merged!!, Charsets.UTF_8), secret, now)
         assertEquals(listOf(cmd, req, stat), decoded?.tokens)
     }
+
+    @Test
+    fun `RemoteRelayClient encryptPayload and decryptPayload round-trip and reject wrong secret`() {
+        val secret = "0123456789ABCDEF0123".toByteArray()
+        val wrongSecret = "ZZZZZZZZZZZZZZZZZZZZ".toByteArray()
+        val tok = "OMNI1|GRANT_PASS|games_pool|15|1|1000|2000|abcd"
+        val enc = RemoteRelayClient.encryptPayload(secret, tok)
+        assertTrue(enc.startsWith("OMNI_ENC1|"))
+        assertEquals(tok, RemoteRelayClient.decryptPayload(secret, enc))
+        assertNull(RemoteRelayClient.decryptPayload(wrongSecret, enc))
+    }
 }

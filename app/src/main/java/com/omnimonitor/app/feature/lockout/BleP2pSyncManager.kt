@@ -123,6 +123,7 @@ class BleP2pSyncManager(private val context: Context) {
     private val serverAssembler = BleChunkAssembler()
     private val clientAssembler = BleChunkAssembler()
     private val serverReplyQueues = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<ByteArray>>()
+    private val stopRunnable = Runnable { stopSync() }
 
     fun hasBlePermissions(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -256,7 +257,8 @@ class BleP2pSyncManager(private val context: Context) {
             bt.bluetoothLeScanner?.startScan(listOf(filter), scanSettings, cb)
         }
 
-        mainHandler.postDelayed({ stopSync() }, timeoutMs.toLong())
+        mainHandler.removeCallbacks(stopRunnable)
+        mainHandler.postDelayed(stopRunnable, timeoutMs.toLong())
     }
 
     private fun connectAndExchange(
@@ -366,6 +368,7 @@ class BleP2pSyncManager(private val context: Context) {
     }
 
     fun stopSync() {
+        mainHandler.removeCallbacks(stopRunnable)
         running.set(false)
         runCatching { advertiseCallback?.let { adapter?.bluetoothLeAdvertiser?.stopAdvertising(it) } }
         advertiseCallback = null

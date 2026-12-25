@@ -53,15 +53,16 @@ object RemoteRelayClient {
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
         val ct = cipher.doFinal(plainToken.toByteArray(Charsets.UTF_8))
         return "OMNI_ENC1|" +
-            Base64.encodeToString(iv, Base64.NO_WRAP) + "|" +
-            Base64.encodeToString(ct, Base64.NO_WRAP)
+            java.util.Base64.getEncoder().encodeToString(iv) + "|" +
+            java.util.Base64.getEncoder().encodeToString(ct)
     }
 
     fun decryptPayload(secretBytes: ByteArray, encrypted: String): String? = runCatching {
         val parts = encrypted.trim().split("|")
         if (parts.size != 3 || parts[0] != "OMNI_ENC1") return null
-        val iv = Base64.decode(parts[1], Base64.NO_WRAP)
-        val ct = Base64.decode(parts[2], Base64.NO_WRAP)
+        val iv = java.util.Base64.getDecoder().decode(parts[1])
+        if (iv.size != 12) return null
+        val ct = java.util.Base64.getDecoder().decode(parts[2])
         val keyBytes = MessageDigest.getInstance("SHA-256").digest(("RELAY_KEY|").toByteArray() + secretBytes)
         val key = SecretKeySpec(keyBytes, "AES")
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -111,7 +112,11 @@ object RemoteRelayClient {
                 conn.disconnect()
                 return emptyList()
             }
-            val text = conn.inputStream.bufferedReader().readText()
+            val text = conn.inputStream.bufferedReader().use { reader ->
+                val buf = CharArray(65_536)
+                val n = reader.read(buf)
+                if (n > 0) String(buf, 0, n) else ""
+            }
             conn.disconnect()
             text.lines().mapNotNull { line ->
                 if (line.startsWith("OMNI_ENC1|")) decryptPayload(secretBytes, line) else null

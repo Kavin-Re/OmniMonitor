@@ -576,7 +576,7 @@ class WifiP2pSyncManager(private val context: Context) {
             val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
                 init(ks, null)
             }
-            SSLContext.getInstance("TLSv1.3").apply {
+            (runCatching { SSLContext.getInstance("TLSv1.3") }.getOrElse { SSLContext.getInstance("TLS") }).apply {
                 init(kmf.keyManagers, null, null)
             }
         }.getOrNull()

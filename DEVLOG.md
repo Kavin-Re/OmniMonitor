@@ -688,3 +688,10 @@ PENDING DEVICE VERIFY:
 - Synchronized `ScheduleAndBurstEngine.recordLaunchAndCheckBurst()` / `clearBurstHistory()` and bounded `launchHistory` size.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
+
+### 97. Cycle D — RemoteRelayClient, BleP2pSyncManager & WifiP2pSyncManager Hardening
+- Bounded `RemoteRelayClient.pollTokens()` HTTP reads to 64 KB, enforced 12-byte GCM IV validation, and switched to `java.util.Base64` with round-trip & wrong-secret unit tests in `WifiP2pSyncTest.kt`.
+- Fixed `BleP2pSyncManager` delayed `stopSync()` callback race using a reusable `stopRunnable` cancelled in `stopSync()`.
+- Added `TLS` provider fallback in `WifiP2pSyncManager.createServerTls13Context()` for Android 10 (API 29) compatibility.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
