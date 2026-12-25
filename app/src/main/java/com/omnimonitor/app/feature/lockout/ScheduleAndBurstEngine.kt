@@ -39,18 +39,21 @@ object ScheduleAndBurstEngine {
 
     private val launchHistory = mutableMapOf<String, MutableList<Long>>()
 
+    @Synchronized
     fun recordLaunchAndCheckBurst(
         packageName: String,
         nowElapsedMs: Long,
         windowMs: Long = 15L * 60_000L,
         maxLaunches: Int = 6
     ): Boolean {
+        if (launchHistory.size > 128) launchHistory.clear()
         val list = launchHistory.getOrPut(packageName) { mutableListOf() }
         list.removeAll { nowElapsedMs - it > windowMs }
         list += nowElapsedMs
         return list.size > maxLaunches
     }
 
+    @Synchronized
     fun clearBurstHistory() {
         launchHistory.clear()
     }

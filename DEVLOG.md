@@ -681,3 +681,10 @@ PENDING DEVICE VERIFY:
 - Updated `BootReceiver.kt` to resume `MonitorRuntime.startForegroundMonitorSafely()` on boot/package-replace for restricted or paired Primary devices.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
 
+
+### 96. Cycle C — GameLockoutCoordinator & ScheduleAndBurstEngine Hardening
+- Serialized `GameLockoutCoordinator.tickEnforcement()` with a coroutine `Mutex` (`tickMutex`) to prevent concurrent double-counting between `LiveMonitorService` and `UrlBarGamingWatcherService`.
+- Added `AudioManager.getMode()` call-state yield fallback alongside `TelephonyManager.callState`.
+- Synchronized `ScheduleAndBurstEngine.recordLaunchAndCheckBurst()` / `clearBurstHistory()` and bounded `launchHistory` size.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+

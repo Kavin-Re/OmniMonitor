@@ -26,6 +26,7 @@ import com.omnimonitor.app.telemetry.notifications.NotificationSnoozeRegistry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.withLock
 import java.time.ZoneId
 
 data class DiscoveredGameApp(
@@ -69,6 +70,7 @@ object GameLockoutCoordinator {
     private var lastGameActiveElapsedMs: Long = 0L
 
     private val sentWarnings = mutableSetOf<String>()
+    private val tickMutex = kotlinx.coroutines.sync.Mutex()
 
     @Volatile
     private var lastObservedForegroundPkg: String? = null
@@ -338,6 +340,12 @@ object GameLockoutCoordinator {
      * and enforces T1/T2 locks when budget or session limits are reached.
      */
     suspend fun tickEnforcement(context: Context) {
+        tickMutex.withLock {
+            tickEnforcementLocked(context)
+        }
+    }
+
+    private suspend fun tickEnforcementLocked(context: Context) {
         loadPersistedState(context)
         val db = AppDatabase.getInstance(context)
         val dao = db.lockDao()
@@ -547,7 +555,15 @@ object GameLockoutCoordinator {
             tm?.callState ?: android.telephony.TelephonyManager.CALL_STATE_IDLE
         }.getOrDefault(android.telephony.TelephonyManager.CALL_STATE_IDLE)
 
-        if (ProtectedPackageGuard.shouldYieldOverlayForCallState(callState)) {
+        val audioMode = runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.mode ?: android.media.AudioManager.MODE_NORMAL
+        }.getOrDefault(android.media.AudioManager.MODE_NORMAL)
+        val inCallByAudio = audioMode == android.media.AudioManager.MODE_IN_CALL ||
+            audioMode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
+            audioMode == android.media.AudioManager.MODE_RINGTONE
+
+        if (ProtectedPackageGuard.shouldYieldOverlayForCallState(callState) || inCallByAudio) {
             dao.insertLockEvent(
                 LockEventEntity(
                     timestampUtc = nowUtc,
