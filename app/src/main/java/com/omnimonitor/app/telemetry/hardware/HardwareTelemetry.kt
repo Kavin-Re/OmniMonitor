@@ -23,8 +23,8 @@ data class HardwareSnapshot(
 
 class HardwareTelemetry(private val context: Context) {
     fun collect(): HardwareSnapshot {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val thermal = when (pm.currentThermalStatus) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val thermal = when (pm?.currentThermalStatus) {
             PowerManager.THERMAL_STATUS_NONE -> "Nominal (None)"
             PowerManager.THERMAL_STATUS_LIGHT -> "Light"
             PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"
@@ -35,10 +35,10 @@ class HardwareTelemetry(private val context: Context) {
             else -> "Unknown"
         }
 
-        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        val display = dm.getDisplay(Display.DEFAULT_DISPLAY)
-        val displayText = if (display != null) {
-            val mode = display.mode
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+        val mode = display?.let { runCatching { it.mode }.getOrNull() }
+        val displayText = if (mode != null) {
             "${mode.physicalWidth}×${mode.physicalHeight} @ ${mode.refreshRate.toInt()} Hz"
         } else {
             "Unavailable"

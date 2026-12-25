@@ -815,3 +815,13 @@ PENDING DEVICE VERIFY:
 - Hardened `AppIconCache.cache` `sizeOf()` against recycled or 0-byte bitmaps and clamped `renderDrawableToBitmap` dimensions to `16..512` px.
 - Hardened `ScrubbableLineChart` in `InteractiveCharts.kt` to filter non-finite points (`NaN`/`Infinity`), render single-point series cleanly instead of leaving an empty canvas, and round drag scrub indices.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### Phase 3 — Auto-Generated Deepening Cycles (T–V)
+- **Cycle T:** `TelemetryWorker`, `MonitoringCoordinator` & `HardwareTelemetry` (WorkManager resilience, `/sys` thermal/hardware read bounds).
+- **Cycle U:** `DataPlanScreen`, `TimelineScreen`, `DiagnosticsHubScreen` & `TodayTabScreen` (5-team UI/UX/Accessibility audit).
+- **Cycle V:** `TotpEngine`, `PartnerDigestExporter` & `LockoutEnforcer` (Keystore/TOTP/digest edge cases).
+
+### 115. Cycle T — HardwareTelemetry & TelemetryWorker Hardening
+- Updated `HardwareTelemetry.collect()` with safe `as? PowerManager` / `as? DisplayManager` casts and `runCatching { display.mode }`.
+- Isolated `TelemetryWorker.doWork()` usage ingestion with `runCatching` so one collector failure does not abort battery/network sampling or lockout enforcement, and added FGS keepalive (`MonitorRuntime.startForegroundMonitorSafely()`) for restricted/shared-mode devices.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

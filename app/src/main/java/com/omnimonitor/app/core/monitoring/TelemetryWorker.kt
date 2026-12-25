@@ -27,7 +27,7 @@ class TelemetryWorker(
             val repo = TimelineRepository(ctx, db, prefs)
             val coordinator = MonitoringCoordinator(ctx, db, prefs, repo)
 
-            repo.ingestUsageEventsSinceCheckpoint()
+            runCatching { repo.ingestUsageEventsSinceCheckpoint() }
 
             val battery = BatteryTelemetry(ctx).sample()
             repo.recordBatterySample(
@@ -56,6 +56,13 @@ class TelemetryWorker(
             runCatching {
                 com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.reconcileChangedPackages(ctx)
                 com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(ctx)
+                val shouldKeepAlive = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
+                    com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(ctx),
+                    com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(ctx)
+                ) || com.omnimonitor.app.feature.lockout.SharedAppSessionManager.isSharedModeActive(ctx)
+                if (shouldKeepAlive && !LiveMonitorService.isRunning.value) {
+                    MonitorRuntime(ctx).startForegroundMonitorSafely()
+                }
             }
             Result.success()
         } catch (_: Exception) {
