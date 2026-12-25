@@ -49,7 +49,7 @@ object TrustedTimeClock {
     ): TrustedTimeReading {
         if (anchor != null && anchor.anchorBootId == currentBootId && elapsedRealtimeMs >= anchor.anchorElapsedMs) {
             val projectedUtc = anchor.anchorUtcMs + (elapsedRealtimeMs - anchor.anchorElapsedMs)
-            val tamper = wallClockUtcMs < projectedUtc - TAMPER_SKEW_THRESHOLD_MS
+            val tamper = kotlin.math.abs(wallClockUtcMs - projectedUtc) > TAMPER_SKEW_THRESHOLD_MS
             return TrustedTimeReading(
                 trustedUtcMs = maxOf(projectedUtc, wallClockUtcMs.coerceAtMost(projectedUtc + TAMPER_SKEW_THRESHOLD_MS)),
                 isNetworkSynced = false,

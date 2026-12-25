@@ -87,4 +87,17 @@ class LockPolicyEngineTest {
         assertTrue(reading.clockTamperSuspected)
         assertEquals(1_700_000_060_000L, reading.trustedUtcMs)
     }
+
+    @Test
+    fun trustedTimeClock_detectsForwardWallClockTamper() {
+        val anchor = MonotonicTimeAnchor(anchorUtcMs = 1_700_000_000_000L, anchorElapsedMs = 10_000L, anchorBootId = "boot-1")
+        val reading = TrustedTimeClock.fromAnchor(
+            anchor = anchor,
+            currentBootId = "boot-1",
+            elapsedRealtimeMs = 70_000L,
+            wallClockUtcMs = 1_700_086_400_000L // +24h forward jump
+        )
+        assertTrue(reading.clockTamperSuspected)
+        assertEquals(1_700_000_120_000L, reading.trustedUtcMs)
+    }
 }
