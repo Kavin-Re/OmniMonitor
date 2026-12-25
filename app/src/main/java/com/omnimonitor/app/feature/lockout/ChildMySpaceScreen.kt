@@ -55,6 +55,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.database.AppDatabase
@@ -343,7 +345,14 @@ fun ChildMySpaceScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                Box(modifier = Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(84.dp)
+                                        .semantics {
+                                            contentDescription = "${leftMin} minutes remaining out of ${budgetMin} minutes today"
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Canvas(modifier = Modifier.fillMaxSize()) {
                                         val stroke = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
                                         drawArc(color = trackColor, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = stroke)

@@ -15,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -72,6 +74,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LockoutRoute(
     usageAccessGranted: Boolean,
@@ -711,9 +714,9 @@ fun LockoutRoute(
                     }
                 }
                 items(filteredGames, key = { it.packageName }) { game ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    GroupedSection {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -722,7 +725,7 @@ fun LockoutRoute(
                                 val sub = if (game.classification == GameClassification.PWA_HEURISTIC_CANDIDATE) {
                                     "${game.packageName} • WebAPK/Instant Game (tap to confirm)"
                                 } else game.packageName
-                                Text(sub, style = MaterialTheme.typography.bodySmall)
+                                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Switch(
                                 checked = game.includedInPool,
@@ -743,9 +746,7 @@ fun LockoutRoute(
             // TAB 2: SCHEDULES & RULES
             2 -> {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Focus Schedules", fontWeight = FontWeight.SemiBold)
+                    GroupedSection(title = "Focus Schedules") {
                             var sleepLabel by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.name) }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(sleepLabel)
@@ -754,7 +755,11 @@ fun LockoutRoute(
                                     GameLockoutCoordinator.setScheduleEnabled(context, "sleep", it)
                                 })
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 listOf(
                                     Triple("22:00–06:30", 22 * 60, 6 * 60 + 30),
                                     Triple("22:30–06:30", 22 * 60 + 30, 6 * 60 + 30),
@@ -767,7 +772,7 @@ fun LockoutRoute(
                                             GameLockoutCoordinator.setSleepWindow(context, startMin, endMin)
                                             sleepLabel = GameLockoutCoordinator.sleepSchedule.name
                                         },
-                                        label = { Text(lbl) }
+                                        label = { Text(lbl, maxLines = 1) }
                                     )
                                 }
                             }
@@ -778,7 +783,6 @@ fun LockoutRoute(
                                     GameLockoutCoordinator.setScheduleEnabled(context, "study", it)
                                 })
                             }
-                        }
                     }
                 }
                 item {
@@ -1493,6 +1497,7 @@ fun ChildSettingsGate(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LockoutScreen(
     rules: List<LockRuleEntity>,
