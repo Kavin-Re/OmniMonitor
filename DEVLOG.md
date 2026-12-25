@@ -792,3 +792,12 @@ PENDING DEVICE VERIFY:
 - Capped `ShareLinkUtils.extractTokenFromUri()` deep-link tokens to 4 KB and `QrPairingAndCommandHandler.handleScannedPayload()` inputs to 8 KB to prevent oversized payload DoS.
 - Validated decoded Base32 pairing secret (`rawSecret.isNotEmpty()`) in `OMNI_PAIR1` before consuming the pairing nonce or writing pairing prefs, preventing half-paired states on malformed offers.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 111. Cycle P — BatteryAnalytics Edge-Case Hardening
+- Clamped `currentLevel` to `0..100` in `BatteryAnalytics.compute()` to prevent negative ETA strings on out-of-range OEM battery readings, and standardized `String.format(Locale.US, ...)`.
+- Added unit test `BatteryAnalyticsTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### Phase 3 — Auto-Generated Deepening Cycles (Q–S)
+- **Cycle Q:** `TrustedTimeClock`, `LockPolicyEngine` & `SessionEnforcementEngine` (DST 23h/25h boundaries, monotonic anchor edge cases).
+- **Cycle R:** `ScreenTimeTelemetry`, `NetworkTelemetry` & `CpuRamTelemetry` (API 29+ null/permission safety, `/proc` read bounds).
+- **Cycle S:** `AppIconCache`, `TapToZoomTreemap` & `ScrubbableLineChart` (empty/single-point chart safety, memory-bounded icon cache).
