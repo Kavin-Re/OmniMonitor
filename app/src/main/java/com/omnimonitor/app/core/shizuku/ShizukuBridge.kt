@@ -2,8 +2,8 @@ package com.omnimonitor.app.core.shizuku
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.IBinder
 import rikka.shizuku.Shizuku
+import java.util.concurrent.TimeUnit
 
 data class ShizukuStatus(
     val isInstalled: Boolean = false,
@@ -49,10 +49,6 @@ object ShizukuBridge {
             val listener = Shizuku.OnBinderDeadListener { onDead() }
             deathListener = listener
             Shizuku.addBinderDeadListener(listener)
-
-            // Also attach IBinder.DeathRecipient directly if binder is available
-            val binder: IBinder? = Shizuku.getBinder()
-            binder?.linkToDeath({ onDead() }, 0)
         } catch (_: Exception) {
         }
     }
@@ -67,6 +63,7 @@ object ShizukuBridge {
     }
 
     fun runCommand(cmd: Array<String>): List<String>? {
+        var process: Process? = null
         return try {
             if (!Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
                 return null
@@ -78,12 +75,17 @@ object ShizukuBridge {
                 String::class.java
             )
             method.isAccessible = true
-            val process = method.invoke(null, cmd, null, null) as Process
-            val lines = process.inputStream.bufferedReader().readLines()
-            process.waitFor()
-            lines
+            process = method.invoke(null, cmd, null, null) as Process
+            val proc = process!!
+            if (!proc.waitFor(8, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return null
+            }
+            proc.inputStream.bufferedReader().use { it.readLines() }
         } catch (_: Exception) {
             null
+        } finally {
+            runCatching { process?.destroy() }
         }
     }
 }
