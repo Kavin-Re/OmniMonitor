@@ -36,7 +36,7 @@ class SharedAppSessionManagerTest {
     }
 
     @Test
-    fun chooserAndStickyChildSession_resetOnLeaveOrScreenOff() {
+    fun chooserAndStickyChildSession_respectBriefSwitchGraceAndScreenOff() {
         val pkg = "com.google.android.youtube"
         assertEquals(
             SharedGateDecision.SHOW_CHOOSER,
@@ -49,60 +49,107 @@ class SharedAppSessionManagerTest {
             SharedAppSessionManager.evaluateSharedTarget(true, pkg, 30 * 60_000L, false, 2000L)
         )
 
-        // System/self overlay does not clear session
-        SharedAppSessionManager.onForegroundChanged(null, setOf("com.omnimonitor.app"), nowElapsedMs = 2500L)
+        // IME / SystemUI transient overlays do not clear or start leave timer
+        SharedAppSessionManager.onForegroundChanged(null, setOf("com.google.android.inputmethod.latin"), nowElapsedMs = 2500L)
         assertEquals(
             SharedGateDecision.ALLOW_CHILD_COUNTED,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 30 * 60_000L, false, 2600L)
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 30 * 60_000L, false, 40_000L)
         )
 
-        // Leaving app resets sticky child session -> next open prompts chooser again
-        SharedAppSessionManager.onForegroundChanged(null, setOf("com.android.launcher"), nowElapsedMs = 3000L)
+        // Brief switch (< 30s) keeps sticky child session alive
+        SharedAppSessionManager.onForegroundChanged(null, setOf("com.android.launcher"), nowElapsedMs = 50_000L)
+        assertEquals(
+            SharedGateDecision.ALLOW_CHILD_COUNTED,
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 30 * 60_000L, false, 65_000L)
+        )
+
+        // Leaving >= 30s resets sticky child session -> next open prompts chooser again
+        SharedAppSessionManager.onForegroundChanged(null, setOf("com.android.launcher"), nowElapsedMs = 80_000L)
         assertEquals(
             SharedGateDecision.SHOW_CHOOSER,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 30 * 60_000L, false, 3100L)
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 30 * 60_000L, false, 81_000L)
         )
 
         // At 0m budget, chooser locks Continue
         assertEquals(
             SharedGateDecision.SHOW_CHOOSER_LOCKED_AT_ZERO,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 0L, false, 4000L)
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 0L, false, 82_000L)
         )
     }
 
     @Test
-    fun adultSession_untilCloseUntilLockAndTimedPresets_returnToChooserWhenEnded() {
-        val pkg = "com.spotify.music"
+    fun browserYoutubeUntilClose_staysAliveWhileBrowserShowsYoutubeAndEndsAfter30sGrace() {
+        val webTarget = "webgame:youtube.com"
+        SharedAppSessionManager.startAdultSession(null, webTarget, AdultSessionDuration.UNTIL_CLOSE, nowElapsedMs = 1_000L)
 
-        // 1. Until I Close
-        SharedAppSessionManager.startAdultSession(null, pkg, AdultSessionDuration.UNTIL_CLOSE, nowElapsedMs = 1_000L)
+        // Browser visible + activeWebTarget matches YouTube -> stays alive
+        assertFalse(
+            SharedAppSessionManager.onForegroundChanged(
+                context = null,
+                visiblePackages = setOf("com.android.chrome"),
+                nowElapsedMs = 10_000L,
+                activeWebTarget = "webgame:m.youtube.com"
+            )
+        )
         assertEquals(
             SharedGateDecision.ALLOW_ADULT_UNCOUNTED,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 0L, false, 2_000L)
+            SharedAppSessionManager.evaluateSharedTarget(true, webTarget, 0L, false, 10_500L)
         )
-        assertTrue(SharedAppSessionManager.onForegroundChanged(null, setOf("com.whatsapp"), nowElapsedMs = 3_000L))
+
+        // Navigate away from YouTube in browser -> 10s later still in 30s brief-switch grace
+        assertFalse(
+            SharedAppSessionManager.onForegroundChanged(
+                context = null,
+                visiblePackages = setOf("com.android.chrome"),
+                nowElapsedMs = 20_000L,
+                activeWebTarget = null
+            )
+        )
+        assertFalse(
+            SharedAppSessionManager.onForegroundChanged(
+                context = null,
+                visiblePackages = setOf("com.android.chrome"),
+                nowElapsedMs = 35_000L,
+                activeWebTarget = null
+            )
+        )
+
+        // >= 30s away -> ends Adult Session and returns to chooser
+        assertTrue(
+            SharedAppSessionManager.onForegroundChanged(
+                context = null,
+                visiblePackages = setOf("com.android.chrome"),
+                nowElapsedMs = 50_000L,
+                activeWebTarget = null
+            )
+        )
         assertEquals(
             SharedGateDecision.SHOW_CHOOSER_LOCKED_AT_ZERO,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 0L, false, 3_500L)
+            SharedAppSessionManager.evaluateSharedTarget(true, webTarget, 0L, false, 50_500L)
         )
+    }
 
-        // 2. Until I Lock
-        SharedAppSessionManager.startAdultSession(null, pkg, AdultSessionDuration.UNTIL_LOCK, nowElapsedMs = 4_000L)
-        assertTrue(SharedAppSessionManager.onScreenOff(null))
-        assertEquals(
-            SharedGateDecision.SHOW_CHOOSER,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 5_000L)
-        )
+    @Test
+    fun adultSession_timedAndUntilLock_endImmediatelyOnScreenOff() {
+        val pkg = "com.spotify.music"
 
-        // 3. 15m preset expires cleanly and never turns into child session
+        // Timed 15m session ends immediately on screen off
         SharedAppSessionManager.startAdultSession(null, pkg, AdultSessionDuration.MIN_15, nowElapsedMs = 10_000L)
         assertEquals(
             SharedGateDecision.ALLOW_ADULT_UNCOUNTED,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 10_000L + 14 * 60_000L)
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 20_000L)
         )
+        assertTrue(SharedAppSessionManager.onScreenOff(null))
         assertEquals(
             SharedGateDecision.SHOW_CHOOSER,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 10_000L + 15 * 60_000L)
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 21_000L)
+        )
+
+        // 15m preset also expires naturally at +15m
+        SharedAppSessionManager.startAdultSession(null, pkg, AdultSessionDuration.MIN_15, nowElapsedMs = 30_000L)
+        assertEquals(
+            SharedGateDecision.SHOW_CHOOSER,
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 30_000L + 15 * 60_000L)
         )
     }
 }

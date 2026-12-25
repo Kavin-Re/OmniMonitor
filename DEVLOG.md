@@ -843,3 +843,9 @@ PENDING DEVICE VERIFY:
 ### 118. Cycle W — PrivacyAuditor IPC Cache & Fallback Hardening
 - Added per-audit `dangerousPermCache` in `PrivacyAuditor.auditInstalledApps()` to eliminate redundant `getPermissionInfo()` Binder IPCs, and added per-package `getPackageInfo()` fallback if `getInstalledPackages()` throws `TransactionTooLargeException`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 119. Section 13 Bug Fixes (Browser YouTube, 30s Grace, Screen-Off & Reboot Guard)
+- Updated `GameLockoutCoordinator.kt` so `SharedAppSessionManager.isSharedTarget(pkg)` matches browser YouTube (`webgame:youtube.com` / `m.youtube.com` / `youtu.be`) whenever Shared Mode is active without requiring manual `members` entries.
+- Fixed `SharedAppSessionManager.onForegroundChanged()` `UNTIL_CLOSE` for browser YouTube by checking browser visibility + `UrlBarGamingWatcher` match, and added a 30s brief-switch grace ignoring IME/transient system dialogs.
+- Updated `SharedAppSessionManager.onScreenOff()` to end all Adult Sessions (including `15m`/`30m`/`60m` presets) on screen off, and validated `Settings.Global.BOOT_COUNT` in `restoreFromPrefs()`.
+- Expanded `SharedAppSessionManagerTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

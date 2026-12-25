@@ -387,7 +387,13 @@ object GameLockoutCoordinator {
         if (!isInteractive || isKeyguardLocked) {
             SharedAppSessionManager.onScreenOff(context)
         }
-        SharedAppSessionManager.onForegroundChanged(context, visiblePackages, context.packageName, nowElapsed)
+        SharedAppSessionManager.onForegroundChanged(
+            context = context,
+            visiblePackages = visiblePackages,
+            selfPackage = context.packageName,
+            nowElapsedMs = nowElapsed,
+            activeWebTarget = activeWebGameTag
+        )
         val snoozedSet = mutableSetOf<String>()
         val lockedNowSet = mutableSetOf<String>()
 
@@ -424,13 +430,15 @@ object GameLockoutCoordinator {
             val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
             val isScheduledLock = isSleepNow || ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
             val remainingMsForShared = (effectiveBudgetMs - (currentUsage?.usedMs ?: 0L)).coerceAtLeast(0L)
+            val sharedModeActive = SharedAppSessionManager.isSharedModeActive(context)
             val sharedTarget = visiblePackages.firstOrNull { pkg ->
-                pkg in members && SharedAppSessionManager.isSharedTarget(pkg)
+                SharedAppSessionManager.isSharedTarget(pkg) &&
+                    (pkg in members || (sharedModeActive && pkg.startsWith("webgame:")))
             }
             if (sharedTarget != null && isInteractive && !isKeyguardLocked) {
                 when (
                     SharedAppSessionManager.evaluateSharedTarget(
-                        sharedModeActive = SharedAppSessionManager.isSharedModeActive(context),
+                        sharedModeActive = sharedModeActive,
                         targetKey = sharedTarget,
                         remainingBudgetMs = remainingMsForShared,
                         isScheduledLock = isScheduledLock,

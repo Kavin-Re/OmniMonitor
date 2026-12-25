@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.omnimonitor.app.core.monitoring.LiveMonitorService
 import com.omnimonitor.app.core.notifications.NotificationTier
@@ -44,6 +45,8 @@ object SharedAppSessionManager {
     private const val KEY_DURATION = "duration"
     private const val KEY_STARTED_ELAPSED = "started_elapsed_ms"
     private const val KEY_EXPIRES_ELAPSED = "expires_elapsed_ms"
+    private const val KEY_BOOT_COUNT = "boot_count"
+    private const val BRIEF_SWITCH_GRACE_MS = 30_000L
     const val ADULT_SESSION_NOTIF_ID = 9413
 
     val SHARED_APP_PACKAGES: Set<String> = setOf(
@@ -59,8 +62,10 @@ object SharedAppSessionManager {
 
     @Volatile
     private var activeAdultSession: AdultSessionState? = null
+    private var adultLeftSinceElapsedMs: Long? = null
 
     private val activeChildSessions = mutableSetOf<String>()
+    private val childLeftSinceElapsedMs = mutableMapOf<String, Long>()
 
     fun isSharedModeActive(context: Context): Boolean {
         return ParentCommandEngine.hasLocalParentPin(context) &&
@@ -126,6 +131,8 @@ object SharedAppSessionManager {
         nowElapsedMs: Long = safeElapsedRealtime()
     ): AdultSessionState {
         activeChildSessions.clear()
+        childLeftSinceElapsedMs.clear()
+        adultLeftSinceElapsedMs = null
         val expiresAt = duration.durationMs?.let { nowElapsedMs + it }
         val state = AdultSessionState(
             targetKey = targetKey,
@@ -140,6 +147,7 @@ object SharedAppSessionManager {
                 .putString(KEY_DURATION, duration.name)
                 .putLong(KEY_STARTED_ELAPSED, nowElapsedMs)
                 .putLong(KEY_EXPIRES_ELAPSED, expiresAt ?: -1L)
+                .putInt(KEY_BOOT_COUNT, safeBootCount(it))
                 .apply()
             postOngoingNotification(it, state)
         }
@@ -150,7 +158,9 @@ object SharedAppSessionManager {
     fun endAdultSession(context: Context? = null): String? {
         val prevTarget = activeAdultSession?.targetKey
         activeAdultSession = null
+        adultLeftSinceElapsedMs = null
         activeChildSessions.clear()
+        childLeftSinceElapsedMs.clear()
         context?.let {
             it.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
             cancelOngoingNotification(it)
@@ -163,24 +173,38 @@ object SharedAppSessionManager {
         context: Context?,
         visiblePackages: Set<String>,
         selfPackage: String = "com.omnimonitor.app",
-        nowElapsedMs: Long = safeElapsedRealtime()
+        nowElapsedMs: Long = safeElapsedRealtime(),
+        activeWebTarget: String? = null
     ): Boolean {
         if (visiblePackages.isEmpty()) return false
-        val ignoringSelfOrSystemUi = visiblePackages - selfPackage - "com.android.systemui"
-        if (ignoringSelfOrSystemUi.isEmpty()) return false
+        val nonTransient = visiblePackages.filterNot { isTransientSystemOrIme(it, selfPackage) }
+        if (nonTransient.isEmpty()) return false
 
         var adultEnded = false
         val adult = getActiveAdultSession(context, nowElapsedMs)
-        if (adult != null && adult.duration == AdultSessionDuration.UNTIL_CLOSE && adult.targetKey !in visiblePackages) {
-            endAdultSession(context)
-            adultEnded = true
+        if (adult != null && adult.duration == AdultSessionDuration.UNTIL_CLOSE) {
+            if (isTargetVisible(adult.targetKey, visiblePackages, activeWebTarget)) {
+                adultLeftSinceElapsedMs = null
+            } else {
+                val leftAt = adultLeftSinceElapsedMs ?: nowElapsedMs.also { adultLeftSinceElapsedMs = it }
+                if (nowElapsedMs - leftAt >= BRIEF_SWITCH_GRACE_MS) {
+                    endAdultSession(context)
+                    adultEnded = true
+                }
+            }
         }
 
         val childIt = activeChildSessions.iterator()
         while (childIt.hasNext()) {
             val childTarget = childIt.next()
-            if (childTarget !in visiblePackages) {
-                childIt.remove()
+            if (isTargetVisible(childTarget, visiblePackages, activeWebTarget)) {
+                childLeftSinceElapsedMs.remove(childTarget)
+            } else {
+                val leftAt = childLeftSinceElapsedMs.getOrPut(childTarget) { nowElapsedMs }
+                if (nowElapsedMs - leftAt >= BRIEF_SWITCH_GRACE_MS) {
+                    childIt.remove()
+                    childLeftSinceElapsedMs.remove(childTarget)
+                }
             }
         }
         return adultEnded
@@ -189,14 +213,36 @@ object SharedAppSessionManager {
     @Synchronized
     fun onScreenOff(context: Context? = null): Boolean {
         activeChildSessions.clear()
+        childLeftSinceElapsedMs.clear()
         val adult = getActiveAdultSession(context) ?: return false
-        if (adult.duration == AdultSessionDuration.UNTIL_LOCK ||
-            adult.duration == AdultSessionDuration.UNTIL_CLOSE
-        ) {
-            endAdultSession(context)
-            return true
+        endAdultSession(context)
+        return adult.targetKey.isNotEmpty()
+    }
+
+    private fun isTargetVisible(
+        targetKey: String,
+        visiblePackages: Set<String>,
+        activeWebTarget: String?
+    ): Boolean {
+        if (targetKey.startsWith("webgame:")) {
+            val browserVisible = visiblePackages.any { it in UrlBarGamingWatcher.BROWSER_PACKAGES }
+            if (!browserVisible) return false
+            val watcherTarget = activeWebTarget ?: UrlBarGamingWatcher.lastMatch.value?.let {
+                "webgame:${it.matchedDomain}"
+            }
+            return targetKey in visiblePackages ||
+                (watcherTarget != null && isSharedTarget(watcherTarget))
         }
-        return false
+        return targetKey in visiblePackages
+    }
+
+    private fun isTransientSystemOrIme(pkg: String, selfPackage: String): Boolean {
+        return pkg == selfPackage ||
+            pkg == "com.android.systemui" ||
+            pkg.contains("inputmethod", ignoreCase = true) ||
+            pkg.contains("keyboard", ignoreCase = true) ||
+            pkg.contains("honeyboard", ignoreCase = true) ||
+            pkg.contains("gboard", ignoreCase = true)
     }
 
     @Synchronized
@@ -230,6 +276,11 @@ object SharedAppSessionManager {
         val target = prefs.getString(KEY_TARGET, null) ?: return
         val durName = prefs.getString(KEY_DURATION, null) ?: return
         val duration = AdultSessionDuration.entries.firstOrNull { it.name == durName } ?: return
+        val savedBootCount = prefs.getInt(KEY_BOOT_COUNT, -1)
+        if (savedBootCount != safeBootCount(context)) {
+            prefs.edit().clear().apply()
+            return
+        }
         val started = prefs.getLong(KEY_STARTED_ELAPSED, 0L)
         val expiresRaw = prefs.getLong(KEY_EXPIRES_ELAPSED, -1L)
         val expires = if (expiresRaw > 0L) expiresRaw else null
@@ -240,6 +291,9 @@ object SharedAppSessionManager {
         }
         activeAdultSession = AdultSessionState(target, duration, started, expires)
     }
+
+    private fun safeBootCount(context: Context): Int =
+        runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0) }.getOrDefault(0)
 
     private fun postOngoingNotification(context: Context, state: AdultSessionState) {
         runCatching {
