@@ -23,6 +23,9 @@ object QrPairingAndCommandHandler {
         nowUtcMs: Long
     ): QrFamilyOutcome {
         val trimmed = rawPayload.trim()
+        if (trimmed.length > 8192) {
+            return QrFamilyOutcome.Rejected("Payload too large.")
+        }
 
         // 1. Expiring 2-minute Pairing Offer (OMNI_PAIR1|...) — single-use nonce consumption
         if (trimmed.startsWith("OMNI_PAIR1|")) {
@@ -35,6 +38,10 @@ object QrPairingAndCommandHandler {
             }
             val offer = FamilyTrustAndPairing.acceptPairingOffer(trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Pairing QR expired (>2m) or invalid.")
+            val rawSecret = TotpEngine.decodeBase32(offer.secretBase32)
+            if (rawSecret.isEmpty()) {
+                return QrFamilyOutcome.Rejected("Invalid pairing secret.")
+            }
             val offerKey = "${offer.pairId}|${offer.expiresAtUtc}"
             if (ParentCommandEngine.isPairOfferConsumed(context, offerKey)) {
                 return QrFamilyOutcome.Rejected("Pairing QR already used — generate a fresh 2-min code.")
@@ -45,9 +52,7 @@ object QrPairingAndCommandHandler {
             ParentCommandEngine.setPairedSecretBase32(context, offer.secretBase32)
             // Zero-friction: also initialize Keystore-wrapped TOTP config + recovery codes if not already configured
             if (dao.getTotpConfig() == null) {
-                val rawSecret = TotpEngine.decodeBase32(offer.secretBase32)
-                if (rawSecret.isNotEmpty()) {
-                    val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
+                val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
                     val (_, recoveryEntities) = TotpEngine.generateRecoveryCodes(6)
                     dao.clearRecoveryCodes()
                     dao.insertRecoveryCodes(recoveryEntities)
@@ -68,7 +73,6 @@ object QrPairingAndCommandHandler {
                             updatedAtUtc = nowUtcMs
                         )
                     )
-                }
             }
             val agreement = FamilyTrustAndPairing.loadAgreement(context)
             FamilyTrustAndPairing.saveAgreement(context, agreement.copy(lastSyncedUtc = nowUtcMs))

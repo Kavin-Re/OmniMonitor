@@ -17,7 +17,7 @@ object ShareLinkUtils {
     fun extractTokenFromUri(uri: Uri?): String? {
         if (uri == null) return null
         if (uri.scheme != "omnimonitor" || uri.host != "sync") return null
-        return uri.getQueryParameter("t")?.trim()?.takeIf { it.isNotEmpty() }
+        return uri.getQueryParameter("t")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4096 }
     }
 
     fun shareTokenLink(context: Context, title: String, token: String) {

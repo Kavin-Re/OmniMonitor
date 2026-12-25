@@ -787,3 +787,8 @@ PENDING DEVICE VERIFY:
 - Added safe `as? LocationManager` cast and `runCatching { lm.getProviders(true) }` guard in `GnssTelemetry.sample()`.
 - Added safe `as? ActivityManager` / `as? CameraManager` casts and `synchronized(activeCameras)` in `ForensicsTools.observeCameraBusy()`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 110. Cycle O — ShareLinkUtils & QrPairingAndCommandHandler Hardening
+- Capped `ShareLinkUtils.extractTokenFromUri()` deep-link tokens to 4 KB and `QrPairingAndCommandHandler.handleScannedPayload()` inputs to 8 KB to prevent oversized payload DoS.
+- Validated decoded Base32 pairing secret (`rawSecret.isNotEmpty()`) in `OMNI_PAIR1` before consuming the pairing nonce or writing pairing prefs, preventing half-paired states on malformed offers.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
