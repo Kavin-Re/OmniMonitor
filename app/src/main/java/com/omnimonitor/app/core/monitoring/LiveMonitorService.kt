@@ -55,7 +55,7 @@ class LiveMonitorService : Service() {
                     val ble = bleManager ?: com.omnimonitor.app.feature.lockout.BleP2pSyncManager(applicationContext).also {
                         bleManager = it
                     }
-                    ble.startSyncSession()
+                    ble.startSyncSession(lowLatency = true)
                 }
             }
         }
@@ -159,7 +159,7 @@ class LiveMonitorService : Service() {
                         val ble = bleManager ?: com.omnimonitor.app.feature.lockout.BleP2pSyncManager(applicationContext).also {
                             bleManager = it
                         }
-                        ble.startSyncSession()
+                        ble.startSyncSession(lowLatency = false)
                     }
                     if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(applicationContext)) {
                         runCatching {

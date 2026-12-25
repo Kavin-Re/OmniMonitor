@@ -95,15 +95,24 @@ fun ChildMySpaceScreen(
     var streakDays by remember { mutableIntStateOf(0) }
     var streakSavedMin by remember { mutableLongStateOf(0L) }
     var holidayGraceMin by remember { mutableIntStateOf(ParentCommandEngine.getHolidayGraceMinutes(context)) }
+    var borrowAdjMin by remember { mutableIntStateOf(0) }
+    var todayCycleKey by remember { mutableStateOf("") }
+    var tomorrowCycleKey by remember { mutableStateOf("") }
+    var borrowedToday by remember { mutableStateOf(false) }
     LaunchedEffect(mainRule) {
         while (true) {
             withContext(Dispatchers.IO) {
                 val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
-                val usage = dao.getPoolUsage(r.ruleId, cycleKey)
+                val cKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
+                val tKey = LockPolicyEngine.computeCycleKey(nowUtc + 24 * 3_600_000L, r.zoneId, r.resetHour)
+                todayCycleKey = cKey
+                tomorrowCycleKey = tKey
+                val usage = dao.getPoolUsage(r.ruleId, cKey)
                 usedMs = usage?.usedMs ?: 0L
                 holidayGraceMin = ParentCommandEngine.getHolidayGraceMinutes(context)
+                borrowAdjMin = ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, cKey)
+                borrowedToday = ParentCommandEngine.hasBorrowedToday(context, cKey)
                 val streak = FocusStreakTracker.compute(listOfNotNull(usage), r.dailyBudgetMs)
                 streakDays = streak.streakDays
                 streakSavedMin = streak.totalMinutesSaved
@@ -113,7 +122,7 @@ fun ChildMySpaceScreen(
     }
 
     val baseBudgetMin = (mainRule?.dailyBudgetMs ?: (90 * 60_000L)) / 60_000L
-    val budgetMin = baseBudgetMin + holidayGraceMin
+    val budgetMin = (baseBudgetMin + holidayGraceMin + borrowAdjMin).coerceAtLeast(0L)
     val usedMin = usedMs / 60_000L
     val leftMin = (budgetMin - usedMin).coerceAtLeast(0L)
     val inGraceNow = holidayGraceMin > 0 && usedMin >= baseBudgetMin && leftMin > 0
@@ -267,6 +276,55 @@ fun ChildMySpaceScreen(
             when (selectedTab) {
                 // TAB 0: MY DAY
                 0 -> {
+                    item {
+                        val notifsOk = remember {
+                            androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+                        }
+                        val battOk = remember {
+                            val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+                        }
+                        if (!notifsOk || !battOk) {
+                            GroupedSection(title = "Keep Reminders Reliable") {
+                                Text(
+                                    text = if (!notifsOk) {
+                                        "Turn on notifications so you get your wind-down cue and approved extra-time updates."
+                                    } else {
+                                        "Allow unrestricted battery so your daily timer doesn't pause in the background."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedButton(onClick = {
+                                    val i = if (!notifsOk) {
+                                        android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                    } else {
+                                        android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                            data = android.net.Uri.parse("package:${context.packageName}")
+                                        }
+                                    }
+                                    runCatching { context.startActivity(i) }
+                                }) {
+                                    Text(if (!notifsOk) "Allow Notifications" else "Allow Unrestricted Battery")
+                                }
+                            }
+                        }
+                    }
+
+                    if (streakDays >= 14) {
+                        item {
+                            GroupedSection(title = "14-Day Focus Milestone") {
+                                StatusPill(text = "${streakDays}-Day Streak!", tone = StatusTone.GOOD)
+                                Text(
+                                    text = "You've stayed balanced for 2 weeks! Ask your Primary Phone about moving up to Transitional mode.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+
                     item {
                         val sem = LocalOmniSemanticColors.current
                         val ringColor = when {
@@ -571,6 +629,22 @@ fun ChildMySpaceScreen(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("Scan Pass QR")
+                                }
+                            }
+                            if (todayCycleKey.isNotEmpty()) {
+                                OutlinedButton(
+                                    enabled = !borrowedToday,
+                                    onClick = {
+                                        val ok = ParentCommandEngine.borrowFromTomorrow(context, todayCycleKey, tomorrowCycleKey, 15)
+                                        if (ok) {
+                                            borrowedToday = true
+                                            borrowAdjMin += 15
+                                            askResult = "Borrowed +15m from tomorrow's budget (once per day)."
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(if (borrowedToday) "Borrowed +15m from Tomorrow (Used Today)" else "Borrow +15m from Tomorrow")
                                 }
                             }
                             if (askQrPayload != null) {

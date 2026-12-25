@@ -72,4 +72,25 @@ class ParentChildHardeningTest {
         assertFalse(FamilyTrustAndPairing.isMonthlyCheckInDue(now - 10L * 86_400_000L, now))
         assertTrue(FamilyTrustAndPairing.isMonthlyCheckInDue(now - 31L * 86_400_000L, now))
     }
+
+    @Test
+    fun `SET_HOLIDAY_GRACE token and ECDSA P-256 signature verify and reject tampering`() {
+        val secret = "0123456789ABCDEF0123".toByteArray()
+        val now = 1_700_000_000_000L
+        val graceTok = ParentCommandEngine.signCommand(
+            secret, ParentCommandType.SET_HOLIDAY_GRACE, "games_pool_default", 30, 9L, now
+        ).toTokenString()
+        val verified = ParentCommandEngine.verifyToken(secret, graceTok, now + 5_000L, 8L)
+        assertTrue(verified is CommandVerifyResult.Valid)
+        assertEquals(30, (verified as CommandVerifyResult.Valid).command.valueMinutes)
+
+        val kpg = java.security.KeyPairGenerator.getInstance("EC").apply { initialize(256) }
+        val kp1 = kpg.generateKeyPair()
+        val kp2 = kpg.generateKeyPair()
+        val payload = "OMNI_ECDSA|GRANT_PASS|games_pool|30|10"
+        val sig = ParentCommandEngine.signEcdsaPayload(kp1.private, payload)
+        assertTrue(ParentCommandEngine.verifyEcdsaPayload(kp1.public, payload, sig))
+        assertFalse(ParentCommandEngine.verifyEcdsaPayload(kp1.public, payload.replace("30", "90"), sig))
+        assertFalse(ParentCommandEngine.verifyEcdsaPayload(kp2.public, payload, sig))
+    }
 }

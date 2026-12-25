@@ -23,7 +23,8 @@ enum class ParentCommandType {
     SET_BUDGET,
     GRANT_PASS,
     LOCK_NOW,
-    UNLOCK_ALL
+    UNLOCK_ALL,
+    SET_HOLIDAY_GRACE
 }
 
 data class SignedParentCommand(
@@ -559,6 +560,58 @@ object ParentCommandEngine {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt("holiday_grace_min", minutes.coerceIn(0, 240))
             .apply()
+    }
+
+    /**
+     * Allows the user on the paired phone to borrow up to 15m once per cycle from tomorrow's budget.
+     * Returns true if borrowed today; false if already borrowed in this cycle.
+     */
+    fun borrowFromTomorrow(
+        context: Context,
+        todayCycleKey: String,
+        tomorrowCycleKey: String,
+        minutes: Int = 15
+    ): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString("borrowed_from_cycle", null) == todayCycleKey) return false
+        val safeMin = minutes.coerceIn(5, 30)
+        prefs.edit()
+            .putString("borrowed_from_cycle", todayCycleKey)
+            .putInt("adj_min_$todayCycleKey", getCycleBudgetAdjustmentMinutes(context, todayCycleKey) + safeMin)
+            .putInt("adj_min_$tomorrowCycleKey", getCycleBudgetAdjustmentMinutes(context, tomorrowCycleKey) - safeMin)
+            .apply()
+        return true
+    }
+
+    fun hasBorrowedToday(context: Context, todayCycleKey: String): Boolean {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("borrowed_from_cycle", null) == todayCycleKey
+    }
+
+    fun getCycleBudgetAdjustmentMinutes(context: Context, cycleKey: String): Int {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt("adj_min_$cycleKey", 0)
+            .coerceIn(-60, 60)
+    }
+
+    /**
+     * ECDSA P-256 asymmetric command signing/verification so a paired child device
+     * only needs the Primary Phone's public key to verify commands.
+     */
+    fun signEcdsaPayload(privateKey: java.security.PrivateKey, payload: String): String {
+        val sig = java.security.Signature.getInstance("SHA256withECDSA")
+        sig.initSign(privateKey)
+        sig.update(payload.toByteArray(Charsets.UTF_8))
+        return java.util.Base64.getEncoder().encodeToString(sig.sign())
+    }
+
+    fun verifyEcdsaPayload(publicKey: java.security.PublicKey, payload: String, sigBase64: String): Boolean {
+        return runCatching {
+            val sig = java.security.Signature.getInstance("SHA256withECDSA")
+            sig.initVerify(publicKey)
+            sig.update(payload.toByteArray(Charsets.UTF_8))
+            sig.verify(java.util.Base64.getDecoder().decode(sigBase64))
+        }.getOrDefault(false)
     }
 
     private fun sha256Hex(input: String): String {

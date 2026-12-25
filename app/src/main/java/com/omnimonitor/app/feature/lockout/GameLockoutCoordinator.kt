@@ -145,24 +145,36 @@ object GameLockoutCoordinator {
         }
     }
 
-    suspend fun activateChildProtectionDefaults(context: Context) {
+    suspend fun activateChildProtectionDefaults(context: Context, includeYoutube: Boolean = true) {
         val dao = AppDatabase.getInstance(context).lockDao()
         val rule = ensureDefaultGamesPool(context)
         if (!rule.enabled) {
             dao.upsertRule(rule.copy(enabled = true, updatedAtUtc = TrustedTimeClock.now().trustedUtcMs))
         }
         syncInstalledGamesToPool(context, rule.ruleId)
+        if (includeYoutube) {
+            val ytInstalled = runCatching {
+                context.packageManager.getPackageInfo("com.google.android.youtube", 0)
+                true
+            }.getOrDefault(false)
+            if (ytInstalled) {
+                setAppPoolMembership(context, rule.ruleId, "com.google.android.youtube", included = true)
+            }
+        }
         setScheduleEnabled(context, "sleep", true)
         startEnforcementService(context)
     }
 
     /**
-     * Activates Shared Phone Mode (1 device used by Parent + Child where Parent doesn't play games/Spotify):
-     * enables games_pool, syncs installed games, optionally includes Spotify, enables Night Quiet (23:00–07:00),
-     * and starts LiveMonitorService while keeping all Parent apps (Calls/Messages/Banking/Work) untouched.
+     * Activates Shared Phone Mode (1 device used together where calls/messages/banking/work stay open,
+     * while Games, YouTube & Spotify stay locked behind Quick PIN & Night Quiet).
      */
-    suspend fun activateSharedDeviceDefaults(context: Context, includeSpotify: Boolean = true) {
-        activateChildProtectionDefaults(context)
+    suspend fun activateSharedDeviceDefaults(
+        context: Context,
+        includeSpotify: Boolean = true,
+        includeYoutube: Boolean = true
+    ) {
+        activateChildProtectionDefaults(context, includeYoutube = includeYoutube)
         if (includeSpotify) {
             val installed = runCatching {
                 context.packageManager.getPackageInfo("com.spotify.music", 0)
@@ -385,8 +397,12 @@ object GameLockoutCoordinator {
             val holidayGraceMs = if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
                 ParentCommandEngine.getHolidayGraceMinutes(context) * 60_000L
             } else 0L
-            val effectiveRule = if (holidayGraceMs > 0L) {
-                rule.copy(dailyBudgetMs = rule.dailyBudgetMs + holidayGraceMs)
+            val borrowAdjMs = if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
+                ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, cycleKey) * 60_000L
+            } else 0L
+            val effectiveBudgetMs = (rule.dailyBudgetMs + holidayGraceMs + borrowAdjMs).coerceAtLeast(0L)
+            val effectiveRule = if (effectiveBudgetMs != rule.dailyBudgetMs) {
+                rule.copy(dailyBudgetMs = effectiveBudgetMs)
             } else rule
 
             val tickResult = SessionEnforcementEngine.evaluateTick(
@@ -783,6 +799,9 @@ object GameLockoutCoordinator {
                     }
                     ParentCommandType.UNLOCK_ALL -> {
                         releaseAllLocks(context)
+                    }
+                    ParentCommandType.SET_HOLIDAY_GRACE -> {
+                        ParentCommandEngine.setHolidayGraceMinutes(context, cmd.valueMinutes)
                     }
                 }
                 dao.insertLockEvent(

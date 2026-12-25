@@ -196,6 +196,10 @@ object QrPairingAndCommandHandler {
                 dao.upsertRule(rule.copy(enabled = false, updatedAtUtc = nowUtcMs))
                 "Focus guard paused by Parent."
             }
+            ParentCommandType.SET_HOLIDAY_GRACE -> {
+                ParentCommandEngine.setHolidayGraceMinutes(context, cmd.valueMinutes)
+                if (cmd.valueMinutes > 0) "Holiday Grace (+${cmd.valueMinutes}m) enabled." else "Holiday Grace turned off."
+            }
         }
     }
 }

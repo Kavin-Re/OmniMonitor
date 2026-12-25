@@ -646,3 +646,10 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Updated `ChildMySpaceScreen.kt` (`My Day` & `My Plan`) to display `+30m Holiday Grace` pill, `"Xm used • 90m limit + 30m holiday grace"`, and `"Extra +30m is temporary holiday grace — your normal daily limit is 90m."`.
 - Added `"Holiday Grace (+30m extra)"` toggle in `LockoutScreen.kt` `Quick Toggles`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 91. YouTube Quota, Remote Holiday Grace, ECDSA, BLE Duty Cycle, Relay Toggle & Autonomy UX
+- Included `com.google.android.youtube` automatically in `activateChildProtectionDefaults` & `activateSharedDeviceDefaults` (with an `"Include YouTube in Shared Lock"` switch in `Shared Phone Mode`).
+- Added `ParentCommandType.SET_HOLIDAY_GRACE` (`OMNI1|SET_HOLIDAY_GRACE|...`), `signEcdsaPayload` / `verifyEcdsaPayload` (ECDSA P-256), and `borrowFromTomorrow` / `getCycleBudgetAdjustmentMinutes` in `ParentCommandEngine.kt` + `GameLockoutCoordinator.kt` + `QrPairingAndCommandHandler.kt`.
+- Added `lowLatency` duty cycle to `BleP2pSyncManager.kt` (`SCAN_MODE_BALANCED` for periodic checks, `LOW_LATENCY` on immediate flushes) and wired `"Away-from-Home Sync (Encrypted Relay)"` toggle + Device Owner setup tip in `LockoutScreen.kt`.
+- Added **`Borrow +15m from Tomorrow`**, **`14-Day Focus Milestone`** prompt, and **`Allow Notifications` / `Allow Unrestricted Battery`** banner to `ChildMySpaceScreen.kt`.
+- Added unit tests in `ParentChildHardeningTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

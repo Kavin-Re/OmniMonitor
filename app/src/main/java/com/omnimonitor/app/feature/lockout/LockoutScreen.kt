@@ -488,9 +488,25 @@ fun LockoutRoute(
                                 Switch(
                                     checked = holidayGraceOn,
                                     onCheckedChange = { enabled ->
-                                        ParentCommandEngine.setHolidayGraceMinutes(context, if (enabled) 30 else 0)
+                                        val mins = if (enabled) 30 else 0
+                                        ParentCommandEngine.setHolidayGraceMinutes(context, mins)
                                         holidayGraceOn = enabled
-                                        statusMessage = if (enabled) "Holiday Grace (+30m) enabled on top of daily limit." else "Holiday Grace turned off."
+                                        if (deviceRole == DeviceRole.ADULT_PARENT) {
+                                            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+                                            if (!b32.isNullOrBlank()) {
+                                                val tok = ParentCommandEngine.signCommand(
+                                                    TotpEngine.decodeBase32(b32),
+                                                    ParentCommandType.SET_HOLIDAY_GRACE,
+                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                    mins,
+                                                    ParentCommandEngine.nextParentSequence(context),
+                                                    TrustedTimeClock.now().trustedUtcMs
+                                                ).toTokenString()
+                                                P2pSyncQueue.enqueue(context, tok)
+                                                WifiP2pSyncManager.triggerImmediateFlush(context)
+                                            }
+                                        }
+                                        statusMessage = if (enabled) "Holiday Grace (+30m) enabled." else "Holiday Grace turned off."
                                     }
                                 )
                             }
@@ -548,10 +564,11 @@ fun LockoutRoute(
                     item {
                         var sharedPinInput by remember { mutableStateOf("") }
                         var includeSpotify by remember { mutableStateOf(true) }
+                        var includeYoutube by remember { mutableStateOf(true) }
                         var pinConfigured by remember { mutableStateOf(ParentCommandEngine.hasLocalParentPin(context)) }
                         GroupedSection(title = "Shared Phone Mode (1 Device)") {
                             Text(
-                                text = "Share one phone cleanly: Calls, Messages, Banking & Work stay open, while Games & Spotify stay locked behind a Quick PIN & Night Quiet.",
+                                text = "Share one phone cleanly: Calls, Messages, Banking & Work stay open, while Games, YouTube & Spotify stay locked behind a Quick PIN & Night Quiet.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -559,6 +576,14 @@ fun LockoutRoute(
                                 text = if (pinConfigured) "Quick PIN active" else "No Quick PIN set yet",
                                 tone = if (pinConfigured) StatusTone.GOOD else StatusTone.WARNING
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Include YouTube in Shared Lock", style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = includeYoutube, onCheckedChange = { includeYoutube = it })
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -592,11 +617,11 @@ fun LockoutRoute(
                                             return@launch
                                         }
                                         withContext(Dispatchers.IO) {
-                                            GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify)
+                                            GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify, includeYoutube)
                                         }
                                         totpInput = sharedPinInput
                                         sharedPinInput = ""
-                                        statusMessage = "Shared Phone Mode active (Games${if (includeSpotify) " + Spotify" else ""} & Night Quiet locked)."
+                                        statusMessage = "Shared Phone Mode active (Games${if (includeYoutube) " + YouTube" else ""}${if (includeSpotify) " + Spotify" else ""} & Night Quiet locked)."
                                         refreshState()
                                     }
                                 }) {
@@ -1263,7 +1288,7 @@ fun LockoutRoute(
                             androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
                         ) { grants ->
                             if (grants.values.all { it }) {
-                                bleMgr.startSyncSession(onStatus = { msg -> statusMessage = msg })
+                                bleMgr.startSyncSession(lowLatency = true, onStatus = { msg -> statusMessage = msg })
                                 p2pStatus = "BLE & Wi-Fi sync active"
                             } else {
                                 p2pStatus = "BLE permission denied — Wi-Fi & QR still ready"
@@ -1292,12 +1317,33 @@ fun LockoutRoute(
                                     }
                                 )
                                 if (bleMgr.hasBlePermissions()) {
-                                    bleMgr.startSyncSession(onStatus = { msg -> statusMessage = msg })
+                                    bleMgr.startSyncSession(lowLatency = true, onStatus = { msg -> statusMessage = msg })
                                 } else {
                                     blePermLauncher.launch(BleP2pSyncManager.requiredPermissions())
                                 }
                             }) { Text("Wi-Fi / BLE Sync") }
                         }
+                        var relayEnabled by remember { mutableStateOf(RemoteRelayClient.isEnabled(context)) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Away-from-Home Sync (Encrypted Relay)", style = MaterialTheme.typography.bodySmall)
+                            Switch(
+                                checked = relayEnabled,
+                                onCheckedChange = { on ->
+                                    RemoteRelayClient.setEnabled(context, on)
+                                    relayEnabled = on
+                                    statusMessage = if (on) "Encrypted away-from-home relay enabled." else "Local Wi-Fi / BLE / QR only."
+                                }
+                            )
+                        }
+                        Text(
+                            text = "Hard Lock (Device Owner, optional): adb shell dpm set-device-owner com.omnimonitor.app/.feature.lockout.OmniDeviceAdminReceiver (then turn Developer Options OFF).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         if (pairingOffer != null) {
                             var pairRemSec by remember(pairingOffer) {
                                 mutableIntStateOf(((pairingOffer!!.expiresAtUtc - TrustedTimeClock.now().trustedUtcMs) / 1000L).toInt().coerceAtLeast(0))

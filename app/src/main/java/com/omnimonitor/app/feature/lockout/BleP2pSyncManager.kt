@@ -135,6 +135,7 @@ class BleP2pSyncManager(private val context: Context) {
     }
 
     fun startSyncSession(
+        lowLatency: Boolean = false,
         onStatus: (String) -> Unit = {}
     ) {
         val bt = adapter
@@ -217,11 +218,12 @@ class BleP2pSyncManager(private val context: Context) {
         }
 
         // 2. Start BLE Advertising (with pairId service data)
+        val timeoutMs = if (lowLatency) 12_000 else 8_000
         runCatching {
             val advSettings = AdvertiseSettings.Builder()
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setAdvertiseMode(if (lowLatency) AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY else AdvertiseSettings.ADVERTISE_MODE_BALANCED)
                 .setConnectable(true)
-                .setTimeout(12_000)
+                .setTimeout(timeoutMs)
                 .build()
             val advData = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
@@ -239,7 +241,7 @@ class BleP2pSyncManager(private val context: Context) {
                 .setServiceUuid(ParcelUuid(SERVICE_UUID))
                 .build()
             val scanSettings = ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .setScanMode(if (lowLatency) ScanSettings.SCAN_MODE_LOW_LATENCY else ScanSettings.SCAN_MODE_BALANCED)
                 .build()
             val cb = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -254,7 +256,7 @@ class BleP2pSyncManager(private val context: Context) {
             bt.bluetoothLeScanner?.startScan(listOf(filter), scanSettings, cb)
         }
 
-        mainHandler.postDelayed({ stopSync() }, 12_000L)
+        mainHandler.postDelayed({ stopSync() }, timeoutMs.toLong())
     }
 
     private fun connectAndExchange(
