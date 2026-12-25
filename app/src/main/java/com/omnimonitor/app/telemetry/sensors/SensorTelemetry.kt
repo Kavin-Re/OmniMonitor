@@ -35,7 +35,12 @@ data class SensorUtilitiesSnapshot(
 
 class SensorTelemetry(private val context: Context) {
     fun observeSensors(): Flow<List<SensorReading>> = callbackFlow {
-        val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        if (sm == null) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
         val targetTypes = listOf(
             Sensor.TYPE_ACCELEROMETER,
             Sensor.TYPE_GYROSCOPE,
@@ -49,30 +54,36 @@ class SensorTelemetry(private val context: Context) {
         val latest = linkedMapOf<Int, SensorReading>()
         val sensors = targetTypes.mapNotNull { sm.getDefaultSensor(it) }
 
-        sensors.forEach { sensor ->
-            latest[sensor.type] = SensorReading(
-                type = sensor.type,
-                name = sensor.name,
-                vendor = sensor.vendor,
-                powerMa = sensor.power,
-                formattedValues = "Waiting..."
-            )
+        val initialSnapshot = synchronized(latest) {
+            sensors.forEach { sensor ->
+                latest[sensor.type] = SensorReading(
+                    type = sensor.type,
+                    name = sensor.name,
+                    vendor = sensor.vendor,
+                    powerMa = sensor.power,
+                    formattedValues = "Waiting..."
+                )
+            }
+            latest.values.toList()
         }
-        trySend(latest.values.toList())
+        trySend(initialSnapshot)
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val formatted = event.values.take(3).joinToString(", ") {
                     String.format(Locale.US, "%.2f", it)
                 }
-                latest[event.sensor.type] = SensorReading(
-                    type = event.sensor.type,
-                    name = event.sensor.name,
-                    vendor = event.sensor.vendor,
-                    powerMa = event.sensor.power,
-                    formattedValues = formatted
-                )
-                trySend(latest.values.toList())
+                val snapshot = synchronized(latest) {
+                    latest[event.sensor.type] = SensorReading(
+                        type = event.sensor.type,
+                        name = event.sensor.name,
+                        vendor = event.sensor.vendor,
+                        powerMa = event.sensor.power,
+                        formattedValues = formatted
+                    )
+                    latest.values.toList()
+                }
+                trySend(snapshot)
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
@@ -97,8 +108,10 @@ class SensorTelemetry(private val context: Context) {
                 ?.formattedValues?.split(", ")?.firstOrNull()?.toFloatOrNull()
             val pressure = readings.firstOrNull { it.type == Sensor.TYPE_PRESSURE }
                 ?.formattedValues?.split(", ")?.firstOrNull()?.toFloatOrNull()
+                ?.takeIf { it.isFinite() && it > 0f }
             val altitude = pressure?.let {
                 SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, it)
+                    .takeIf { alt -> alt.isFinite() }
             }
 
             var pitchDeg: Int? = null

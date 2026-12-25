@@ -13,4 +13,18 @@ class SensorUtilitiesTest {
         assertNull(snap.pressureHpa)
         assertNull(snap.estimatedAltitudeMeters)
     }
+
+    @Test
+    fun computeUtilities_ignoresNonPositivePressure() {
+        val zeroPressure = SensorReading(
+            type = android.hardware.Sensor.TYPE_PRESSURE,
+            name = "Barometer",
+            vendor = "Test",
+            powerMa = 0.1f,
+            formattedValues = "0.00"
+        )
+        val snap = SensorTelemetry.computeUtilities(listOf(zeroPressure), 1)
+        assertNull(snap.pressureHpa)
+        assertNull(snap.estimatedAltitudeMeters)
+    }
 }

@@ -15,6 +15,7 @@ class PackageInventoryRepository(private val context: Context) {
     private var lastBootCount: Int = -1
     private var cachedReports: List<AppPrivacyReport> = emptyList()
 
+    @Synchronized
     fun getOrRefreshInventory(forceFull: Boolean = false): List<AppPrivacyReport> {
         val currentBootCount = try {
             Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
@@ -25,13 +26,13 @@ class PackageInventoryRepository(private val context: Context) {
         // Sequence numbers reset across reboots
         if (currentBootCount != lastBootCount || cachedReports.isEmpty() || forceFull) {
             lastBootCount = currentBootCount
-            val changed = context.packageManager.getChangedPackages(0)
+            val changed = runCatching { context.packageManager.getChangedPackages(0) }.getOrNull()
             lastSequenceNumber = changed?.sequenceNumber ?: 0
             cachedReports = auditor.auditInstalledApps()
             return cachedReports
         }
 
-        val changed = context.packageManager.getChangedPackages(lastSequenceNumber)
+        val changed = runCatching { context.packageManager.getChangedPackages(lastSequenceNumber) }.getOrNull()
         if (changed != null && changed.packageNames.isNotEmpty()) {
             lastSequenceNumber = changed.sequenceNumber
             cachedReports = auditor.auditInstalledApps()

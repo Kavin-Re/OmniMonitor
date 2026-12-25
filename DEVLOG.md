@@ -725,3 +725,11 @@ PENDING DEVICE VERIFY:
 - Updated `SafeReportExporter.exportMarkdown()` to escape `|`, `\n`, and `\r` in `title`, `eventType`, `source`, and `summary` fields.
 - Added unit tests in `SafeReportExporterTest.kt` for leading-space CSV formula neutralization, HTML XSS escaping, and Markdown table escaping.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors) and installed/smoke-tested on Moto G34 5G (`ZA222KLZL3`, 0 `AndroidRuntime:E` crashes).
+
+
+### 102. Cycle I — StorageForecast, PackageInventoryRepository, SensorTelemetry & RadioTelemetry Hardening
+- Hardened `StorageForecast.compute()` against non-finite (`NaN`/`Infinity`) growth rates and negative `freeBytes`.
+- Added `@Synchronized` and `runCatching` guards around `getChangedPackages()` in `PackageInventoryRepository.getOrRefreshInventory()`.
+- Hardened `SensorTelemetry` (`as? SensorManager` safe cast, `synchronized(latest)` thread-safe map updates, and positive/finite barometer pressure guard before `getAltitude()`).
+- Hardened `RadioTelemetry` (`as?` safe system service casts and `finally { conn.disconnect() }` in `runInternetHealthCheck()`).
+- Added unit tests in `StorageForecastTest.kt` and `SensorUtilitiesTest.kt`, and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

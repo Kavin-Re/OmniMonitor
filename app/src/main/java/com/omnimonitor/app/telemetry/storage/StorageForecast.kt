@@ -10,13 +10,14 @@ data class StorageFullForecast(
 
 object StorageForecast {
     fun compute(freeBytes: Long, recentGrowthMbPerDay: Float): StorageFullForecast {
-        val days = if (recentGrowthMbPerDay > 1f) {
-            val freeMb = freeBytes / (1024.0 * 1024.0)
+        val safeFreeBytes = freeBytes.coerceAtLeast(0L)
+        val days = if (recentGrowthMbPerDay.isFinite() && recentGrowthMbPerDay > 1f) {
+            val freeMb = safeFreeBytes / (1024.0 * 1024.0)
             (freeMb / recentGrowthMbPerDay).roundToInt().coerceAtLeast(0)
         } else null
         return StorageFullForecast(
-            freeBytes = freeBytes,
-            growthMbPerDay = recentGrowthMbPerDay,
+            freeBytes = safeFreeBytes,
+            growthMbPerDay = if (recentGrowthMbPerDay.isFinite()) recentGrowthMbPerDay else 0f,
             estimatedDaysToFull = days
         )
     }

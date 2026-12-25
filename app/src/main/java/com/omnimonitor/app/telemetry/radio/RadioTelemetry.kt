@@ -36,8 +36,8 @@ data class RadioSnapshot(
 class RadioTelemetry(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun sample(existingHealth: InternetHealthResult = InternetHealthResult()): RadioSnapshot {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
         val transport = when {
             caps == null -> "Offline"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
@@ -47,19 +47,21 @@ class RadioTelemetry(private val context: Context) {
             else -> "Other"
         }
 
-        val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         @Suppress("DEPRECATION")
-        val wifiInfo = wifiManager.connectionInfo
+        val wifiInfo = wifiManager?.connectionInfo
 
-        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-        val operator = tm.networkOperatorName.ifBlank { "Unknown" }
+        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        val operator = tm?.networkOperatorName?.ifBlank { "Unknown" } ?: "Unknown"
         val hasPhonePerm = PermissionChecker.inspect(context).hasPhoneState
-        val cellType = if (hasPhonePerm) {
+        val cellType = if (hasPhonePerm && tm != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 networkTypeLabel(tm.dataNetworkType)
             } else {
                 "Legacy"
             }
+        } else if (hasPhonePerm) {
+            "Unknown"
         } else {
             "Permission required"
         }
@@ -97,8 +99,11 @@ class RadioTelemetry(private val context: Context) {
                 readTimeout = 3000
                 requestMethod = "GET"
             }
-            val code = conn.responseCode
-            conn.disconnect()
+            val code = try {
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
             val httpsMs = SystemClock.elapsedRealtime() - t2
 
             InternetHealthResult(
