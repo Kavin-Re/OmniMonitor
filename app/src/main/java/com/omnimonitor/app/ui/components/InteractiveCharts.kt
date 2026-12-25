@@ -72,29 +72,37 @@ fun ScrubbableLineChart(
                         onHorizontalDrag = { change, _ ->
                             if (points.isNotEmpty() && size.width > 0) {
                                 val fraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                selectedIdx = (fraction * (points.size - 1)).toInt().coerceIn(0, points.lastIndex)
+                                selectedIdx = kotlin.math.round(fraction * (points.size - 1)).toInt()
+                                    .coerceIn(0, points.lastIndex)
                             }
                         }
                     )
                 }
         ) {
-            if (points.size < 2) return@Canvas
-            val maxVal = (points.maxOf { it.value }).coerceAtLeast(1f)
-            val minVal = points.minOf { it.value }
+            val finitePoints = points.filter { it.value.isFinite() }
+            if (finitePoints.isEmpty()) return@Canvas
+            if (finitePoints.size == 1) {
+                val cy = size.height * 0.5f
+                drawLine(lineColor.copy(alpha = 0.35f), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 2f)
+                drawCircle(lineColor, radius = 8f, center = Offset(size.width * 0.5f, cy))
+                return@Canvas
+            }
+            val maxVal = (finitePoints.maxOf { it.value }).coerceAtLeast(1f)
+            val minVal = finitePoints.minOf { it.value }
             val span = (maxVal - minVal).coerceAtLeast(1f)
-            val stepX = size.width / (points.size - 1).toFloat()
+            val stepX = size.width / (finitePoints.size - 1).toFloat()
 
             val path = Path()
-            points.forEachIndexed { idx, pt ->
+            finitePoints.forEachIndexed { idx, pt ->
                 val x = idx * stepX
                 val y = size.height - ((pt.value - minVal) / span) * (size.height * 0.85f) - size.height * 0.08f
                 if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             drawPath(path = path, color = lineColor, style = Stroke(width = 4f))
 
-            if (selectedIdx in points.indices) {
+            if (selectedIdx in finitePoints.indices) {
                 val x = selectedIdx * stepX
-                val y = size.height - ((points[selectedIdx].value - minVal) / span) * (size.height * 0.85f) - size.height * 0.08f
+                val y = size.height - ((finitePoints[selectedIdx].value - minVal) / span) * (size.height * 0.85f) - size.height * 0.08f
                 drawLine(Color.Gray.copy(alpha = 0.5f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 2f)
                 drawCircle(lineColor, radius = 8f, center = Offset(x, y))
             }

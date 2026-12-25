@@ -810,3 +810,8 @@ PENDING DEVICE VERIFY:
 - Updated `CpuRamTelemetry` with safe `as? ActivityManager` cast and single-line `bufferedReader().use { it.readLine() }` for `/proc/loadavg`.
 - Updated `ScreenTimeTelemetry` with safe `as? UsageStatsManager` cast, `runCatching` guards around `queryAndAggregateUsageStats()`, and a shared `resolveAppLabel()` helper.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 114. Cycle S — AppIconCache & ScrubbableLineChart Hardening
+- Hardened `AppIconCache.cache` `sizeOf()` against recycled or 0-byte bitmaps and clamped `renderDrawableToBitmap` dimensions to `16..512` px.
+- Hardened `ScrubbableLineChart` in `InteractiveCharts.kt` to filter non-finite points (`NaN`/`Infinity`), render single-point series cleanly instead of leaving an empty canvas, and round drag scrub indices.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

@@ -16,7 +16,8 @@ object AppIconCache {
     private const val ICON_PX = 96
 
     private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_BYTES) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            if (value.isRecycled) 1 else value.allocationByteCount.coerceAtLeast(1)
     }
 
     fun getCached(key: String): Bitmap? = cache.get(key)
@@ -44,11 +45,12 @@ object AppIconCache {
         sizePx: Int = ICON_PX,
         preferMonochrome: Boolean = false
     ): Bitmap {
+        val safeSize = sizePx.coerceIn(16, 512)
         if (drawable is BitmapDrawable && drawable.bitmap != null && !preferMonochrome) {
-            return Bitmap.createScaledBitmap(drawable.bitmap, sizePx, sizePx, true)
+            return Bitmap.createScaledBitmap(drawable.bitmap, safeSize, safeSize, true)
         }
 
-        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -57,12 +59,12 @@ object AppIconCache {
             drawable.monochrome != null
         ) {
             val mono = drawable.monochrome!!
-            mono.setBounds(0, 0, sizePx, sizePx)
+            mono.setBounds(0, 0, safeSize, safeSize)
             mono.draw(canvas)
             return bitmap
         }
 
-        drawable.setBounds(0, 0, sizePx, sizePx)
+        drawable.setBounds(0, 0, safeSize, safeSize)
         drawable.draw(canvas)
         return bitmap
     }
