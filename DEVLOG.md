@@ -653,3 +653,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Added `lowLatency` duty cycle to `BleP2pSyncManager.kt` (`SCAN_MODE_BALANCED` for periodic checks, `LOW_LATENCY` on immediate flushes) and wired `"Away-from-Home Sync (Encrypted Relay)"` toggle + Device Owner setup tip in `LockoutScreen.kt`.
 - Added **`Borrow +15m from Tomorrow`**, **`14-Day Focus Milestone`** prompt, and **`Allow Notifications` / `Allow Unrestricted Battery`** banner to `ChildMySpaceScreen.kt`.
 - Added unit tests in `ParentChildHardeningTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 92. Non-Judgmental Time Breakdown & Session Inspector in My Space
+- Increased `LockDao.getUsageJournal` query limit from `100` to `5000` to preserve full-day 1.5s tick history.
+- Added `UsageSessionAggregator.kt` to group contiguous `LockUsageJournalEntity` ticks (within 3-min gap) into readable `UsageSessionBlock`s, per-app `AppTimeSummary` shares, and time-of-day rhythm buckets (`Morning`/`Afternoon`/`Evening`/`Night`).
+- Added **"Where Today's Time Went"** (rhythm pills + tappable per-app progress bars to filter) and **"Session Timeline"** (`h:mm a – h:mm a`, app name, duration, expandable) to `ChildMySpaceScreen.kt`.
+- Added unit test in `ParentChildHardeningTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

@@ -99,6 +99,9 @@ fun ChildMySpaceScreen(
     var todayCycleKey by remember { mutableStateOf("") }
     var tomorrowCycleKey by remember { mutableStateOf("") }
     var borrowedToday by remember { mutableStateOf(false) }
+    var usageBreakdown by remember { mutableStateOf(UsageBreakdownReport(0L, emptyList(), emptyList(), emptyMap())) }
+    var selectedFilterPkg by remember { mutableStateOf<String?>(null) }
+    var showAllSessions by remember { mutableStateOf(false) }
     LaunchedEffect(mainRule) {
         while (true) {
             withContext(Dispatchers.IO) {
@@ -110,6 +113,8 @@ fun ChildMySpaceScreen(
                 tomorrowCycleKey = tKey
                 val usage = dao.getPoolUsage(r.ruleId, cKey)
                 usedMs = usage?.usedMs ?: 0L
+                val journal = dao.getUsageJournal(r.ruleId, cKey)
+                usageBreakdown = UsageSessionAggregator.aggregate(journal)
                 holidayGraceMin = ParentCommandEngine.getHolidayGraceMinutes(context)
                 borrowAdjMin = ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, cKey)
                 borrowedToday = ParentCommandEngine.hasBorrowedToday(context, cKey)
@@ -382,6 +387,131 @@ fun ChildMySpaceScreen(
                                             text = "Streak: ${streakDays}d (${streakSavedMin}m saved)",
                                             tone = StatusTone.GOOD
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        GroupedSection(title = "Where Today's Time Went") {
+                            Text(
+                                text = "A clear mirror of your sessions today — tap any app to inspect when it ran.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (usageBreakdown.appSummaries.isEmpty()) {
+                                Text(
+                                    text = "No recorded sessions yet today — sessions appear here automatically as you play or watch.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    usageBreakdown.byTimeOfDayMs.forEach { (bucket, ms) ->
+                                        val mins = (ms / 60_000L).coerceAtLeast(1L)
+                                        StatusPill(text = "$bucket ${mins}m", tone = StatusTone.INFO)
+                                    }
+                                }
+                                val pm = context.packageManager
+                                usageBreakdown.appSummaries.forEach { app ->
+                                    val label = remember(app.packageName) {
+                                        if (app.packageName.startsWith("webgame:")) {
+                                            app.packageName.removePrefix("webgame:")
+                                        } else {
+                                            runCatching {
+                                                pm.getApplicationLabel(pm.getApplicationInfo(app.packageName, 0)).toString()
+                                            }.getOrDefault(app.packageName)
+                                        }
+                                    }
+                                    val mins = app.totalMs / 60_000L
+                                    val durLabel = if (mins > 0) "${mins}m" else "<1m"
+                                    val isSelected = selectedFilterPkg == app.packageName
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .combinedClickable(onClick = {
+                                                selectedFilterPkg = if (isSelected) null else app.packageName
+                                            })
+                                            .padding(vertical = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (isSelected) "$label (Filtered)" else label,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = "$durLabel • ${app.sessionCount}x",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        androidx.compose.material3.LinearProgressIndicator(
+                                            progress = { app.shareFraction },
+                                            modifier = Modifier.fillMaxWidth().height(6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (usageBreakdown.sessions.isNotEmpty()) {
+                        item {
+                            val filtered = if (selectedFilterPkg != null) {
+                                usageBreakdown.sessions.filter { it.packageName == selectedFilterPkg }
+                            } else {
+                                usageBreakdown.sessions
+                            }
+                            val visibleSessions = if (showAllSessions) filtered else filtered.take(6)
+                            val timeFmt = remember { java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()) }
+                            val pm = context.packageManager
+                            GroupedSection(
+                                title = if (selectedFilterPkg != null) "Session Timeline (Filtered)" else "Session Timeline (${filtered.size})"
+                            ) {
+                                visibleSessions.forEach { sess ->
+                                    val label = remember(sess.packageName) {
+                                        if (sess.packageName.startsWith("webgame:")) {
+                                            sess.packageName.removePrefix("webgame:")
+                                        } else {
+                                            runCatching {
+                                                pm.getApplicationLabel(pm.getApplicationInfo(sess.packageName, 0)).toString()
+                                            }.getOrDefault(sess.packageName)
+                                        }
+                                    }
+                                    val startStr = timeFmt.format(java.util.Date(sess.startUtcMs))
+                                    val endStr = timeFmt.format(java.util.Date(sess.endUtcMs))
+                                    val mins = sess.durationMs / 60_000L
+                                    val durStr = if (mins > 0) "${mins}m" else "${(sess.durationMs / 1000L).coerceAtLeast(1L)}s"
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                "$startStr – $endStr • ${sess.timeOfDay}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        StatusPill(text = durStr, tone = StatusTone.INFO)
+                                    }
+                                }
+                                if (filtered.size > 6) {
+                                    TextButton(onClick = { showAllSessions = !showAllSessions }) {
+                                        Text(if (showAllSessions) "Show fewer sessions ▴" else "Show all ${filtered.size} sessions ▾")
                                     }
                                 }
                             }

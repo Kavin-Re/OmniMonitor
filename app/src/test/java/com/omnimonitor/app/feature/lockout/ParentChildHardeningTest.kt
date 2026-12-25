@@ -93,4 +93,29 @@ class ParentChildHardeningTest {
         assertFalse(ParentCommandEngine.verifyEcdsaPayload(kp1.public, payload.replace("30", "90"), sig))
         assertFalse(ParentCommandEngine.verifyEcdsaPayload(kp2.public, payload, sig))
     }
+
+    @Test
+    fun `UsageSessionAggregator groups contiguous ticks into sessions and computes shares`() {
+        val base = 1_700_000_000_000L
+        val entries = listOf(
+            com.omnimonitor.app.core.database.entity.LockUsageJournalEntity(
+                ruleId = "games_pool_default", cycleKey = "c1", packageName = "com.google.android.youtube",
+                userSerial = 0, bootId = "b1", startElapsedMs = 0L, endElapsedMs = 60_000L, deltaMs = 60_000L, source = "TICK", recordedAtUtc = base + 60_000L
+            ),
+            com.omnimonitor.app.core.database.entity.LockUsageJournalEntity(
+                ruleId = "games_pool_default", cycleKey = "c1", packageName = "com.google.android.youtube",
+                userSerial = 0, bootId = "b1", startElapsedMs = 60_000L, endElapsedMs = 120_000L, deltaMs = 60_000L, source = "TICK", recordedAtUtc = base + 120_000L
+            ),
+            com.omnimonitor.app.core.database.entity.LockUsageJournalEntity(
+                ruleId = "games_pool_default", cycleKey = "c1", packageName = "com.fungames.blockcraft",
+                userSerial = 0, bootId = "b1", startElapsedMs = 500_000L, endElapsedMs = 560_000L, deltaMs = 60_000L, source = "TICK", recordedAtUtc = base + 560_000L
+            )
+        )
+        val report = UsageSessionAggregator.aggregate(entries, java.time.ZoneId.of("UTC"))
+        assertEquals(180_000L, report.totalMs)
+        assertEquals(2, report.sessions.size)
+        assertEquals(2, report.appSummaries.size)
+        assertEquals("com.google.android.youtube", report.appSummaries[0].packageName)
+        assertEquals(120_000L, report.appSummaries[0].totalMs)
+    }
 }

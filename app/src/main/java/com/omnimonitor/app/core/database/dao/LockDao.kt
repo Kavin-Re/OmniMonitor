@@ -54,7 +54,7 @@ interface LockDao {
     @Insert
     suspend fun insertUsageJournal(entry: LockUsageJournalEntity): Long
 
-    @Query("SELECT * FROM lock_usage_journal WHERE ruleId = :ruleId AND cycleKey = :cycleKey ORDER BY recordedAtUtc DESC LIMIT 100")
+    @Query("SELECT * FROM lock_usage_journal WHERE ruleId = :ruleId AND cycleKey = :cycleKey ORDER BY recordedAtUtc DESC LIMIT 5000")
     suspend fun getUsageJournal(ruleId: String, cycleKey: String): List<LockUsageJournalEntity>
 
     @Insert
