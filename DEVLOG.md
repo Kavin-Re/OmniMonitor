@@ -829,3 +829,8 @@ PENDING DEVICE VERIFY:
 ### 116. Cycle U — DataPlanScreen UX & Input Hardening
 - Migrated `DataPlanScreen.kt` cards to `GroupedSection`, added `KeyboardType.Number` + `singleLine = true` + length bounds on quota/cycle-day inputs, clamped billing cycle day to `1..28`, and added inline `"Saved"` feedback.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 117. Cycle V — LockoutEnforcer Shell-Injection Guard & Deterministic WebCompanion Test
+- Added strict package name (`^[a-zA-Z0-9_.]{1,128}$`), non-negative `userSerial`, and non-negative `uid` validation in `LockoutEnforcer.kt` before executing privileged `sh -c` commands (`suspend`, `unsuspend`, `force-stop`, `appops`).
+- Fixed a 1-in-16 flaky test in `WebCompanionServerTest.kt` by deterministically flipping the last hex character instead of hardcoding `'0'`.
+- Added `LockoutEnforcerSecurityTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

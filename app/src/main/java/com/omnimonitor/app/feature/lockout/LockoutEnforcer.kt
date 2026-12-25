@@ -13,12 +13,19 @@ fun interface ShellCommandExecutor {
 }
 
 object LockoutEnforcer {
+    private val SAFE_PKG = Regex("^[a-zA-Z0-9_.]{1,128}$")
+
+    private fun isSafeTarget(packageName: String, userSerial: Int): Boolean =
+        userSerial >= 0 && SAFE_PKG.matches(packageName)
+
     fun executeSuspendCommand(packageName: String, userSerial: Int, executor: ShellCommandExecutor): Pair<Int, String> {
+        if (!isSafeTarget(packageName, userSerial)) return -1 to "INVALID_PACKAGE_OR_USER"
         val primary = executor.run("cmd package suspend --user $userSerial $packageName")
         return if (primary.first == 0) primary else executor.run("pm suspend --user $userSerial $packageName")
     }
 
     fun executeUnsuspendCommand(packageName: String, userSerial: Int, executor: ShellCommandExecutor): Pair<Int, String> {
+        if (!isSafeTarget(packageName, userSerial)) return -1 to "INVALID_PACKAGE_OR_USER"
         val primary = executor.run("cmd package unsuspend --user $userSerial $packageName")
         return if (primary.first == 0) primary else executor.run("pm unsuspend --user $userSerial $packageName")
     }
@@ -114,6 +121,7 @@ object LockoutEnforcer {
         bootId: String,
         executor: ShellCommandExecutor
     ): Boolean {
+        if (!isSafeTarget(packageName, userSerial)) return false
         val nowUtc = System.currentTimeMillis()
         val (exit, output) = executor.run("am force-stop --user $userSerial $packageName")
         dao.insertLockEvent(
@@ -139,6 +147,7 @@ object LockoutEnforcer {
         priorMode: Int,
         executor: ShellCommandExecutor
     ): Boolean {
+        if (uid < 0 || !SAFE_PKG.matches(packageName)) return false
         val nowUtc = System.currentTimeMillis()
         dao.upsertPipJournal(
             PipAppOpJournalEntity(

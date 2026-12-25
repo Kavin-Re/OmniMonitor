@@ -11,7 +11,8 @@ class WebCompanionServerTest {
         val token = WebCompanionServer.generate256BitToken()
         assertTrue(WebCompanionServer.isAuthorized("Bearer $token", token))
         assertTrue(WebCompanionServer.isAuthorized("bearer $token", token))
-        assertFalse(WebCompanionServer.isAuthorized("Bearer ${token.dropLast(1)}0", token))
+        val flippedLast = if (token.last() == '0') '1' else '0'
+        assertFalse(WebCompanionServer.isAuthorized("Bearer ${token.dropLast(1)}$flippedLast", token))
         assertFalse(WebCompanionServer.isAuthorized("Basic $token", token))
         assertFalse(WebCompanionServer.isAuthorized(null, token))
     }
