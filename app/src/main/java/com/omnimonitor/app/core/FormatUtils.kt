@@ -20,7 +20,7 @@ object FormatUtils {
     fun formatBytesPerSec(bytesPerSec: Long): String = "${formatBytes(bytesPerSec)}/s"
 
     fun formatDuration(millis: Long): String {
-        val totalSeconds = millis / 1000L
+        val totalSeconds = millis.coerceAtLeast(0L) / 1000L
         val hours = totalSeconds / 3600L
         val minutes = (totalSeconds % 3600L) / 60L
         val seconds = totalSeconds % 60L

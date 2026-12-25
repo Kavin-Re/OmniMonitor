@@ -22,14 +22,27 @@ data class WindowComparison(
 
 object TimelineComparisonEngine {
     fun summarize(label: String, events: List<DeviceEventEntity>): WindowMetricsSummary {
+        var battery = 0
+        var network = 0
+        var hotspot = 0
+        var notifications = 0
+        var screenOns = 0
+        for (event in events) {
+            val type = event.eventType
+            if (type.contains("BATTERY", ignoreCase = true) || type.contains("CHARGE", ignoreCase = true)) battery++
+            if (type.contains("NET", ignoreCase = true) || type.contains("WIFI", ignoreCase = true)) network++
+            if (type.contains("HOTSPOT", ignoreCase = true)) hotspot++
+            if (type.contains("NOTIF", ignoreCase = true)) notifications++
+            if (type.contains("SCREEN_ON", ignoreCase = true) || type.contains("UNLOCK", ignoreCase = true)) screenOns++
+        }
         return WindowMetricsSummary(
             label = label,
             totalEvents = events.size,
-            batteryEvents = events.count { it.eventType.contains("BATTERY", ignoreCase = true) || it.eventType.contains("CHARGE", ignoreCase = true) },
-            networkEvents = events.count { it.eventType.contains("NET", ignoreCase = true) || it.eventType.contains("WIFI", ignoreCase = true) },
-            hotspotEvents = events.count { it.eventType.contains("HOTSPOT", ignoreCase = true) },
-            notificationEvents = events.count { it.eventType.contains("NOTIF", ignoreCase = true) },
-            screenOnEvents = events.count { it.eventType.contains("SCREEN_ON", ignoreCase = true) || it.eventType.contains("UNLOCK", ignoreCase = true) }
+            batteryEvents = battery,
+            networkEvents = network,
+            hotspotEvents = hotspot,
+            notificationEvents = notifications,
+            screenOnEvents = screenOns
         )
     }
 
@@ -56,7 +69,8 @@ object TimelineComparisonEngine {
         return when {
             "hotspot" in q -> {
                 val hs = events.filter { it.eventType.contains("HOTSPOT", ignoreCase = true) }
-                "Found ${hs.size} hotspot events. Latest: ${hs.firstOrNull()?.summary ?: "None"}"
+                val latest = hs.maxByOrNull { it.timestampUtc }
+                "Found ${hs.size} hotspot events. Latest: ${latest?.summary ?: "None"}"
             }
             "notif" in q || "interrupt" in q -> {
                 val notifs = events.filter { it.eventType.contains("NOTIF", ignoreCase = true) }
@@ -64,7 +78,8 @@ object TimelineComparisonEngine {
             }
             "battery" in q || "drain" in q || "charge" in q -> {
                 val bat = events.filter { it.eventType.contains("BATTERY", ignoreCase = true) || it.eventType.contains("CHARGE", ignoreCase = true) }
-                "Found ${bat.size} battery/charge events. Latest: ${bat.firstOrNull()?.summary ?: "None"}"
+                val latest = bat.maxByOrNull { it.timestampUtc }
+                "Found ${bat.size} battery/charge events. Latest: ${latest?.summary ?: "None"}"
             }
             else -> {
                 val topType = events.groupingBy { it.eventType }.eachCount().maxByOrNull { it.value }

@@ -733,3 +733,14 @@ PENDING DEVICE VERIFY:
 - Hardened `SensorTelemetry` (`as? SensorManager` safe cast, `synchronized(latest)` thread-safe map updates, and positive/finite barometer pressure guard before `getAltitude()`).
 - Hardened `RadioTelemetry` (`as?` safe system service casts and `finally { conn.disconnect() }` in `runInternetHealthCheck()`).
 - Added unit tests in `StorageForecastTest.kt` and `SensorUtilitiesTest.kt`, and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+
+### 103. Cycle J — FormatUtils & TimelineComparisonEngine Edge-Case Hardening
+- Clamped negative durations in `FormatUtils.formatDuration()` to `0s` to prevent malformed negative strings under clock skew.
+- Refactored `TimelineComparisonEngine.summarize()` to a single-pass loop over events (5x fewer iterations) and fixed `askTimeline()` to resolve the latest event via `maxByOrNull { it.timestampUtc }` regardless of input sort order.
+- Added unit tests in `FormatUtilsAndTimelineTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### Phase 3 — Auto-Generated Deepening Cycles (K–M)
+- **Cycle K:** Network & Storage Forensics (`NetworkDeepToolsC1` IPv6 ULA SSRF + RDAP path sanitization + connection cleanup, `StorageForensicsDepth` resilient duplicate scanning).
+- **Cycle L:** Shizuku, Device Admin & Recovery (`ShizukuBridge`, `OmniDeviceAdminReceiver`, `DeviceOwnerEnforcer`, `ProtectedPackageGuard`).
+- **Cycle M:** App Launch, ViewModel & AppLock (`MainActivity`, `OmniViewModel`, `AppLockGuard`).
