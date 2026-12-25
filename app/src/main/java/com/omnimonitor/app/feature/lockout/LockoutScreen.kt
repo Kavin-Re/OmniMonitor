@@ -478,6 +478,22 @@ fun LockoutRoute(
                                     GameLockoutCoordinator.setScheduleEnabled(context, "sleep", it)
                                 })
                             }
+                            var holidayGraceOn by remember { mutableStateOf(ParentCommandEngine.getHolidayGraceMinutes(context) > 0) }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Holiday Grace (+30m extra)")
+                                Switch(
+                                    checked = holidayGraceOn,
+                                    onCheckedChange = { enabled ->
+                                        ParentCommandEngine.setHolidayGraceMinutes(context, if (enabled) 30 else 0)
+                                        holidayGraceOn = enabled
+                                        statusMessage = if (enabled) "Holiday Grace (+30m) enabled on top of daily limit." else "Holiday Grace turned off."
+                                    }
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,

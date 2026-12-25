@@ -549,6 +549,18 @@ object ParentCommandEngine {
             .apply()
     }
 
+    fun getHolidayGraceMinutes(context: Context): Int {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt("holiday_grace_min", 0)
+            .coerceIn(0, 240)
+    }
+
+    fun setHolidayGraceMinutes(context: Context, minutes: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("holiday_grace_min", minutes.coerceIn(0, 240))
+            .apply()
+    }
+
     private fun sha256Hex(input: String): String {
         return MessageDigest.getInstance("SHA-256")
             .digest(input.toByteArray(Charsets.UTF_8))

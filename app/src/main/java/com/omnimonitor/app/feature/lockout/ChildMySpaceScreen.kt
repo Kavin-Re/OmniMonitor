@@ -94,6 +94,7 @@ fun ChildMySpaceScreen(
     var usedMs by remember { mutableLongStateOf(0L) }
     var streakDays by remember { mutableIntStateOf(0) }
     var streakSavedMin by remember { mutableLongStateOf(0L) }
+    var holidayGraceMin by remember { mutableIntStateOf(ParentCommandEngine.getHolidayGraceMinutes(context)) }
     LaunchedEffect(mainRule) {
         while (true) {
             withContext(Dispatchers.IO) {
@@ -102,6 +103,7 @@ fun ChildMySpaceScreen(
                 val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
                 val usage = dao.getPoolUsage(r.ruleId, cycleKey)
                 usedMs = usage?.usedMs ?: 0L
+                holidayGraceMin = ParentCommandEngine.getHolidayGraceMinutes(context)
                 val streak = FocusStreakTracker.compute(listOfNotNull(usage), r.dailyBudgetMs)
                 streakDays = streak.streakDays
                 streakSavedMin = streak.totalMinutesSaved
@@ -110,9 +112,11 @@ fun ChildMySpaceScreen(
         }
     }
 
-    val budgetMin = (mainRule?.dailyBudgetMs ?: (60 * 60_000L)) / 60_000L
+    val baseBudgetMin = (mainRule?.dailyBudgetMs ?: (90 * 60_000L)) / 60_000L
+    val budgetMin = baseBudgetMin + holidayGraceMin
     val usedMin = usedMs / 60_000L
     val leftMin = (budgetMin - usedMin).coerceAtLeast(0L)
+    val inGraceNow = holidayGraceMin > 0 && usedMin >= baseBudgetMin && leftMin > 0
     val progress = if (budgetMin > 0L) (usedMin.toFloat() / budgetMin.toFloat()).coerceIn(0f, 1f) else 0f
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -289,17 +293,29 @@ fun ChildMySpaceScreen(
                                         GameLockoutCoordinator.sleepSchedule,
                                         TrustedTimeClock.now().trustedUtcMs
                                     )
-                                    StatusPill(
-                                        text = if (isNightQuiet) "Night Quiet" else "Ready",
-                                        tone = if (isNightQuiet) StatusTone.WARNING else StatusTone.GOOD
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StatusPill(
+                                            text = if (isNightQuiet) "Night Quiet" else if (inGraceNow) "In Holiday Grace" else "Ready",
+                                            tone = if (isNightQuiet) StatusTone.WARNING else StatusTone.GOOD
+                                        )
+                                        if (holidayGraceMin > 0) {
+                                            StatusPill(
+                                                text = "+${holidayGraceMin}m Holiday Grace",
+                                                tone = StatusTone.INFO
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = "${leftMin}m left today",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "${usedMin}m used of ${budgetMin}m daily plan",
+                                        text = if (holidayGraceMin > 0) {
+                                            "${usedMin}m used • ${baseBudgetMin}m limit + ${holidayGraceMin}m holiday grace"
+                                        } else {
+                                            "${usedMin}m used of ${baseBudgetMin}m daily plan"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -340,10 +356,21 @@ fun ChildMySpaceScreen(
                     item {
                         GroupedSection(title = "Today's Shared Agreement") {
                             Text(
-                                text = "Daily Play Budget: ${budgetMin} minutes",
+                                text = "Daily Play Limit: ${baseBudgetMin}m (${baseBudgetMin / 60}h ${baseBudgetMin % 60}m)",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            if (holidayGraceMin > 0) {
+                                StatusPill(
+                                    text = "+${holidayGraceMin}m Holiday Grace Active (${budgetMin}m total)",
+                                    tone = StatusTone.INFO
+                                )
+                                Text(
+                                    text = "Extra +${holidayGraceMin}m is temporary holiday grace — your normal daily limit is ${baseBudgetMin}m.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
                                 text = if (GameLockoutCoordinator.sleepSchedule.enabled)
                                     "${GameLockoutCoordinator.sleepSchedule.name} is active."

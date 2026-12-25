@@ -382,10 +382,16 @@ object GameLockoutCoordinator {
 
             val cooldownActive = validTimers.any { it.timerType == "COOLDOWN" }
             val gapSinceActive = if (lastGameActiveElapsedMs > 0L) (nowElapsed - lastGameActiveElapsedMs) else 0L
+            val holidayGraceMs = if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
+                ParentCommandEngine.getHolidayGraceMinutes(context) * 60_000L
+            } else 0L
+            val effectiveRule = if (holidayGraceMs > 0L) {
+                rule.copy(dailyBudgetMs = rule.dailyBudgetMs + holidayGraceMs)
+            } else rule
 
             val tickResult = SessionEnforcementEngine.evaluateTick(
                 SessionTickInput(
-                    rule = rule,
+                    rule = effectiveRule,
                     poolUsage = currentUsage,
                     visiblePackages = visiblePackages,
                     lockedMembers = members,

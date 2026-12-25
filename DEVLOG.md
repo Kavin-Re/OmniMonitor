@@ -640,3 +640,9 @@ All architectural decisions, environment setups, builds, and code changes are re
 - Scrubbed user-visible `"Parent + Child"` / `"Parent PIN"` strings in `LockoutScreen.kt` and `LockedAppActivity.kt` back to `"Shared Phone Mode"` / `"Quick PIN"`.
 - Upgraded `BleP2pSyncManager.kt` with adaptive MTU chunking, chunked `CHAR_RX_UUID` GATT server/client read loops (`onCharacteristicReadRequest` + `onCharacteristicRead`), and a runtime `BLUETOOTH_SCAN`/`CONNECT`/`ADVERTISE` permission launcher in `LockoutScreen.kt`.
 - Added 23-byte MTU (`18B` payload) unit test for full `OMNI1` + `OMNI_REQ1` + `OMNI_STAT1` bundles in `WifiP2pSyncTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 90. Separate 90m Base Daily Limit + 30m Holiday Grace Display & Enforcement
+- Added `ParentCommandEngine.getHolidayGraceMinutes` / `setHolidayGraceMinutes` and applied `holidayGraceMs` on top of `dailyBudgetMs` in `GameLockoutCoordinator.tickEnforcement(...)` without altering the base daily limit.
+- Updated `ChildMySpaceScreen.kt` (`My Day` & `My Plan`) to display `+30m Holiday Grace` pill, `"Xm used • 90m limit + 30m holiday grace"`, and `"Extra +30m is temporary holiday grace — your normal daily limit is 90m."`.
+- Added `"Holiday Grace (+30m extra)"` toggle in `LockoutScreen.kt` `Quick Toggles`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
