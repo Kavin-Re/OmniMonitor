@@ -856,3 +856,9 @@ PENDING DEVICE VERIFY:
 - Added `UrlBarGamingWatcher.isServiceEnabled()` and wired real live Accessibility + Usage Access state into `ProtectionHealthMonitor.evaluate(...)` and `ON_RESUME` rescue banners in `LockoutScreen.kt`.
 - Implemented Value-First setup (Quick PIN + YouTube/Spotify + daily limit before permissions) in `SetupWizardScreen.kt` and the 2-step Android 13–16 Restricted Settings rescue (pre-prompt + 3-step guide + 1-tap `App Info` button) in both `SetupWizardScreen.kt` and `LockoutScreen.kt`.
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 121. F3 — Emergency Recovery Codes, Shuffled Keypad, Auto-Relock & Technical Collapse
+- Added 1-tap emergency recovery code generation (`TotpEngine.generateRecoveryCodes(6)`) right when setting a Quick PIN in `LockoutScreen.kt`, plus an anti-shoulder-surfing shuffled `0–9` keypad option and a 4-minute timed unlock auto-relock bar with `Lock Now`.
+- Tucked `T0/T1/T2`, `Shizuku`, `ADB Recovery`, `Coverage Ledger`, `Boot Sessions`, and `Web Companion` inside a collapsed `Technical & Diagnostics ▾` section in both `LockoutScreen.kt` and `SettingsScreen.kt` when `FOCUS_FIRST` is active.
+- Cleaned remaining `"Child"`/`"Admin"` wording in `SettingsScreen.kt` (`shared-device limits`).
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

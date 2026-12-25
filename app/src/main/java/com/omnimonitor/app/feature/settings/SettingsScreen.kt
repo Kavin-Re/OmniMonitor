@@ -69,6 +69,8 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var backupPassphrase by remember { mutableStateOf("") }
     var backupStatus by remember { mutableStateOf<String?>(null) }
+    val isFocusFirst = settings.appExperienceMode == AppExperienceMode.FOCUS_FIRST
+    var showTechnicalDiagnostics by remember(isFocusFirst) { mutableStateOf(!isFocusFirst) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -275,7 +277,7 @@ fun SettingsScreen(
                     }
                     if (appLock) {
                         Text(
-                            text = "Shared-Phone note: Android BiometricPrompt accepts any fingerprint or device PIN enrolled on this phone. Use Quick PIN or Primary Phone TOTP for child restrictions.",
+                            text = "Shared-Phone note: Android BiometricPrompt accepts any fingerprint or device PIN enrolled on this phone. Use Quick PIN or Primary Phone TOTP for shared-device limits.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -405,6 +407,21 @@ fun SettingsScreen(
             }
         }
 
+        if (isFocusFirst) {
+            item {
+                OutlinedButton(
+                    onClick = { showTechnicalDiagnostics = !showTechnicalDiagnostics },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (showTechnicalDiagnostics) "Technical & Diagnostics ▴"
+                        else "Technical & Diagnostics ▾"
+                    )
+                }
+            }
+        }
+
+        if (showTechnicalDiagnostics) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -547,6 +564,7 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
         }
 
         item {

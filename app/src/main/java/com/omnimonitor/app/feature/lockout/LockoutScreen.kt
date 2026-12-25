@@ -108,6 +108,7 @@ fun LockoutRoute(
     var setupSecretBase32 by remember { mutableStateOf<String?>(null) }
     var setupRecoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
     var totpInput by remember { mutableStateOf("") }
+    var sharedPinInput by remember { mutableStateOf("") }
     var manualPkgInput by remember { mutableStateOf("") }
     var gameSearch by remember { mutableStateOf("") }
     var sleepEnabled by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.enabled) }
@@ -126,6 +127,35 @@ fun LockoutRoute(
     }
     var attemptedA11yEnable by remember { mutableStateOf(false) }
     var showA11yPrePrompt by remember { mutableStateOf(false) }
+    var quickPinRecoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var useShuffledKeypad by remember { mutableStateOf(false) }
+    var shuffledDigits by remember { mutableStateOf((0..9).shuffled()) }
+    var unlockedUntilElapsedMs by remember { mutableStateOf(0L) }
+    var unlockRemainingSec by remember { mutableIntStateOf(0) }
+    val isFocusFirstMode = remember {
+        com.omnimonitor.app.core.datastore.DataPlanPreferences.getAppExperienceModeSync(context) ==
+            com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
+    }
+    var showTechDiagnostics by remember { mutableStateOf(!isFocusFirstMode) }
+
+    LaunchedEffect(unlockedUntilElapsedMs) {
+        if (unlockedUntilElapsedMs <= 0L) {
+            unlockRemainingSec = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            val rem = ((unlockedUntilElapsedMs - android.os.SystemClock.elapsedRealtime()) / 1000L).toInt()
+            if (rem <= 0) {
+                unlockedUntilElapsedMs = 0L
+                unlockRemainingSec = 0
+                totpInput = ""
+                sharedPinInput = ""
+                break
+            }
+            unlockRemainingSec = rem
+            kotlinx.coroutines.delay(1_000L)
+        }
+    }
 
     suspend fun refreshState() {
         val a11yNow = UrlBarGamingWatcher.isServiceEnabled(context)
@@ -324,6 +354,33 @@ fun LockoutRoute(
             item {
                 GroupedSection {
                     Text(statusMessage!!, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        if (unlockedUntilElapsedMs > 0L && unlockRemainingSec > 0) {
+            item {
+                GroupedSection {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "PIN unlocked • Auto-locks in ${unlockRemainingSec / 60}m ${unlockRemainingSec % 60}s",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        OutlinedButton(onClick = {
+                            unlockedUntilElapsedMs = 0L
+                            unlockRemainingSec = 0
+                            totpInput = ""
+                            sharedPinInput = ""
+                            statusMessage = "Locked now."
+                        }) {
+                            Text("Lock Now")
+                        }
+                    }
                 }
             }
         }
@@ -655,7 +712,6 @@ fun LockoutRoute(
 
                 if (deviceRole == DeviceRole.STANDALONE) {
                     item {
-                        var sharedPinInput by remember { mutableStateOf("") }
                         var includeSpotify by remember { mutableStateOf(true) }
                         var includeYoutube by remember { mutableStateOf(true) }
                         var pinConfigured by remember { mutableStateOf(ParentCommandEngine.hasLocalParentPin(context)) }
@@ -696,6 +752,46 @@ fun LockoutRoute(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Shuffled keypad (anti-shoulder-surfing)", style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = useShuffledKeypad,
+                                    onCheckedChange = {
+                                        useShuffledKeypad = it
+                                        if (it) shuffledDigits = (0..9).shuffled()
+                                    }
+                                )
+                            }
+                            if (useShuffledKeypad) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    shuffledDigits.chunked(5).forEach { rowDigits ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            rowDigits.forEach { digit ->
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        if (sharedPinInput.length < 8) sharedPinInput += digit.toString()
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text(digit.toString()) }
+                                            }
+                                        }
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = { if (sharedPinInput.isNotEmpty()) sharedPinInput = sharedPinInput.dropLast(1) },
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("⌫ Backspace") }
+                                        OutlinedButton(
+                                            onClick = { shuffledDigits = (0..9).shuffled() },
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Reshuffle") }
+                                    }
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = {
                                     scope.launch {
@@ -709,6 +805,12 @@ fun LockoutRoute(
                                             }
                                             ParentCommandEngine.setLocalParentPin(context, sharedPinInput)
                                             pinConfigured = true
+                                            val (plainCodes, entities) = TotpEngine.generateRecoveryCodes(6)
+                                            withContext(Dispatchers.IO) {
+                                                dao.clearRecoveryCodes()
+                                                dao.insertRecoveryCodes(entities)
+                                            }
+                                            quickPinRecoveryCodes = plainCodes
                                         } else if (!pinConfigured) {
                                             statusMessage = "Enter at least 4 digits for the Quick PIN."
                                             return@launch
@@ -717,6 +819,7 @@ fun LockoutRoute(
                                             GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify, includeYoutube)
                                         }
                                         totpInput = sharedPinInput
+                                        unlockedUntilElapsedMs = android.os.SystemClock.elapsedRealtime() + 240_000L
                                         sharedPinInput = ""
                                         statusMessage = "Shared Phone Mode active (Games${if (includeYoutube) " + YouTube" else ""}${if (includeSpotify) " + Spotify" else ""} & Night Quiet locked)."
                                         refreshState()
@@ -731,12 +834,35 @@ fun LockoutRoute(
                                             ParentCommandEngine.clearLocalParentPin(context)
                                             pinConfigured = false
                                             sharedPinInput = ""
+                                            unlockedUntilElapsedMs = 0L
                                             statusMessage = "Quick PIN cleared."
                                         } else {
                                             statusMessage = check.message
                                         }
                                     }) { Text("Clear PIN") }
                                 }
+                            }
+                            if (pinConfigured) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val (plainCodes, entities) = TotpEngine.generateRecoveryCodes(6)
+                                            withContext(Dispatchers.IO) {
+                                                dao.clearRecoveryCodes()
+                                                dao.insertRecoveryCodes(entities)
+                                            }
+                                            quickPinRecoveryCodes = plainCodes
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Generate 1-Tap Emergency Recovery Codes") }
+                            }
+                            if (quickPinRecoveryCodes.isNotEmpty()) {
+                                Text(
+                                    text = "Save these single-use Emergency Recovery Codes:\n${quickPinRecoveryCodes.joinToString("  •  ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace
+                                )
                             }
                         }
                     }
@@ -1032,18 +1158,28 @@ fun LockoutRoute(
                                     })
                                 }
                             }
-                            if (healthStatus != null) {
-                                Text("Shizuku T2: ${if (ShizukuShellExecutor.isShizukuAvailable()) "Connected" else "T1 Overlay Mode"}", style = MaterialTheme.typography.bodySmall)
-                                if (healthStatus!!.protectionDegraded) {
-                                    Text("Degraded: ${healthStatus!!.degradedReasons.joinToString()}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            if (healthStatus != null && healthStatus!!.protectionDegraded) {
+                                Text("Degraded: ${healthStatus!!.degradedReasons.joinToString()}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (isFocusFirstMode) {
+                                OutlinedButton(
+                                    onClick = { showTechDiagnostics = !showTechDiagnostics },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(if (showTechDiagnostics) "Technical & Diagnostics ▴" else "Technical & Diagnostics ▾")
                                 }
                             }
-                            OutlinedButton(onClick = { showAdbSheet = !showAdbSheet }) {
-                                Text(if (showAdbSheet) "Hide ADB Recovery" else "ADB Emergency Recovery")
-                            }
-                            if (showAdbSheet) {
-                                Text("adb shell pm unsuspend --user 0 <package>", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                Text("adb shell cmd appops set --uid <uid> PICTURE_IN_PICTURE allow", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                            if (showTechDiagnostics) {
+                                if (healthStatus != null) {
+                                    Text("Shizuku T2: ${if (ShizukuShellExecutor.isShizukuAvailable()) "Connected" else "T1 Overlay Mode"}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                OutlinedButton(onClick = { showAdbSheet = !showAdbSheet }) {
+                                    Text(if (showAdbSheet) "Hide ADB Recovery" else "ADB Emergency Recovery")
+                                }
+                                if (showAdbSheet) {
+                                    Text("adb shell pm unsuspend --user 0 <package>", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                    Text("adb shell cmd appops set --uid <uid> PICTURE_IN_PICTURE allow", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
                     }
