@@ -834,3 +834,12 @@ PENDING DEVICE VERIFY:
 - Added strict package name (`^[a-zA-Z0-9_.]{1,128}$`), non-negative `userSerial`, and non-negative `uid` validation in `LockoutEnforcer.kt` before executing privileged `sh -c` commands (`suspend`, `unsuspend`, `force-stop`, `appops`).
 - Fixed a 1-in-16 flaky test in `WebCompanionServerTest.kt` by deterministically flipping the last hex character instead of hardcoding `'0'`.
 - Added `LockoutEnforcerSecurityTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### Phase 3 — Auto-Generated Deepening Cycles (W–Y)
+- **Cycle W:** `PrivacyAuditor` & APK/Manifest inspection (package parsing bounds, null/IO safety).
+- **Cycle X:** `HotspotAccounting` & `HotspotScreen` (tethering byte accounting & UI polish).
+- **Cycle Y:** `FloatingHudService` & Quick Settings tiles (overlay/PendingIntent 34+ safety).
+
+### 118. Cycle W — PrivacyAuditor IPC Cache & Fallback Hardening
+- Added per-audit `dangerousPermCache` in `PrivacyAuditor.auditInstalledApps()` to eliminate redundant `getPermissionInfo()` Binder IPCs, and added per-package `getPackageInfo()` fallback if `getInstalledPackages()` throws `TransactionTooLargeException`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

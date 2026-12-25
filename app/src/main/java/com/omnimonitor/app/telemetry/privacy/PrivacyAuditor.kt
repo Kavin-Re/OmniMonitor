@@ -35,7 +35,12 @@ class PrivacyAuditor(private val context: Context) {
             PackageManager.GET_SERVICES or
             PackageManager.GET_RECEIVERS or
             PackageManager.GET_PROVIDERS
-        val packages = pm.getInstalledPackages(flags)
+        val packages = runCatching { pm.getInstalledPackages(flags) }.getOrElse {
+            pm.getInstalledApplications(0).mapNotNull { app ->
+                runCatching { pm.getPackageInfo(app.packageName, flags) }.getOrNull()
+            }
+        }
+        val dangerousPermCache = HashMap<String, Boolean>(128)
 
         return packages.mapNotNull { pkgInfo ->
             val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
@@ -44,13 +49,15 @@ class PrivacyAuditor(private val context: Context) {
             val isStopped = (appInfo.flags and ApplicationInfo.FLAG_STOPPED) != 0
             val requested = pkgInfo.requestedPermissions ?: emptyArray()
             val dangerous = requested.filter { perm ->
-                try {
-                    val permInfo = pm.getPermissionInfo(perm, 0)
-                    @Suppress("DEPRECATION")
-                    (permInfo.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) ==
-                        PermissionInfo.PROTECTION_DANGEROUS
-                } catch (_: Exception) {
-                    false
+                dangerousPermCache.getOrPut(perm) {
+                    try {
+                        val permInfo = pm.getPermissionInfo(perm, 0)
+                        @Suppress("DEPRECATION")
+                        (permInfo.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) ==
+                            PermissionInfo.PROTECTION_DANGEROUS
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
             }.map { it.substringAfterLast('.') }
 

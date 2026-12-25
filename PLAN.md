@@ -331,12 +331,21 @@ After Sections 8–11 are implemented and committed, run repeated **human-simula
 - Test real human edge cases: rapid double-taps, back-button spam, rotation, large font scale (`1.3x`), Light / Charcoal Dark / AMOLED contrast, `TalkBack` labels, cold launch after force-stop, DND enabled, offline mode, and incoming-call overlay yield.
 - Log every visual flaw, jitter, dead-end, confusing label, overflow/clip, or crash with severity; fix in small committed slices, re-build, re-verify via `adb` + `uiautomator`/screenshots + `logcat`, and repeat QA cycles until **zero P0/P1 issues and zero unhandled friction items** remain. Only then present the final report.
 
-## 13. Shared App "Adult Session" Flow (Planned — Do Not Deliver Yet)
+## 13. Shared App "Adult Session" Flow
 
 For **Shared Phone Mode** where both the adult and child share the same YouTube/Spotify app (and **browser YouTube**: `youtube.com`, `m.youtube.com`, `youtu.be` via `UrlBarGamingWatcher`, without blocking the rest of the browser) on one phone:
-- **Status:** Parked in plan only — **do not implement yet** until requested.
+- **Status:** Active — ready to implement in the current cycle pipeline.
 - **2-Choice Launch Prompt** (shown once per session when opening a shared app, sticky until screen off / idle gap):
   - `Continue (uses budget • Xm left)` — 1 tap, no PIN, counts toward daily quota (hidden/disabled at `0m`).
   - `Adult Session (Quick PIN)` — uncounted session so the adult's usage never drains the child's quota, timeline, or Focus Streak.
 - **Duration Options:** **`Until I Close`** (auto-ends when leaving/closing the app), **`Until I Lock`** (auto-ends immediately on `ACTION_SCREEN_OFF`), plus optional safety-net presets (`15m / 30m / 60m`), and a quiet ongoing notification with a 1-tap **`End Adult Session`** button for direct unlocked hand-offs.
 - **When Session Ends:** Always **locks/returns the app to the chooser gate** immediately (so an adult's session never silently turns into the child's session). If the child has `0m` left, it stays locked; if they still have time left, they simply tap `Continue (uses budget • Xm left)` (1 tap, no PIN) to start their own counted session.
+
+## 14. User-Driven App Transformation & Friction Elimination (F1–F5)
+
+Grounded in Android Restricted Settings drop-off research (60–80%), blocker churn studies, and line-level code audit:
+- **F1 — First-Launch Intent Gate & Live Mode-Switch Fix:** Fix `MainActivity.kt` `initialStartRoute` bug (live-switching `FULL_MONITOR` ↔ `FOCUS_FIRST` must immediately navigate & clear back stack to the new root tab so the bottom bar never breaks). Add a 1-screen skippable Welcome Intent Gate (`onboardingCompleted`) choosing `"Focus & Shared Phone"` vs `"Full Device Monitor"`. Fix `LockoutScreen.kt` hardcoded `accessibilityWatcherEnabled = false` in `ProtectionHealthMonitor.evaluate(...)`.
+- **F2 — Value-First Setup & Android 13–16 Restricted Settings Rescue:** Let users set Quick PIN + pick Games/YouTube/Spotify + daily limit *before* requesting permissions. For Accessibility, prime users *before* opening Settings (*"If Android says Restricted, tap OK & come back"*) and on `ON_RESUME` show a visual 3-step guide (`App Info → ⋮ top-right → Allow restricted settings`) + 1-tap `ACTION_APPLICATION_DETAILS_SETTINGS` button. Add a calm `ON_RESUME` rescue banner whenever Accessibility/Usage Access is silently stripped.
+- **F3 — Jargon-Free `FOCUS_FIRST` & Masked Quick PIN:** Mask Quick PIN in `LockoutScreen.kt` (`PasswordVisualTransformation` + `KeyboardType.NumberPassword`, matching `SettingsScreen.kt`), offer 1-tap emergency recovery codes on PIN setup, and tuck `T0/T1/T2`, `Shizuku`, `ADB`, `Coverage Ledger`, `Boot Sessions`, and `Web Companion` under a collapsed `Technical & Diagnostics ▾` section when `FOCUS_FIRST` is active.
+- **F4 — Section 13 (`Adult Session`) Polish:** Give `Until I Close` a 30–45s brief-switch grace (while `Until I Lock` / `ACTION_SCREEN_OFF` still ends in 0ms), and scope browser YouTube (`youtube.com`/`m.youtube.com`/`youtu.be`) strictly to YouTube URLs without blocking normal browser tabs.
+- **F5 — Human Friction QA Pass:** Verify first-60s setup, live mode switch, Restricted Settings rescue, masked Quick PIN, and `Adult Session` on real devices (`ZA222KLZL3` & `RZ8T30YGA8Z`).
