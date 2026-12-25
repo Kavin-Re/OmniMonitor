@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -94,7 +95,7 @@ object NetworkDeepToolsC1 {
     fun enumerateSubnetHostsIpOnly(cidrPrefix24: String, maxHosts: Int = 254): List<String> {
         val base = cidrPrefix24.trim().removeSuffix("/24").removeSuffix(".0")
         val parts = base.split(".")
-        if (parts.size != 3) return emptyList()
+        if (parts.size != 3 || parts.any { it.toIntOrNull() !in 0..255 }) return emptyList()
         return (1..maxHosts.coerceIn(1, 254)).map { "${parts[0]}.${parts[1]}.${parts[2]}.$it" }
     }
 
@@ -109,6 +110,10 @@ object NetworkDeepToolsC1 {
             // 100.64.0.0/10 CGNAT, 169.254.0.0/16 cloud metadata
             if (first == 100 && second in 64..127) return true
             if (first == 169 && second == 254) return true
+        } else if (addr is Inet6Address) {
+            val b = addr.address
+            // fc00::/7 Unique Local Addresses (ULA)
+            if (b.isNotEmpty() && (b[0].toInt() and 0xFE) == 0xFC) return true
         }
         return false
     }
@@ -133,9 +138,11 @@ object NetworkDeepToolsC1 {
                 readTimeout = timeoutMs
                 requestMethod = "HEAD"
             }
-            val code = conn.responseCode
-            val ctype = conn.contentType
-            conn.disconnect()
+            val (code, ctype) = try {
+                conn.responseCode to conn.contentType
+            } finally {
+                conn.disconnect()
+            }
             HttpInspectResult(
                 allowed = true,
                 statusCode = code,
@@ -147,8 +154,13 @@ object NetworkDeepToolsC1 {
         }
     }
 
+    private val SAFE_RDAP_TARGET = Regex("^[a-zA-Z0-9._:-]{1,253}$")
+
     suspend fun queryRdap(domainOrIp: String): String = withContext(Dispatchers.IO) {
         val target = domainOrIp.trim()
+        if (!SAFE_RDAP_TARGET.matches(target) || target.contains("..")) {
+            return@withContext "RDAP lookup rejected: invalid domain or IP"
+        }
         val isIp = target.all { it.isDigit() || it == '.' || it == ':' }
         val url = if (isIp) "https://rdap.org/ip/$target" else "https://rdap.org/domain/$target"
         runCatching {
@@ -156,7 +168,15 @@ object NetworkDeepToolsC1 {
                 connectTimeout = 4000
                 readTimeout = 4000
             }
-            conn.inputStream.bufferedReader().readText().take(4096)
+            try {
+                conn.inputStream.bufferedReader().use { reader ->
+                    val buf = CharArray(4096)
+                    val read = reader.read(buf)
+                    if (read > 0) String(buf, 0, read) else ""
+                }
+            } finally {
+                conn.disconnect()
+            }
         }.getOrElse { "RDAP lookup unavailable: ${it.message}" }
     }
 }

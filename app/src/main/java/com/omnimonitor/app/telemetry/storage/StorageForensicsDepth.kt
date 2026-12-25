@@ -63,9 +63,13 @@ object StorageForensicsDepth {
 
         val results = mutableListOf<TwoStageDuplicateGroup>()
         for ((size, group) in bySize) {
-            val byPartial = group.groupBy { headTailHash(it) }.filterValues { it.size > 1 }
+            val byPartial = group.mapNotNull { f -> runCatching { headTailHash(f) to f }.getOrNull() }
+                .groupBy({ it.first }, { it.second })
+                .filterValues { it.size > 1 }
             for ((_, candidates) in byPartial) {
-                val byFull = candidates.groupBy { fullSha256(it) }.filterValues { it.size > 1 }
+                val byFull = candidates.mapNotNull { f -> runCatching { fullSha256(f) to f }.getOrNull() }
+                    .groupBy({ it.first }, { it.second })
+                    .filterValues { it.size > 1 }
                 for ((hash, dupes) in byFull) {
                     results += TwoStageDuplicateGroup(hash, size, dupes.map { it.absolutePath })
                 }

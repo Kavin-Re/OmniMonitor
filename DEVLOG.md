@@ -744,3 +744,9 @@ PENDING DEVICE VERIFY:
 - **Cycle K:** Network & Storage Forensics (`NetworkDeepToolsC1` IPv6 ULA SSRF + RDAP path sanitization + connection cleanup, `StorageForensicsDepth` resilient duplicate scanning).
 - **Cycle L:** Shizuku, Device Admin & Recovery (`ShizukuBridge`, `OmniDeviceAdminReceiver`, `DeviceOwnerEnforcer`, `ProtectedPackageGuard`).
 - **Cycle M:** App Launch, ViewModel & AppLock (`MainActivity`, `OmniViewModel`, `AppLockGuard`).
+
+
+### 104. Cycle K — NetworkDeepToolsC1 & StorageForensicsDepth Hardening
+- Blocked IPv6 Unique Local Addresses (`fc00::/7`) in `NetworkDeepToolsC1.isSsrfBlockedAddress()`, validated subnet octets (`0..255`) in `enumerateSubnetHostsIpOnly()`, sanitized `queryRdap()` targets against URL path traversal (`^[a-zA-Z0-9._:-]{1,253}$`, no `..`), bounded RDAP reads to 4 KB, and ensured `HttpURLConnection.disconnect()` in `finally` blocks.
+- Wrapped per-file hashing in `StorageForensicsDepth.findDuplicates()` with `runCatching` so unreadable or concurrently deleted files do not abort the entire duplicate scan.
+- Added unit tests in `NetworkDeepToolsC1Test.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
