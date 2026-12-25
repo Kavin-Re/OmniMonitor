@@ -805,3 +805,8 @@ PENDING DEVICE VERIFY:
 ### 112. Cycle Q — TrustedTimeClock Forward & Backward Tamper Detection
 - Updated `TrustedTimeClock.fromAnchor()` to flag `clockTamperSuspected = true` on both forward and backward wall-clock skew (`abs(wallClockUtcMs - projectedUtc) > 60_000L`), closing a gap where forward clock jumps could avoid tamper flagging.
 - Added `trustedTimeClock_detectsForwardWallClockTamper()` in `LockPolicyEngineTest.kt` and verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 113. Cycle R — CpuRamTelemetry & ScreenTimeTelemetry Hardening
+- Updated `CpuRamTelemetry` with safe `as? ActivityManager` cast and single-line `bufferedReader().use { it.readLine() }` for `/proc/loadavg`.
+- Updated `ScreenTimeTelemetry` with safe `as? UsageStatsManager` cast, `runCatching` guards around `queryAndAggregateUsageStats()`, and a shared `resolveAppLabel()` helper.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).

@@ -28,9 +28,9 @@ class CpuRamTelemetry(private val context: Context) {
         val loadAvg = if (procLoadAvgDenied) "Restricted (SELinux)" else readLoadAverage()
         val appCpuMs = Process.getElapsedCpuTime()
 
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memInfo = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(memInfo)
+        am?.getMemoryInfo(memInfo)
 
         val totalRam = memInfo.totalMem
         val availRam = memInfo.availMem
@@ -83,7 +83,8 @@ class CpuRamTelemetry(private val context: Context) {
                 procLoadAvgDenied = true
                 return "Restricted (SELinux)"
             }
-            file.readText().trim().split(" ").take(3).joinToString(" ")
+            val line = file.bufferedReader().use { it.readLine() } ?: return "Unavailable"
+            line.trim().split(Regex("\\s+")).take(3).joinToString(" ")
         } catch (_: Exception) {
             procLoadAvgDenied = true
             "Restricted (SELinux)"

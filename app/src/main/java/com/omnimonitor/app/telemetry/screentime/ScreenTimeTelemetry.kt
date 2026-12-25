@@ -26,27 +26,22 @@ class ScreenTimeTelemetry(private val context: Context) {
             return ScreenTimeSnapshot(hasPermission = false)
         }
 
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            ?: return ScreenTimeSnapshot(hasPermission = false)
         val end = System.currentTimeMillis()
         val start24h = end - 24L * 60L * 60L * 1000L
         val start30d = end - 30L * 24L * 60L * 60L * 1000L
 
-        val stats = usm.queryAndAggregateUsageStats(start24h, end)
-        val stats30d = usm.queryAndAggregateUsageStats(start30d, end)
+        val stats = runCatching { usm.queryAndAggregateUsageStats(start24h, end) }.getOrNull().orEmpty()
+        val stats30d = runCatching { usm.queryAndAggregateUsageStats(start30d, end) }.getOrNull().orEmpty()
         val pm = context.packageManager
 
         val entries = stats.values
             .filter { it.totalTimeInForeground > 0L }
             .map { stat ->
-                val label = try {
-                    val info = pm.getApplicationInfo(stat.packageName, 0)
-                    pm.getApplicationLabel(info).toString()
-                } catch (_: PackageManager.NameNotFoundException) {
-                    stat.packageName
-                }
                 AppUsageEntry(
                     packageName = stat.packageName,
-                    appName = label,
+                    appName = resolveAppLabel(pm, stat.packageName),
                     foregroundTimeMs = stat.totalTimeInForeground,
                     lastTimeUsedMs = stat.lastTimeUsed
                 )
@@ -57,12 +52,12 @@ class ScreenTimeTelemetry(private val context: Context) {
         val unused = stats30d.values
             .filter { it.lastTimeUsed in 1L..unusedCutoff }
             .map { stat ->
-                val label = try {
-                    pm.getApplicationLabel(pm.getApplicationInfo(stat.packageName, 0)).toString()
-                } catch (_: Exception) {
-                    stat.packageName
-                }
-                AppUsageEntry(stat.packageName, label, stat.totalTimeInForeground, stat.lastTimeUsed)
+                AppUsageEntry(
+                    packageName = stat.packageName,
+                    appName = resolveAppLabel(pm, stat.packageName),
+                    foregroundTimeMs = stat.totalTimeInForeground,
+                    lastTimeUsedMs = stat.lastTimeUsed
+                )
             }
             .take(15)
 
@@ -86,5 +81,11 @@ class ScreenTimeTelemetry(private val context: Context) {
             ownStandbyBucket = bucketLabel,
             hasPermission = true
         )
+    }
+
+    private fun resolveAppLabel(pm: PackageManager, packageName: String): String = try {
+        pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+    } catch (_: Exception) {
+        packageName
     }
 }
