@@ -60,15 +60,16 @@ class TimelineRepository(
         levelPercent: Int,
         temperatureC: Float,
         voltageMv: Int,
-        currentMicroAmps: Int,
+        currentMicroAmps: Int?,
         statusLabel: String,
         isCharging: Boolean
     ) {
         val now = TimeUtils.nowUtcMs()
         val elapsed = TimeUtils.elapsedMs()
         val boot = TimeUtils.bootId()
+        val safeCurrent = currentMicroAmps?.takeIf { it != Int.MIN_VALUE } ?: 0
         // P(W) = V(mV) * I(uA) / 10^9
-        val powerWatts = (voltageMv.toDouble() * currentMicroAmps.toDouble() / 1_000_000_000.0).toFloat()
+        val powerWatts = (voltageMv.toDouble() * safeCurrent.toDouble() / 1_000_000_000.0).toFloat()
 
         val sample = BatterySampleEntity(
             timestampUtc = now,
@@ -77,7 +78,7 @@ class TimelineRepository(
             levelPercent = levelPercent,
             temperatureC = temperatureC,
             voltageMv = voltageMv,
-            currentMicroAmps = currentMicroAmps,
+            currentMicroAmps = safeCurrent,
             powerWatts = powerWatts,
             isCharging = isCharging,
             statusLabel = statusLabel

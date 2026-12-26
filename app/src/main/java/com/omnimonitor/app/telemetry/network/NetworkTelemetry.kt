@@ -31,14 +31,24 @@ data class NetworkSnapshot(
 )
 
 class NetworkTelemetry(private val context: Context) {
-    private var lastRxBytes: Long = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-    private var lastTxBytes: Long = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+    private fun readCounters(): Pair<Long, Long> {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val iface = cm?.getLinkProperties(cm.activeNetwork)?.interfaceName
+        if (!iface.isNullOrBlank() && !iface.startsWith("clat")) {
+            val rx = TrafficStats.getRxBytes(iface)
+            val tx = TrafficStats.getTxBytes(iface)
+            if (rx >= 0L && tx >= 0L) return rx to tx
+        }
+        return TrafficStats.getTotalRxBytes().coerceAtLeast(0L) to TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+    }
+
+    private var lastRxBytes: Long = readCounters().first
+    private var lastTxBytes: Long = readCounters().second
     private var lastSampleTimeMs: Long = SystemClock.elapsedRealtime()
 
     fun sample(): NetworkSnapshot {
         val nowMs = SystemClock.elapsedRealtime()
-        val currentRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-        val currentTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+        val (currentRx, currentTx) = readCounters()
         val elapsedMs = (nowMs - lastSampleTimeMs).coerceAtLeast(1L)
 
         val rxSpeed = ((currentRx - lastRxBytes).coerceAtLeast(0L) * 1000L) / elapsedMs
@@ -61,9 +71,10 @@ class NetworkTelemetry(private val context: Context) {
         val start = end - 24L * 60L * 60L * 1000L
         val nsm = context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
 
+        val hasTelephony = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
         val wifiTotal = queryBucketTotal(nsm, ConnectivityManager.TYPE_WIFI, start, end)
-        val mobileTotal = queryBucketTotal(nsm, ConnectivityManager.TYPE_MOBILE, start, end)
-        val topApps = queryTopApps(nsm, start, end)
+        val mobileTotal = if (hasTelephony) queryBucketTotal(nsm, ConnectivityManager.TYPE_MOBILE, start, end) else 0L
+        val topApps = queryTopApps(nsm, start, end, hasTelephony)
 
         return NetworkSnapshot(
             rxBytesPerSec = rxSpeed,
@@ -93,12 +104,19 @@ class NetworkTelemetry(private val context: Context) {
     private fun queryTopApps(
         nsm: NetworkStatsManager,
         start: Long,
-        end: Long
+        end: Long,
+        hasTelephony: Boolean
     ): List<AppNetworkUsage> {
         val uidTotals = mutableMapOf<Int, LongArray>() // [rx, tx, fg, bg]
-        listOf(ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_MOBILE).forEach { type ->
+        val types = if (hasTelephony) {
+            listOf(ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_MOBILE)
+        } else {
+            listOf(ConnectivityManager.TYPE_WIFI)
+        }
+        types.forEach { type ->
+            var stats: NetworkStats? = null
             try {
-                val stats: NetworkStats = nsm.querySummary(type, null, start, end)
+                stats = nsm.querySummary(type, null, start, end)
                 val bucket = NetworkStats.Bucket()
                 while (stats.hasNextBucket()) {
                     stats.getNextBucket(bucket)
@@ -112,17 +130,24 @@ class NetworkTelemetry(private val context: Context) {
                         arr[3] += sum
                     }
                 }
-                stats.close()
             } catch (_: Exception) {
                 // Ignore unavailable network type
+            } finally {
+                runCatching { stats?.close() }
             }
         }
 
         val pm = context.packageManager
         return uidTotals.entries
             .map { (uid, arr) ->
-                val pkg = pm.getPackagesForUid(uid)?.firstOrNull() ?: "uid:$uid"
-                val label = resolveAppName(pm, pkg)
+                val (pkg, label) = when (uid) {
+                    NetworkStats.Bucket.UID_REMOVED -> "uid:removed" to "Removed Apps"
+                    NetworkStats.Bucket.UID_TETHERING -> "uid:tethering" to "Hotspot / Tethering"
+                    else -> {
+                        val p = pm.getPackagesForUid(uid)?.firstOrNull() ?: "uid:$uid"
+                        p to resolveAppName(pm, p)
+                    }
+                }
                 AppNetworkUsage(pkg, label, arr[0], arr[1], arr[2], arr[3])
             }
             .filter { it.totalBytes > 0L }

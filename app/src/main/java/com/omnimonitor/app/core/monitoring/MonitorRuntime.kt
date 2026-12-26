@@ -72,11 +72,7 @@ class MonitorRuntime(private val context: Context) {
 
     fun stopForegroundMonitor() {
         try {
-            context.startService(
-                Intent(context, LiveMonitorService::class.java).apply {
-                    action = LiveMonitorService.ACTION_STOP
-                }
-            )
+            context.stopService(Intent(context, LiveMonitorService::class.java))
         } catch (_: Exception) {
         }
     }

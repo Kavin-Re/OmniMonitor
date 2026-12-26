@@ -1,8 +1,11 @@
 package com.omnimonitor.app.core.monitoring
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
@@ -11,6 +14,8 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,6 +40,23 @@ class FloatingHudService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm?.getNotificationChannel("omnimonitor_hud") == null) {
+            nm?.createNotificationChannel(
+                NotificationChannel("omnimonitor_hud", "Floating Telemetry HUD", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val notif = NotificationCompat.Builder(this, "omnimonitor_hud")
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle("OmniMonitor 1Hz HUD")
+            .setContentText("Overlay active")
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else 0
+        ServiceCompat.startForeground(this, 4203, notif, fgsType)
         if (hudView == null) {
             attachOverlay()
         }

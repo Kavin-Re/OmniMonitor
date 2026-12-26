@@ -50,7 +50,12 @@ class LiveMonitorService : Service() {
     override fun onCreate() {
         super.onCreate()
         runCatching {
-            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
         }
     }
 
@@ -105,8 +110,11 @@ class LiveMonitorService : Service() {
             }
         }
         networkCallback = null
-        runCatching { activeSseConn?.disconnect() }
+        val sseToClose = activeSseConn
         activeSseConn = null
+        if (sseToClose != null) {
+            CoroutineScope(Dispatchers.IO).launch { runCatching { sseToClose.disconnect() } }
+        }
         sseJob?.cancel()
         _isRunning.value = false
         p2pManager?.stopDiscovery()
@@ -125,7 +133,10 @@ class LiveMonitorService : Service() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Live Telemetry Monitor", NotificationManager.IMPORTANCE_LOW)
         )
-        startForeground(NOTIF_ID, buildNotification("Starting live telemetry..."))
+        val fgsType = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else 0
+        androidx.core.app.ServiceCompat.startForeground(this, NOTIF_ID, buildNotification("Starting live telemetry..."), fgsType)
     }
 
     private fun startSseLoop() {

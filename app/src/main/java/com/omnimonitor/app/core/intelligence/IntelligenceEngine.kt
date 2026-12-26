@@ -52,7 +52,7 @@ object IntelligenceEngine {
         }
 
         // #101 Thermal-Battery Watch
-        if (state.battery.temperatureCelsius >= 40f || state.battery.thermalStatus != "Nominal") {
+        if (state.battery.temperatureCelsius >= 40f || state.battery.thermalStatus !in setOf("Nominal", "Light")) {
             add("#101", "Thermal Elevation", "WARN", "${state.battery.temperatureCelsius}°C (${state.battery.thermalStatus})", 10)
         }
         // #102 Slow Charger Check
@@ -162,11 +162,13 @@ object IntelligenceEngine {
             add("#122", "High Notification Volume", "INFO", "${state.notifications.size} notifications captured in buffer")
         }
         // #123 Weak Wi-Fi Signal
-        if (state.radio.wifiRssiDbm in -120..-82) {
+        if (state.radio.activeTransport.contains("Wi-Fi", ignoreCase = true) && state.radio.wifiRssiDbm in -120..-82) {
             add("#123", "Weak Wi-Fi Signal", "WARN", "${state.radio.wifiRssiDbm} dBm increases radio battery drain", 5)
         }
         // #124 Private DNS Off/Disabled
-        if (state.linkAndInterfaces.privateDnsServer.equals("Off", ignoreCase = true)) {
+        if (!state.radio.activeTransport.equals("Offline", ignoreCase = true) &&
+            state.linkAndInterfaces.privateDnsServer.equals("Off", ignoreCase = true)
+        ) {
             add("#124", "Private DNS Disabled", "INFO", "DNS queries are unencrypted on current network")
         }
         // #125 Active Firewall / DNS Blocklist

@@ -63,12 +63,13 @@ class CpuRamTelemetry(private val context: Context) {
             val idle = values.getOrElse(3) { 0L } + values.getOrElse(4) { 0L }
             val total = values.sum()
 
+            val isFirstSample = prevTotal == 0L
             val diffIdle = idle - prevIdle
             val diffTotal = total - prevTotal
             prevIdle = idle
             prevTotal = total
 
-            if (diffTotal <= 0L) 0f
+            if (isFirstSample || diffTotal <= 0L) null
             else (((diffTotal - diffIdle).toFloat() / diffTotal.toFloat()) * 100f).coerceIn(0f, 100f)
         } catch (_: Exception) {
             procStatDenied = true

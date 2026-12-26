@@ -35,7 +35,7 @@ class Batch5DepthWorkstationUxTest {
             battery = BatterySnapshot(temperatureCelsius = 43.0f),
             wakeCoincidencesCount = 12,
             storage = StorageSnapshot(totalBytes = 100_000L, freeBytes = 5_000L),
-            radio = RadioSnapshot(wifiRssiDbm = -88),
+            radio = RadioSnapshot(activeTransport = "Wi-Fi", wifiRssiDbm = -88),
             linkAndInterfaces = LinkAndInterfaceSnapshot(privateDnsServer = "Off")
         )
         val report = IntelligenceEngine.evaluate(state)

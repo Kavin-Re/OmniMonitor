@@ -123,7 +123,12 @@
         <!-- Floating 1Hz HUD Overlay -->
         <service
             android:name=".core.monitoring.FloatingHudService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating_1hz_telemetry_hud" />
+        </service>
 
         <!-- Lockout Quick Settings Tile -->
         <service

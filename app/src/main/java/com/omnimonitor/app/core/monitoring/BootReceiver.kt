@@ -32,6 +32,10 @@ class BootReceiver : BroadcastReceiver() {
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
+                    val db = com.omnimonitor.app.core.database.AppDatabase.getInstance(appCtx)
+                    runCatching {
+                        TelemetryIngestion(appCtx, db).recordBootSessionIfNeeded()
+                    }
                     if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
                         com.omnimonitor.app.feature.lockout.OtaUpdateManager.onPackageReplacedCleanup(appCtx)
                     }

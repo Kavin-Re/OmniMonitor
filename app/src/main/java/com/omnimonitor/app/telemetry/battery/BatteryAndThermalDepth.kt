@@ -35,8 +35,10 @@ object BatteryAndThermalDepth {
             val prev = sorted[i - 1]
             val curr = sorted[i]
             val dtHours = (curr.elapsedMs - prev.elapsedMs).coerceAtLeast(0L) / 3_600_000.0
-            val p1Mw = (prev.voltageMv * kotlin.math.abs(prev.currentUa)) / 1_000_000.0
-            val p2Mw = (curr.voltageMv * kotlin.math.abs(curr.currentUa)) / 1_000_000.0
+            val i1 = if (prev.currentUa == Int.MIN_VALUE.toLong() || prev.currentUa == Long.MIN_VALUE) 0L else kotlin.math.abs(prev.currentUa)
+            val i2 = if (curr.currentUa == Int.MIN_VALUE.toLong() || curr.currentUa == Long.MIN_VALUE) 0L else kotlin.math.abs(curr.currentUa)
+            val p1Mw = (prev.voltageMv * i1) / 1_000_000.0
+            val p2Mw = (curr.voltageMv * i2) / 1_000_000.0
             totalMwh += ((p1Mw + p2Mw) * 0.5) * dtHours
         }
         return totalMwh
@@ -50,7 +52,7 @@ object BatteryAndThermalDepth {
         if (sample.tempDeciC >= 410) {
             return ChargePhase.THERMAL_THROTTLE
         }
-        if (sample.levelPercent >= 80 && kotlin.math.abs(sample.currentUa) < 1_000_000L) {
+        if (sample.levelPercent >= 80 && sample.currentUa != Int.MIN_VALUE.toLong() && sample.currentUa != Long.MIN_VALUE && kotlin.math.abs(sample.currentUa) < 1_000_000L) {
             return ChargePhase.CV_TAPER
         }
         return ChargePhase.CONSTANT_CURRENT

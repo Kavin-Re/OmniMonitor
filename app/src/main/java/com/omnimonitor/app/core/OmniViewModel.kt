@@ -411,7 +411,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             val powerSample = com.omnimonitor.app.telemetry.battery.PowerSample(
                 elapsedMs = System.currentTimeMillis(),
                 voltageMv = currentSnapshot.battery.voltageMv,
-                currentUa = currentSnapshot.battery.currentMicroAmps.toLong(),
+                currentUa = currentSnapshot.battery.currentMicroAmps?.toLong() ?: 0L,
                 levelPercent = currentSnapshot.battery.levelPercent,
                 tempDeciC = (currentSnapshot.battery.temperatureCelsius * 10).toInt()
             )

@@ -55,8 +55,8 @@ object ApiCapabilityChecker {
         items += ApiDiagnosticItem(
             name = "Battery Current (uA)",
             category = "Battery",
-            state = if (currentUa != Int.MIN_VALUE && currentUa != 0) CapabilityState.AVAILABLE else CapabilityState.RESTRICTED,
-            detail = if (currentUa != Int.MIN_VALUE) "Live reading: ${currentUa} uA" else "Hardware current property unsupported"
+            state = if (currentUa != Int.MIN_VALUE) CapabilityState.AVAILABLE else CapabilityState.RESTRICTED,
+            detail = if (currentUa != Int.MIN_VALUE) "Live reading: $currentUa uA" else "Hardware current property unsupported"
         )
 
         // 5. CPU Standard Mode
@@ -116,6 +116,15 @@ object ApiCapabilityChecker {
                 detail = "Requires Usage Access to query NetworkStatsManager"
             )
         }
+        val hasTelephony = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY)
+        if (!hasTelephony) {
+            return ApiDiagnosticItem(
+                name = "UID_TETHERING Accounting",
+                category = "Hotspot & Data",
+                state = CapabilityState.AVAILABLE,
+                detail = "Wi-Fi-only device (cellular tethering N/A)"
+            )
+        }
         return try {
             val nsm = context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
             val end = System.currentTimeMillis()
@@ -123,20 +132,23 @@ object ApiCapabilityChecker {
             val stats = nsm.querySummary(ConnectivityManager.TYPE_MOBILE, null, start, end)
             var foundTetherBucket = false
             var tetherBytes = 0L
-            val bucket = NetworkStats.Bucket()
-            while (stats.hasNextBucket()) {
-                stats.getNextBucket(bucket)
-                if (bucket.uid == NetworkStats.Bucket.UID_TETHERING) {
-                    foundTetherBucket = true
-                    tetherBytes += bucket.rxBytes + bucket.txBytes
+            try {
+                val bucket = NetworkStats.Bucket()
+                while (stats.hasNextBucket()) {
+                    stats.getNextBucket(bucket)
+                    if (bucket.uid == NetworkStats.Bucket.UID_TETHERING) {
+                        foundTetherBucket = true
+                        tetherBytes += bucket.rxBytes + bucket.txBytes
+                    }
                 }
+            } finally {
+                stats.close()
             }
-            stats.close()
             ApiDiagnosticItem(
                 name = "UID_TETHERING Accounting",
                 category = "Hotspot & Data",
-                state = if (foundTetherBucket) CapabilityState.AVAILABLE else CapabilityState.RESTRICTED,
-                detail = if (foundTetherBucket) "Tethering bucket readable ($tetherBytes B in 24h)" else "No tethering bucket exposed on this device/24h window"
+                state = CapabilityState.AVAILABLE,
+                detail = if (foundTetherBucket) "Tethering bucket readable ($tetherBytes B in 24h)" else "No active tethering in 24h window"
             )
         } catch (e: Exception) {
             ApiDiagnosticItem(

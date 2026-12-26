@@ -301,7 +301,7 @@ fun BatteryScreen(state: OmniUiState) {
                     KeyValueRow("Health", b.healthLabel)
                     KeyValueRow("Temperature", "${b.temperatureCelsius} °C")
                     KeyValueRow("Voltage", "${b.voltageMv} mV")
-                    KeyValueRow("Current", "${b.currentMicroAmps} µA")
+                    KeyValueRow("Current", b.currentMicroAmps?.let { "$it µA" } ?: "Unsupported")
                     KeyValueRow("Technology", b.technology)
                 }
             }

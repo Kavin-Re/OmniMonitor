@@ -11,7 +11,7 @@ data class BatterySnapshot(
     val levelPercent: Int = 0,
     val temperatureCelsius: Float = 0f,
     val voltageMv: Int = 0,
-    val currentMicroAmps: Int = 0,
+    val currentMicroAmps: Int? = null,
     val powerWatts: Float = 0f,
     val chargerQuality: String = "N/A",
     val thermalStatus: String = "Nominal",
@@ -44,8 +44,8 @@ class BatteryTelemetry(private val context: Context) {
         }
 
         // Calibrate sign: some OEMs (e.g. Motorola Moto G34) report negative uA while charging.
-        val currentNow = if (rawCurrent == Int.MIN_VALUE) {
-            Int.MIN_VALUE
+        val currentNow: Int? = if (rawCurrent == Int.MIN_VALUE) {
+            null
         } else if (status == "Charging" && rawCurrent < 0) {
             -rawCurrent
         } else if (status == "Discharging" && rawCurrent > 0) {
@@ -64,7 +64,7 @@ class BatteryTelemetry(private val context: Context) {
         }
 
         // P(W) = V(mV) * I(uA) / 10^9
-        val watts = if (currentNow != Int.MIN_VALUE && voltage > 0) {
+        val watts = if (currentNow != null && voltage > 0) {
             (voltage.toDouble() * currentNow.toDouble() / 1_000_000_000.0).toFloat()
         } else 0f
 

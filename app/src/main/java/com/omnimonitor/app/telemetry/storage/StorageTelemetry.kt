@@ -41,7 +41,8 @@ data class StorageSnapshot(
     val usedBytes: Long = 0L,
     val topDirectories: List<StorageNode> = emptyList(),
     val mediaBreakdown: MediaCategoryBreakdown = MediaCategoryBreakdown(),
-    val topApps: List<AppStorageEntry> = emptyList()
+    val topApps: List<AppStorageEntry> = emptyList(),
+    val hasMediaPermission: Boolean = false
 )
 
 class StorageTelemetry(private val context: Context) {
@@ -76,7 +77,8 @@ class StorageTelemetry(private val context: Context) {
             freeBytes = free,
             usedBytes = used,
             topDirectories = children,
-            mediaBreakdown = media
+            mediaBreakdown = media,
+            hasMediaPermission = PermissionChecker.hasMediaReadPermission(context)
         )
     }
 
