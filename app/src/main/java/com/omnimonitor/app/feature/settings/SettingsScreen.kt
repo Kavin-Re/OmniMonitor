@@ -66,6 +66,7 @@ fun SettingsScreen(
     onSelectAppExperienceMode: (AppExperienceMode) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var backupPassphrase by remember { mutableStateOf("") }
     var backupStatus by remember { mutableStateOf<String?>(null) }
@@ -309,11 +310,17 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Automation Broadcast Contract", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                if (autoEnabled && autoToken != null) "Token: ${autoToken!!.take(12)}…"
+                                if (autoEnabled && autoToken != null) "Token (48-char): ${autoToken!!}"
                                 else "Disabled by default (requires extra_token)",
                                 style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (autoEnabled && autoToken != null) {
+                                OutlinedButton(onClick = {
+                                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(autoToken!!))
+                                }) { Text("Copy Automation Token") }
+                            }
                         }
                         Switch(
                             checked = autoEnabled,
@@ -465,10 +472,13 @@ fun SettingsScreen(
                     )
                     if (webCompanion.isRunning) {
                         Text(
-                            text = "Bearer: ${webCompanion.ephemeralToken.take(16)}... (256-bit ephemeral)",
+                            text = "Bearer (64-char): ${webCompanion.ephemeralToken}",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace
                         )
+                        OutlinedButton(onClick = {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(webCompanion.ephemeralToken))
+                        }) { Text("Copy Bearer Token") }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Button(onClick = { onToggleWebCompanion(false) }) {
@@ -610,6 +620,9 @@ fun SettingsScreen(
                             scope.launch {
                                 val res = withContext(Dispatchers.IO) {
                                     runCatching {
+                                        com.omnimonitor.app.core.database.AppDatabase.getInstance(context)
+                                            .openHelper.writableDatabase
+                                            .query("PRAGMA wal_checkpoint(TRUNCATE)").close()
                                         val dbFile = context.getDatabasePath("omnimonitor.db")
                                         val outFile = File(context.filesDir, "omnimonitor_backup.ombk")
                                         dbFile.inputStream().use { ins ->

@@ -876,3 +876,10 @@ PENDING DEVICE VERIFY:
 - Added `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` to `AndroidManifest.xml` and exempted OmniMonitor's own notification settings in `ChildModePolicy`.
 - Hardened `ReinstallGuard` & `BootReceiver` (reset `pkg_seq` on null/boot, include Shared Mode + `reconcileChangedPackages` on boot, trigger Device Owner + T1 relocks on reinstall, factor grace/borrow/schedule/cooldown/PASS in `evaluateReinstall`).
 - Added `Batch2PolicyAndReinstallTest.kt` and verified `./gradlew testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 124. Batch 3 — 2-Phone Sync, Workstation & Core Telemetry (P1 Fixes)
+- Updated `TimeRequestActionReceiver` to use `goAsync()` + direct Wi-Fi/BLE/Relay dispatch without background `startForegroundService`.
+- Fixed `BleP2pSyncManager` so `P2pSyncQueue` is only cleared after `CHAR_RX_UUID` read drains, separated `RemoteRelayClient` `p2c`/`c2p` topics + bounded full-stream read, reset sequence counters on `OMNI_PAIR1`, and deduplicated `OMNI_REQ1` notifications by sequence.
+- Added full copyable WebCompanion (64-char) & Automation (48-char) tokens and `PRAGMA wal_checkpoint(TRUNCATE)` before encrypted backup in `SettingsScreen`, and caught `BindException` in `WebCompanionServer.start()`.
+- Fixed `IntelligenceEngine` `#110`/`#112`/`#113` routing & `#111` `WARN` severity, re-evaluated `IntelligenceEngine` in `OmniViewModel.startLiveTelemetry()`, rate-limited `signal_deadzones` inserts to >=60s, and fixed `MonitoringCoordinator` cycle quota check + `NetworkStats.close()` in `finally` + distinct notification IDs.
+- Added `Batch3SyncAndTelemetryTest.kt` and verified `./gradlew testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).

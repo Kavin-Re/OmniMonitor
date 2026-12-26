@@ -35,7 +35,11 @@ class WebCompanionServer(
         val token = generate256BitToken()
         // Never serve plaintext HTTP on 0.0.0.0; always bind strictly to loopback 127.0.0.1
         val host = "127.0.0.1"
-        val socket = ServerSocket(port, 16, InetAddress.getByName(host))
+        val socket = try {
+            ServerSocket(port, 16, InetAddress.getByName(host))
+        } catch (_: Exception) {
+            return WebCompanionState(isRunning = false, bindHost = host, port = port, ephemeralToken = "")
+        }
         serverSocket = socket
 
         acceptJob = scope.launch {

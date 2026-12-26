@@ -38,12 +38,18 @@ object RemoteRelayClient {
         }
     }
 
-    fun deriveTopicName(secretBytes: ByteArray, pairId: String): String {
+    fun deriveTopicName(secretBytes: ByteArray, pairId: String, direction: String = "shared"): String {
         val hash = MessageDigest.getInstance("SHA-256")
-            .digest(("RELAY_TOPIC|$pairId|").toByteArray() + secretBytes)
+            .digest(("RELAY_TOPIC|$pairId|$direction|").toByteArray() + secretBytes)
             .joinToString("") { "%02x".format(it) }
         return "omni-${hash.take(20)}"
     }
+
+    private fun publishDirection(context: Context): String =
+        if (ParentCommandEngine.getRole(context) == DeviceRole.ADULT_PARENT) "p2c" else "c2p"
+
+    private fun pollDirection(context: Context): String =
+        if (ParentCommandEngine.getRole(context) == DeviceRole.ADULT_PARENT) "c2p" else "p2c"
 
     fun encryptPayload(secretBytes: ByteArray, plainToken: String): String {
         val keyBytes = MessageDigest.getInstance("SHA-256").digest(("RELAY_KEY|").toByteArray() + secretBytes)
@@ -76,7 +82,7 @@ object RemoteRelayClient {
         val secretBytes = TotpEngine.decodeBase32(b32)
         if (secretBytes.isEmpty()) return false
         val pairId = ParentCommandEngine.getPairId(context)
-        val topic = deriveTopicName(secretBytes, pairId)
+        val topic = deriveTopicName(secretBytes, pairId, publishDirection(context))
         val body = encryptPayload(secretBytes, plainToken)
         return runCatching {
             val url = URL("${getRelayBaseUrl(context)}/$topic")
@@ -100,7 +106,7 @@ object RemoteRelayClient {
         val secretBytes = TotpEngine.decodeBase32(b32)
         if (secretBytes.isEmpty()) return emptyList()
         val pairId = ParentCommandEngine.getPairId(context)
-        val topic = deriveTopicName(secretBytes, pairId)
+        val topic = deriveTopicName(secretBytes, pairId, pollDirection(context))
         return runCatching {
             val url = URL("${getRelayBaseUrl(context)}/$topic/raw?poll=1&since=10m")
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -113,9 +119,14 @@ object RemoteRelayClient {
                 return emptyList()
             }
             val text = conn.inputStream.bufferedReader().use { reader ->
-                val buf = CharArray(65_536)
-                val n = reader.read(buf)
-                if (n > 0) String(buf, 0, n) else ""
+                val sb = StringBuilder()
+                val buf = CharArray(4096)
+                while (sb.length < 65_536) {
+                    val n = reader.read(buf, 0, minOf(buf.size, 65_536 - sb.length))
+                    if (n <= 0) break
+                    sb.append(buf, 0, n)
+                }
+                sb.toString()
             }
             conn.disconnect()
             text.lines().mapNotNull { line ->

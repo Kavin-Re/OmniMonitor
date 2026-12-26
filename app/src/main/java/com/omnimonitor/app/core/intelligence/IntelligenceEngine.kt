@@ -29,8 +29,10 @@ object IntelligenceEngine {
         "#106" -> NextBestAction("Clean Storage", "storage", "Low headroom can slow down app installs & updates.")
         "#107" -> NextBestAction("Audit Privacy", "privacy", "Review permissions on sideloaded apps.")
         "#108", "#109" -> NextBestAction("Inspect Timeline", "timeline", "Check what woke the device or spiked activity.")
-        "#110", "#111" -> NextBestAction("Check Signal", "radio", "Review handoffs, DNS latency, and link quality.")
-        "#112", "#113" -> NextBestAction("Open Focus Guard", "lockout", "Protect focus or review active guard rules.")
+        "#110" -> NextBestAction("Open Settings", "settings", "Review capability gaps and permissions.")
+        "#111" -> NextBestAction("Check Signal", "radio", "Review handoffs, DNS latency, and link quality.")
+        "#112" -> NextBestAction("Check Memory", "cpu_ram", "Close heavy background apps to free RAM.")
+        "#113" -> NextBestAction("Inspect Timeline", "timeline", "Review your overall daily device health.")
         else -> NextBestAction("Inspect Timeline", "timeline", "Review recent device events.")
     }
     fun evaluate(state: OmniUiState, nowUtc: Long = TimeUtils.nowUtcMs(), bootId: String = TimeUtils.bootId()): IntelligenceReport {
@@ -96,7 +98,7 @@ object IntelligenceEngine {
         }
         // #111 Network Health Watch
         if (state.radio.internetHealth.summary.startsWith("Failed") || state.radio.internetHealth.summary.startsWith("Degraded")) {
-            add("#111", "Internet Health Degraded", "ALERT", state.radio.internetHealth.summary, 12)
+            add("#111", "Internet Health Degraded", "WARN", state.radio.internetHealth.summary, 12)
         }
         // #112 RAM Pressure Watch
         val ramPct = if (state.cpuRam.totalRamBytes > 0L) {

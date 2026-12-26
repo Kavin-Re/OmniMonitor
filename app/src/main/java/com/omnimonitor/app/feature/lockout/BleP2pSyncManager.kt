@@ -189,7 +189,6 @@ class BleP2pSyncManager(private val context: Context) {
                                 val replyChunks = BleChunkCodec.encodeChunks(reply.toByteArray(Charsets.UTF_8))
                                 val q = ArrayDeque<ByteArray>().apply { addAll(replyChunks) }
                                 serverReplyQueues[device.address] = q
-                                P2pSyncQueue.clear(context)
                             }
                         }
                     }
@@ -205,9 +204,12 @@ class BleP2pSyncManager(private val context: Context) {
                     characteristic: BluetoothGattCharacteristic
                 ) {
                     if (characteristic.uuid == CHAR_RX_UUID) {
-                        val nextChunk = serverReplyQueues[device.address]?.let { q ->
-                            if (q.isEmpty()) ByteArray(0) else q.removeFirst()
-                        } ?: ByteArray(0)
+                        val q = serverReplyQueues[device.address]
+                        val nextChunk = if (q == null || q.isEmpty()) ByteArray(0) else q.removeFirst()
+                        if (q != null && q.isEmpty()) {
+                            P2pSyncQueue.clear(context)
+                            serverReplyQueues.remove(device.address)
+                        }
                         gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, nextChunk)
                     } else {
                         gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)

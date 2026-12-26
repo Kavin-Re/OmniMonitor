@@ -169,6 +169,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
 
     private var selectedTimelineHours = 6
     private var lastPersistenceTick = 0L
+    private var lastDeadzoneInsertMs = 0L
     private var lastObservedTransport: String? = null
     private var activeChargeSessionId: Long? = null
     private var lastChargingState: Boolean? = null
@@ -445,10 +446,13 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                if (radio.activeTransport == "Offline" || (radio.activeTransport == "Wi-Fi" && radio.wifiRssiDbm in -119..-85)) {
+                val now = TimeUtils.nowUtcMs()
+                val isDeadzone = radio.activeTransport == "Offline" || (radio.activeTransport == "Wi-Fi" && radio.wifiRssiDbm in -119..-85)
+                if (isDeadzone && now - lastDeadzoneInsertMs >= 60_000L) {
+                    lastDeadzoneInsertMs = now
                     db.sprint0Dao().insertDeadzone(
                         SignalDeadzoneEntity(
-                            timestampUtc = TimeUtils.nowUtcMs(),
+                            timestampUtc = now,
                             transport = radio.activeTransport,
                             rssiDbm = radio.wifiRssiDbm,
                             detail = "Weak/Offline signal",
@@ -457,7 +461,6 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val now = TimeUtils.nowUtcMs()
                 if (now - lastPersistenceTick >= 30_000L) {
                     lastPersistenceTick = now
                     timelineRepo.recordBatterySample(
@@ -496,7 +499,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                 } else 0f
 
                 _uiState.update {
-                    it.copy(
+                    val updated = it.copy(
                         capabilities = PermissionChecker.inspect(context),
                         network = net,
                         cpuRam = cpuRam,
@@ -508,6 +511,8 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                         radio = radio,
                         hotspot = hotspot
                     )
+                    val report = IntelligenceEngine.evaluate(updated)
+                    updated.copy(healthScore = report.healthScore, intelligenceInsights = report.insights)
                 }
                 delay(1500L)
             }

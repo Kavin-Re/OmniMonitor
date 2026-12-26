@@ -110,29 +110,50 @@ class MonitoringCoordinator(
         if (levelPercent >= 80 && !notified80PercentCharge) {
             notified80PercentCharge = true
             postQuotaNotification(
-                "Battery Reached $levelPercent%",
-                "Consider unplugging at 80% to reduce long-term battery wear."
+                title = "Battery Reached $levelPercent%",
+                message = "Consider unplugging at 80% to reduce long-term battery wear.",
+                notifId = 9001
             )
         }
     }
 
-    suspend fun checkDataPlanAlerts(mobileBytesUsed: Long) {
+    suspend fun checkDataPlanAlerts(mobileBytesUsed24h: Long) {
         val plan = prefs.settings.first()
         val quotaBytes = plan.mobileQuotaMb * 1024L * 1024L
         if (quotaBytes <= 0L) return
-        val pct = ((mobileBytesUsed * 100L) / quotaBytes).toInt()
+        val cycleUsed = queryMobileBytesSinceCycleStart(plan.billingCycleStartDay) ?: mobileBytesUsed24h
+        val pct = ((cycleUsed * 100L) / quotaBytes).toInt()
 
         if (pct >= 100 && plan.warnAt100Percent && plan.lastWarnedCyclePercent < 100) {
-            postQuotaNotification("Mobile Data Limit Reached (100%)", "You have reached your ${plan.mobileQuotaMb} MB quota.")
+            postQuotaNotification("Mobile Data Limit Reached (100%)", "You have reached your ${plan.mobileQuotaMb} MB cycle quota.", notifId = 9002)
             prefs.setLastWarnedPercent(100)
         } else if (pct >= 80 && plan.warnAt80Percent && plan.lastWarnedCyclePercent < 80) {
-            postQuotaNotification("Mobile Data Warning (80%)", "You have used $pct% of your ${plan.mobileQuotaMb} MB quota.")
+            postQuotaNotification("Mobile Data Warning (80%)", "You have used $pct% of your ${plan.mobileQuotaMb} MB cycle quota.", notifId = 9002)
             prefs.setLastWarnedPercent(80)
         }
     }
 
-    private fun postQuotaNotification(title: String, message: String) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private fun queryMobileBytesSinceCycleStart(cycleDay: Int): Long? {
+        if (!PermissionChecker.hasUsageStatsPermission(context)) return null
+        return try {
+            val nsm = context.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager ?: return null
+            val now = java.time.ZonedDateTime.now()
+            val safeDay = cycleDay.coerceIn(1, 28)
+            val startZdt = if (now.dayOfMonth >= safeDay) {
+                now.withDayOfMonth(safeDay).toLocalDate().atStartOfDay(now.zone)
+            } else {
+                now.minusMonths(1).withDayOfMonth(safeDay).toLocalDate().atStartOfDay(now.zone)
+            }
+            @Suppress("DEPRECATION")
+            val bucket = nsm.querySummaryForDevice(ConnectivityManager.TYPE_MOBILE, null, startZdt.toInstant().toEpochMilli(), System.currentTimeMillis())
+            bucket.rxBytes + bucket.txBytes
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun postQuotaNotification(title: String, message: String, notifId: Int) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channelId = "omnimonitor_alerts"
         val channel = NotificationChannel(channelId, "Data Plan Alerts", NotificationManager.IMPORTANCE_DEFAULT)
         nm.createNotificationChannel(channel)
@@ -143,7 +164,7 @@ class MonitoringCoordinator(
             .setContentText(message)
             .setAutoCancel(true)
             .build()
-        nm.notify(9001, notification)
+        nm.notify(notifId, notification)
     }
 
     private fun readWifiApEnabled(): Boolean? {
@@ -167,15 +188,18 @@ class MonitoringCoordinator(
             val stats = nsm.querySummary(ConnectivityManager.TYPE_MOBILE, null, start, end)
             var total = 0L
             var found = false
-            val bucket = NetworkStats.Bucket()
-            while (stats.hasNextBucket()) {
-                stats.getNextBucket(bucket)
-                if (bucket.uid == NetworkStats.Bucket.UID_TETHERING) {
-                    found = true
-                    total += bucket.rxBytes + bucket.txBytes
+            try {
+                val bucket = NetworkStats.Bucket()
+                while (stats.hasNextBucket()) {
+                    stats.getNextBucket(bucket)
+                    if (bucket.uid == NetworkStats.Bucket.UID_TETHERING) {
+                        found = true
+                        total += bucket.rxBytes + bucket.txBytes
+                    }
                 }
+            } finally {
+                stats.close()
             }
-            stats.close()
             if (found) total else null
         } catch (_: Exception) {
             null

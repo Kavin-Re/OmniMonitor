@@ -50,6 +50,8 @@ object QrPairingAndCommandHandler {
             ParentCommandEngine.setPairId(context, offer.pairId)
             ParentCommandEngine.setPeerCertFingerprint(context, offer.certFingerprintSha256)
             ParentCommandEngine.setPairedSecretBase32(context, offer.secretBase32)
+            ParentCommandEngine.setLastAcceptedChildSequence(context, 0L)
+            ParentCommandEngine.setLastAcceptedRequestSequence(context, 0L)
             // Zero-friction: also initialize Keystore-wrapped TOTP config + recovery codes if not already configured
             if (dao.getTotpConfig() == null) {
                 val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)

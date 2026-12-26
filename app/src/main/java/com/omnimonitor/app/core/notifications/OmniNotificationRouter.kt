@@ -112,12 +112,18 @@ object OmniNotificationRouter {
         return true
     }
 
+    private val seenRequestSeqs = mutableSetOf<Long>()
+
     fun postTimeRequestWithActions(
         context: Context,
         sequence: Long,
         requestedMinutes: Int,
         reason: String
     ): Boolean {
+        synchronized(seenRequestSeqs) {
+            if (!seenRequestSeqs.add(sequence)) return false
+            if (seenRequestSeqs.size > 256) seenRequestSeqs.clear()
+        }
         val dedupKey = "time_req_$sequence"
         if (!shouldNotify(dedupKey, 5_000L)) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
