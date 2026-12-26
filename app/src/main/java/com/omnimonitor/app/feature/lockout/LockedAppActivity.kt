@@ -278,10 +278,32 @@ class LockedAppActivity : ComponentActivity() {
                                     }
                                 } else {
                                     Text(
-                                        text = "Daily budget is at 0m. Only Adult Session (Quick PIN) is available.",
+                                        text = "Daily budget is at 0m. Start an Adult Session or unlock +15m with Quick PIN.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = sem.warning
                                     )
+                                    Spacer(Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            val res = ParentCommandEngine.verifyLocalParentPinWithGuard(applicationContext, adultPin)
+                                            if (res.authorized) {
+                                                scope.launch {
+                                                    val dao = AppDatabase.getInstance(applicationContext).lockDao()
+                                                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                                    val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "chooser_unlock")
+                                                    withContext(Dispatchers.IO) {
+                                                        dao.upsertTimer(pass)
+                                                        GameLockoutCoordinator.releaseAllLocks(applicationContext)
+                                                    }
+                                                    SharedAppSessionManager.startChildCountedSession(pkgName)
+                                                    finish()
+                                                }
+                                            } else {
+                                                chooserError = res.message.ifBlank { "Enter Quick PIN below to unlock +15m." }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Unlock +15m (Quick PIN)") }
                                 }
 
                                 Spacer(Modifier.height(12.dp))
@@ -410,7 +432,7 @@ class LockedAppActivity : ComponentActivity() {
                                     SegmentedOtpRow(
                                         code = totpCode,
                                         onCodeChange = { next ->
-                                            totpCode = next.filter { it.isDigit() }.take(6)
+                                            totpCode = next.filter { it.isDigit() }.take(8)
                                         }
                                     )
                                 } else {
@@ -458,7 +480,7 @@ class LockedAppActivity : ComponentActivity() {
                                                     val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "runtime")
                                                     withContext(Dispatchers.IO) {
                                                         dao.upsertTimer(pass)
-                                                        GameLockoutCoordinator.currentlyLockedPackages = emptySet()
+                                                        GameLockoutCoordinator.releaseAllLocks(applicationContext)
                                                         GameLockoutCoordinator.tickEnforcement(applicationContext)
                                                     }
                                                     finish()

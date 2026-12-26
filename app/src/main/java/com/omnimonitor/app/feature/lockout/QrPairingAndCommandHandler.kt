@@ -189,6 +189,7 @@ object QrPairingAndCommandHandler {
             ParentCommandType.GRANT_PASS -> {
                 val pass = TimedPassAndFriction.createTimedPass(rule.ruleId, cmd.valueMinutes, nowUtcMs, "parent_qr")
                 dao.upsertTimer(pass)
+                GameLockoutCoordinator.releaseAllLocks(context)
                 "Granted +${cmd.valueMinutes}m pass by Parent."
             }
             ParentCommandType.SET_BUDGET -> {
@@ -198,6 +199,7 @@ object QrPairingAndCommandHandler {
             }
             ParentCommandType.UNLOCK_ALL -> {
                 dao.upsertRule(rule.copy(enabled = false, updatedAtUtc = nowUtcMs))
+                GameLockoutCoordinator.releaseAllLocks(context)
                 "Focus guard paused by Parent."
             }
             ParentCommandType.SET_HOLIDAY_GRACE -> {

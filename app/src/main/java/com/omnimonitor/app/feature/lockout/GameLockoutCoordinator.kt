@@ -177,14 +177,15 @@ object GameLockoutCoordinator {
         includeYoutube: Boolean = true
     ) {
         activateChildProtectionDefaults(context, includeYoutube = includeYoutube)
-        if (includeSpotify) {
-            val installed = runCatching {
-                context.packageManager.getPackageInfo("com.spotify.music", 0)
-                true
-            }.getOrDefault(false)
-            if (installed) {
-                setAppPoolMembership(context, DEFAULT_GAMES_POOL_ID, "com.spotify.music", included = true)
-            }
+        if (!includeYoutube) {
+            setAppPoolMembership(context, DEFAULT_GAMES_POOL_ID, "com.google.android.youtube", included = false)
+        }
+        val spotifyInstalled = runCatching {
+            context.packageManager.getPackageInfo("com.spotify.music", 0)
+            true
+        }.getOrDefault(false)
+        if (spotifyInstalled || !includeSpotify) {
+            setAppPoolMembership(context, DEFAULT_GAMES_POOL_ID, "com.spotify.music", included = includeSpotify)
         }
     }
 
@@ -466,8 +467,8 @@ object GameLockoutCoordinator {
                                 putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, zeroBudget)
                             }
                             runCatching { context.startActivity(chooserIntent) }
+                            continue
                         }
-                        continue
                     }
                     SharedGateDecision.ALLOW_CHILD_COUNTED,
                     SharedGateDecision.NOT_SHARED -> Unit
@@ -494,7 +495,9 @@ object GameLockoutCoordinator {
                 lastGameActiveElapsedMs = nowElapsed
                 continuousSessionMs = if (tickResult.resetContinuousSession) 0L else continuousSessionMs + deltaMs
                 val updated = LockPolicyEngine.addUnionPoolDelta(currentUsage, rule.ruleId, cycleKey, deltaMs, nowUtc)
-                val withGraceFlag = if (tickResult.action == EnforcementAction.SAVE_GRACE_ACTIVE) {
+                val withGraceFlag = if (tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
+                    updated.usedMs >= effectiveRule.dailyBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS
+                ) {
                     updated.copy(saveGraceUsed = true)
                 } else updated
                 dao.upsertPoolUsage(withGraceFlag)
@@ -550,6 +553,10 @@ object GameLockoutCoordinator {
             val launchBurstTriggered = if (foregroundPkg != null && foregroundPkg != lastObservedForegroundPkg && foregroundPkg in members) {
                 ScheduleAndBurstEngine.recordLaunchAndCheckBurst(foregroundPkg, nowElapsed)
             } else false
+            if (launchBurstTriggered) {
+                val burstRule = if (effectiveRule.cooldownMinutes > 0) effectiveRule else effectiveRule.copy(cooldownMinutes = 5)
+                persistCooldownTimer(dao, burstRule, nowUtc, nowElapsed)
+            }
 
             val isLocked = tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
                 tickResult.action == EnforcementAction.LOCKED_SESSION_COOLDOWN ||
@@ -646,6 +653,10 @@ object GameLockoutCoordinator {
                 executor = ShizukuShellExecutor
             )
             LockoutEnforcer.forceStopAfterGrace(dao, ruleId, packageName, userSerial, "runtime", ShizukuShellExecutor)
+            runCatching {
+                val uid = context.packageManager.getApplicationInfo(packageName, 0).uid
+                LockoutEnforcer.ignorePipWithJournal(dao, packageName, uid, priorMode = 0, executor = ShizukuShellExecutor)
+            }
             enforcementDetail = "T2_SHIZUKU_SUSPEND"
         } else if (Settings.canDrawOverlays(context)) {
             // T1 fallback: launch dedicated full-screen LockedAppActivity blocker
@@ -846,12 +857,15 @@ object GameLockoutCoordinator {
                     }
                     ParentCommandType.GRANT_PASS -> {
                         dao.upsertTimer(TimedPassAndFriction.createTimedPass(cmd.ruleId, cmd.valueMinutes, nowUtc, "parent_cmd"))
+                        releaseAllLocks(context)
                     }
                     ParentCommandType.LOCK_NOW -> {
                         val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
                         dao.upsertRule(rule.copy(dailyBudgetMs = 0L, enabled = true, updatedAtUtc = nowUtc))
                     }
                     ParentCommandType.UNLOCK_ALL -> {
+                        val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
+                        dao.upsertRule(rule.copy(enabled = false, updatedAtUtc = nowUtc))
                         releaseAllLocks(context)
                     }
                     ParentCommandType.SET_HOLIDAY_GRACE -> {
@@ -940,6 +954,7 @@ object GameLockoutCoordinator {
                 }
             }
             if (latestPkg != null) activeSet.add(latestPkg)
+            activeSet.addAll(UrlBarGamingWatcher.interactiveWindowPackages)
             latestPkg to activeSet.toSet()
         }.getOrDefault(null to emptySet())
     }

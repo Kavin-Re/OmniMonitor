@@ -32,6 +32,27 @@ object TotpVerificationService {
             }
             val cfg = dao.getTotpConfig()
             if (cfg == null || !cfg.enabled) {
+                val trimmed = candidate.trim()
+                if ('-' in trimmed || trimmed.length > 8) {
+                    val matched = dao.getUnusedRecoveryCodes().firstOrNull { TotpEngine.matchesRecoveryCode(trimmed, it) }
+                    if (matched != null) {
+                        dao.markRecoveryCodeUsed(matched.id, nowUtcMs)
+                        dao.insertLockEvent(
+                            LockEventEntity(
+                                timestampUtc = nowUtcMs,
+                                elapsedRealtimeMs = elapsedRealtimeMs,
+                                bootId = "runtime",
+                                ruleId = null,
+                                packageName = null,
+                                userSerial = null,
+                                eventType = "RECOVERY_CODE_USED",
+                                detail = "Single-use recovery code #${matched.id} consumed",
+                                metadataJson = null
+                            )
+                        )
+                        return TotpChallengeOutcome(authorized = true, usedRecoveryCode = true, message = "Recovery code accepted")
+                    }
+                }
                 return TotpChallengeOutcome(authorized = false, message = pinRes.message)
             }
         }
@@ -53,7 +74,7 @@ object TotpVerificationService {
     ): TotpChallengeOutcome {
         val config = dao.getTotpConfig()
         if (config == null || !config.enabled) {
-            return TotpChallengeOutcome(authorized = true, message = "TOTP not enabled")
+            return TotpChallengeOutcome(authorized = false, message = "TOTP not configured")
         }
 
         val trimmed = candidate.trim()

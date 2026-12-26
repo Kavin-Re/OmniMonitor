@@ -215,8 +215,13 @@ object SharedAppSessionManager {
         activeChildSessions.clear()
         childLeftSinceElapsedMs.clear()
         val adult = getActiveAdultSession(context) ?: return false
-        endAdultSession(context)
-        return adult.targetKey.isNotEmpty()
+        if (adult.duration == AdultSessionDuration.UNTIL_LOCK ||
+            adult.duration == AdultSessionDuration.UNTIL_CLOSE
+        ) {
+            endAdultSession(context)
+            return true
+        }
+        return false
     }
 
     private fun isTargetVisible(

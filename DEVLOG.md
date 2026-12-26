@@ -862,3 +862,10 @@ PENDING DEVICE VERIFY:
 - Tucked `T0/T1/T2`, `Shizuku`, `ADB Recovery`, `Coverage Ledger`, `Boot Sessions`, and `Web Companion` inside a collapsed `Technical & Diagnostics ▾` section in both `LockoutScreen.kt` and `SettingsScreen.kt` when `FOCUS_FIRST` is active.
 - Cleaned remaining `"Child"`/`"Admin"` wording in `SettingsScreen.kt` (`shared-device limits`).
 - Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`, 0 lint errors).
+
+### 122. Batch 1 — Lockout, Auth & PiP (P0 Fixes)
+- Tracked interactive windows in `UrlBarGamingWatcherService` + `GameLockoutCoordinator.queryVisiblePackages()` so YouTube PiP/pop-ups stay counted, and wired `LockoutEnforcer.ignorePipWithJournal()` on T2 lockout.
+- Fixed 7–8 digit Quick PIN entry in `LockedAppActivity.kt` (`.take(8)`), enabled Quick PIN recovery codes when `TotpConfigEntity` is null/disabled, and hardened `TotpVerificationService.verifyAndPersist()` to reject null/disabled TOTP configs.
+- Gated 24h Break-Glass in `LockoutScreen.kt` and any `resetHour` change in `LockPolicyEngine.kt` behind PIN/TOTP auth.
+- Fixed 2-min Save Grace (`saveGraceUsed` marked only on exhaustion), `resetContinuousSession` after gap > `gapForgivenessMs`, durable burst `COOLDOWN` timer, T2 unsuspend on `GRANT_PASS`/`UNLOCK_ALL`, `activateSharedDeviceDefaults` removal on `false`, URL-bar early return, `onScreenOff` preserving timed presets, and 0m Chooser `Unlock +15m`.
+- Added `Batch1LockoutAuthTest.kt` and verified `./gradlew testDebugUnitTest --no-daemon` (all 115 tests passing).

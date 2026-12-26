@@ -91,7 +91,8 @@ object SessionEnforcementEngine {
         }
 
         // Check continuous session limit (with gap forgiveness already applied by caller)
-        val nextSessionMs = if (input.gapSinceLastActiveMs > input.rule.gapForgivenessMs) {
+        val resetAfterGap = input.gapSinceLastActiveMs > input.rule.gapForgivenessMs
+        val nextSessionMs = if (resetAfterGap) {
             input.deltaMs.coerceAtLeast(0L)
         } else {
             input.continuousSessionMs + input.deltaMs.coerceAtLeast(0L)
@@ -108,10 +109,13 @@ object SessionEnforcementEngine {
             )
         }
 
-        // Check daily budget exhaustion & durable one-time 2-min save grace
+        // Check daily budget exhaustion & durable one-time 2-min save grace (skip at 0m budget)
         if (effectiveUsed >= input.rule.dailyBudgetMs) {
             val saveGraceUsed = input.poolUsage?.saveGraceUsed ?: false
-            val graceAction = if (!saveGraceUsed && effectiveUsed < input.rule.dailyBudgetMs + SAVE_GRACE_MS) {
+            val inGraceWindow = input.rule.dailyBudgetMs > 0L &&
+                !saveGraceUsed &&
+                effectiveUsed < input.rule.dailyBudgetMs + SAVE_GRACE_MS
+            val graceAction = if (inGraceWindow) {
                 EnforcementAction.SAVE_GRACE_ACTIVE
             } else {
                 EnforcementAction.LOCKED_BUDGET_EXHAUSTED
@@ -120,7 +124,7 @@ object SessionEnforcementEngine {
                 action = graceAction,
                 triggeringPackage = visibleLocked,
                 pauseCounting = false,
-                resetContinuousSession = false,
+                resetContinuousSession = resetAfterGap,
                 startCooldown = false,
                 remainingBudgetMs = 0L
             )
@@ -151,7 +155,7 @@ object SessionEnforcementEngine {
             action = action,
             triggeringPackage = visibleLocked,
             pauseCounting = false,
-            resetContinuousSession = false,
+            resetContinuousSession = resetAfterGap,
             startCooldown = false,
             remainingBudgetMs = remaining,
             warningMinutesLeft = minsLeft

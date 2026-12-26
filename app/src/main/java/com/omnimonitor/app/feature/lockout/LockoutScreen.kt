@@ -214,8 +214,13 @@ fun LockoutRoute(
             statusMessage = if (enable) "Active: ${minutes}m/day limit." else "Game guard paused."
             refreshState()
         } else {
-            val challenge = withContext(Dispatchers.IO) {
-                TotpVerificationService.verifyWithPinOrTotp(context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime())
+            val noLockConfigured = !ParentCommandEngine.hasLocalParentPin(context) && totpConfig?.enabled != true
+            val challenge = if (noLockConfigured) {
+                TotpChallengeOutcome(authorized = true, message = "Updated")
+            } else {
+                withContext(Dispatchers.IO) {
+                    TotpVerificationService.verifyWithPinOrTotp(context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime())
+                }
             }
             if (challenge.authorized) {
                 val allowed = LockPolicyEngine.authorizeLoosening(rule, proposed, authGranted = true)
@@ -1122,7 +1127,10 @@ fun LockoutRoute(
                                                 TotpVerificationService.verifyWithPinOrTotp(context, dao, totpInput, nowUtc, SystemClock.elapsedRealtime())
                                             }
                                             if (challenge.authorized) {
-                                                withContext(Dispatchers.IO) { dao.upsertTimer(TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, nowUtc, "runtime")) }
+                                                withContext(Dispatchers.IO) {
+                                                    dao.upsertTimer(TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, nowUtc, "runtime"))
+                                                    GameLockoutCoordinator.releaseAllLocks(context)
+                                                }
                                                 statusMessage = "15-min pass active."
                                             } else {
                                                 statusMessage = challenge.message
@@ -1132,8 +1140,18 @@ fun LockoutRoute(
                                     OutlinedButton(onClick = {
                                         scope.launch {
                                             val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                            withContext(Dispatchers.IO) { dao.upsertTimer(TimedPassAndFriction.createBreakGlassTimer(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, nowUtc, "runtime")) }
-                                            statusMessage = "24h Break-Glass started."
+                                            val challenge = withContext(Dispatchers.IO) {
+                                                TotpVerificationService.verifyWithPinOrTotp(context, dao, totpInput, nowUtc, SystemClock.elapsedRealtime())
+                                            }
+                                            if (challenge.authorized) {
+                                                withContext(Dispatchers.IO) {
+                                                    dao.upsertTimer(TimedPassAndFriction.createBreakGlassTimer(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, nowUtc, "runtime"))
+                                                    GameLockoutCoordinator.releaseAllLocks(context)
+                                                }
+                                                statusMessage = "24h Break-Glass started."
+                                            } else {
+                                                statusMessage = "PIN/TOTP required for 24h Break-Glass: ${challenge.message}"
+                                            }
                                         }
                                     }) { Text("24h Break-Glass") }
                                     OutlinedButton(onClick = {

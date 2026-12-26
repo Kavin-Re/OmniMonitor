@@ -34,6 +34,9 @@ object UrlBarGamingWatcher {
     private val _lastMatch = MutableStateFlow<UrlMatchObservation?>(null)
     val lastMatch: StateFlow<UrlMatchObservation?> = _lastMatch.asStateFlow()
 
+    @Volatile
+    var interactiveWindowPackages: Set<String> = emptySet()
+
     fun inspectUrlText(
         browserPackage: String,
         text: CharSequence?,
@@ -85,6 +88,11 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
+        runCatching {
+            UrlBarGamingWatcher.interactiveWindowPackages = windows
+                .mapNotNull { it.root?.packageName?.toString() }
+                .toSet()
+        }
         val pkg = event.packageName?.toString() ?: return
 
         val isChildDevice = ChildModePolicy.isChildRestricted(
@@ -193,8 +201,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
                     runCatching { GameLockoutCoordinator.tickEnforcement(appCtx) }
                 }
-                return
             }
+            return
         }
         for (i in 0 until node.childCount) {
             node.getChild(i)?.let { scanNodeForUrl(pkg, it) }

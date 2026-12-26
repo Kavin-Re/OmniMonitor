@@ -130,26 +130,27 @@ class SharedAppSessionManagerTest {
     }
 
     @Test
-    fun adultSession_timedAndUntilLock_endImmediatelyOnScreenOff() {
+    fun adultSession_untilLockEndsOnScreenOff_whileTimedPresetSurvivesScreenOff() {
         val pkg = "com.spotify.music"
 
-        // Timed 15m session ends immediately on screen off
+        // Timed 15m session survives screen off and expires at +15m
         SharedAppSessionManager.startAdultSession(null, pkg, AdultSessionDuration.MIN_15, nowElapsedMs = 10_000L)
+        assertFalse(SharedAppSessionManager.onScreenOff(null))
         assertEquals(
             SharedGateDecision.ALLOW_ADULT_UNCOUNTED,
             SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 20_000L)
         )
+        assertEquals(
+            SharedGateDecision.SHOW_CHOOSER,
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 10_000L + 15 * 60_000L)
+        )
+
+        // Until I Lock ends immediately on screen off
+        SharedAppSessionManager.startAdultSession(null, pkg, AdultSessionDuration.UNTIL_LOCK, nowElapsedMs = 30_000L)
         assertTrue(SharedAppSessionManager.onScreenOff(null))
         assertEquals(
             SharedGateDecision.SHOW_CHOOSER,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 21_000L)
-        )
-
-        // 15m preset also expires naturally at +15m
-        SharedAppSessionManager.startAdultSession(null, pkg, AdultSessionDuration.MIN_15, nowElapsedMs = 30_000L)
-        assertEquals(
-            SharedGateDecision.SHOW_CHOOSER,
-            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 30_000L + 15 * 60_000L)
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 31_000L)
         )
     }
 }

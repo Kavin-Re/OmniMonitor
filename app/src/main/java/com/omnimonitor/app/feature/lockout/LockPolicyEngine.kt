@@ -67,6 +67,8 @@ object LockPolicyEngine {
         }
         if (proposed.resetHour < existing.resetHour) {
             looseningReasons += "EARLIER_RESET_HOUR"
+        } else if (proposed.resetHour > existing.resetHour) {
+            looseningReasons += "LATER_RESET_HOUR"
         }
         if (proposed.zoneId != existing.zoneId) {
             looseningReasons += "CHANGE_TIMEZONE"
