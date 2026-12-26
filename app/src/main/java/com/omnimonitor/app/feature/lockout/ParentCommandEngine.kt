@@ -25,7 +25,9 @@ enum class ParentCommandType {
     LOCK_NOW,
     UNLOCK_ALL,
     SET_HOLIDAY_GRACE,
-    RELEASE_DEVICE_OWNER
+    RELEASE_DEVICE_OWNER,
+    START_GUEST_VISIT,
+    END_GUEST_VISIT
 }
 
 data class SignedParentCommand(
@@ -198,7 +200,8 @@ object ParentCommandEngine {
         ttlMs: Long = 10 * 60_000L
     ): SignedParentCommand {
         val safeRuleId = sanitizeRuleId(ruleId)
-        val safeMinutes = valueMinutes.coerceIn(0, 1440)
+        val maxMin = if (type == ParentCommandType.START_GUEST_VISIT) 43_200 else 1440
+        val safeMinutes = valueMinutes.coerceIn(0, maxMin)
         val expiresAtUtc = issuedAtUtc + ttlMs
         val payload = "${type.name}|$safeRuleId|$safeMinutes|$sequence|$issuedAtUtc|$expiresAtUtc"
         val sig = hmacSha256Hex(secretBytes, payload)
@@ -222,7 +225,8 @@ object ParentCommandEngine {
             return CommandVerifyResult.Rejected("INVALID_RULE_ID")
         }
         val valueMinutes = parts[3].toIntOrNull() ?: return CommandVerifyResult.Rejected("INVALID_VALUE")
-        if (valueMinutes !in 0..1440) {
+        val maxMin = if (type == ParentCommandType.START_GUEST_VISIT) 43_200 else 1440
+        if (valueMinutes !in 0..maxMin) {
             return CommandVerifyResult.Rejected("VALUE_OUT_OF_RANGE")
         }
         val seq = parts[4].toLongOrNull() ?: return CommandVerifyResult.Rejected("INVALID_SEQUENCE")

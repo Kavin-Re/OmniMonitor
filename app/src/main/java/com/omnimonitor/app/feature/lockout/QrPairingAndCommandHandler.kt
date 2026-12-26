@@ -212,6 +212,14 @@ object QrPairingAndCommandHandler {
                 val ok = DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = cmd.valueMinutes == 1)
                 if (ok) "Device Owner protections released." else "Device Owner not active."
             }
+            ParentCommandType.START_GUEST_VISIT -> {
+                GuestVisitManager.startGuestVisit(context, dao, cmd.valueMinutes, nowUtcMs)
+                "Guest Visit started (${cmd.valueMinutes}m)."
+            }
+            ParentCommandType.END_GUEST_VISIT -> {
+                GuestVisitManager.endGuestVisit(context, dao)
+                "Guest Visit ended."
+            }
         }
     }
 }

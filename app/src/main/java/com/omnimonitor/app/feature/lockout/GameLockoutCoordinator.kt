@@ -538,8 +538,7 @@ object GameLockoutCoordinator {
         val (foregroundPkg, multiWindowPkgs) = queryVisiblePackages(context, nowUtc)
         val urlMatch = UrlBarGamingWatcher.lastMatch.value
         val activeWebGameTag = if (urlMatch != null &&
-            foregroundPkg == urlMatch.browserPackage &&
-            (nowElapsed - urlMatch.observedAtElapsedMs) in 0L..15_000L
+            (foregroundPkg == urlMatch.browserPackage || urlMatch.browserPackage in multiWindowPkgs)
         ) {
             "webgame:${urlMatch.matchedDomain}"
         } else null
@@ -1120,6 +1119,12 @@ object GameLockoutCoordinator {
                             context,
                             clearDeviceOwner = cmd.valueMinutes == 1
                         )
+                    }
+                    ParentCommandType.START_GUEST_VISIT -> {
+                        GuestVisitManager.startGuestVisit(context, dao, cmd.valueMinutes, nowUtc)
+                    }
+                    ParentCommandType.END_GUEST_VISIT -> {
+                        GuestVisitManager.endGuestVisit(context, dao)
                     }
                 }
                 dao.insertLockEvent(

@@ -930,3 +930,9 @@ PENDING DEVICE VERIFY:
 - Hardened `UrlBarGamingWatcherService` with `com.sec.android.app.launcher`, `com.samsung.android.lool` (Device Care), depth-10 text traversal, and `windows` root scanning; updated `ChildModePolicy.isSensitiveSettingsPage` with targeted Launcher/Device Care rules and `"uninstall"`/`"force stop"`.
 - Refactored `DeviceOwnerEnforcer` into 2-tier `DeviceOwnerTier` (`UNINSTALL_GUARD_ONLY` default vs `FULL_KIOSK_CHILD`), added salted SHA-256 Master Break-Glass storage/verification, added `ParentCommandType.RELEASE_DEVICE_OWNER`, and exposed Break-Glass / `OMNI1` unlock inside `ChildSettingsGate`.
 - Added `BatchBOneUiPolicyTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 132. Batch C — 1-Tap Guest YouTube Visit, Owner Biometric & 6-Month Dormancy
+- Added `ParentCommandType.START_GUEST_VISIT` (up to 43,200 min / 30 days + 1h TTL support) and `END_GUEST_VISIT`, plus `GuestVisitManager` with monotonic `elapsedRealtime` + `BOOT_COUNT` + `TrustedTimeClock.isNetworkSynced` expiry gate, auto-included YouTube Music, YouTube-labeled Chromium WebAPKs, ReVanced/NewPipe, and Samsung Game Launcher (`gamehome`), and `isDormancyExempt` readiness check.
+- Added 1-tap Guest YouTube Visit presets (`Today 22:00`, `Tomorrow`, `Weekend`, `7 Days`, `End Visit`) on the Primary `Family` tab in `LockoutScreen`, and kept fullscreen browser `activeWebTarget` alive while the browser remains foregrounded in `GameLockoutCoordinator`.
+- Added `AppLockGuard.canAuthenticateStrong` + `promptBiometricOwnerOnly` (`BIOMETRIC_STRONG` only, no `DEVICE_CREDENTIAL` or `BIOMETRIC_WEAK`) and wired `"Phone Owner? Unlock with Fingerprint"` into `LockedAppActivity`.
+- Added `BatchCGuestAndBiometricTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

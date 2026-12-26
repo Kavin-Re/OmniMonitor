@@ -55,6 +55,48 @@ object AppLockGuard {
         return km.isDeviceSecure
     }
 
+    fun canAuthenticateStrong(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val bm = context.getSystemService(Context.BIOMETRIC_SERVICE) as? BiometricManager ?: return false
+        return bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    fun promptBiometricOwnerOnly(
+        activity: Activity,
+        onUnlocked: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!canAuthenticateStrong(activity)) {
+            onError("Strong hardware biometric not enrolled")
+            return
+        }
+        runCatching {
+            val builder = BiometricPrompt.Builder(activity)
+                .setTitle("Phone Owner Unlock")
+                .setSubtitle("Verify with hardware fingerprint")
+                .setNegativeButton("Cancel", activity.mainExecutor) { _, _ ->
+                    onError("Canceled")
+                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            }
+            builder.build().authenticate(
+                CancellationSignal(),
+                activity.mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                        onUnlocked()
+                    }
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        onError(errString?.toString() ?: "Biometric failed")
+                    }
+                }
+            )
+        }.onFailure { err ->
+            onError(err.message ?: "Biometric prompt unavailable")
+        }
+    }
+
     fun promptUnlock(
         activity: Activity,
         onUnlocked: () -> Unit,

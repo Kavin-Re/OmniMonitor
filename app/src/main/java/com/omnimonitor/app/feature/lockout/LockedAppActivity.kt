@@ -558,6 +558,31 @@ class LockedAppActivity : ComponentActivity() {
                                         Text("Go Home")
                                     }
                                 }
+                                if (com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            com.omnimonitor.app.core.security.AppLockGuard.promptBiometricOwnerOnly(
+                                                activity = this@LockedAppActivity,
+                                                onUnlocked = {
+                                                    scope.launch {
+                                                        val dao = AppDatabase.getInstance(applicationContext).lockDao()
+                                                        val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                                        val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "owner_biometric")
+                                                        withContext(Dispatchers.IO) {
+                                                            dao.upsertTimer(pass)
+                                                            GameLockoutCoordinator.releaseAllLocks(applicationContext)
+                                                        }
+                                                        finish()
+                                                    }
+                                                },
+                                                onError = { err -> feedback = err }
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Phone Owner? Unlock with Fingerprint")
+                                    }
+                                }
                                 val isPairedFamily = remember {
                                     ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
                                         ParentCommandEngine.getPairedSecretBase32(applicationContext) != null

@@ -1664,6 +1664,70 @@ fun LockoutRoute(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val dormancyOk = remember { GuestVisitManager.isDormancyExempt(context) }
+                        if (!dormancyOk) {
+                            Text(
+                                "Readiness note: Disable Battery Optimization / App Hibernation so long-term limits stay active.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (effectiveRole == DeviceRole.ADULT_PARENT) {
+                            Text("1-Tap Guest YouTube Visit (No Minute Math)", fontWeight = FontWeight.SemiBold)
+                            val dispatchGuest: (Int) -> Unit = { mins ->
+                                val secretB32 = ParentCommandEngine.getPairedSecretBase32(context)
+                                if (secretB32.isNullOrBlank()) {
+                                    statusMessage = "Pair with the other phone first."
+                                } else {
+                                    val nowUtcCmd = TrustedTimeClock.now().trustedUtcMs
+                                    val seq = ParentCommandEngine.nextParentSequence(context)
+                                    val signed = ParentCommandEngine.signCommand(
+                                        secretBytes = TotpEngine.decodeBase32(secretB32),
+                                        type = ParentCommandType.START_GUEST_VISIT,
+                                        ruleId = GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                        valueMinutes = mins,
+                                        sequence = seq,
+                                        issuedAtUtc = nowUtcCmd,
+                                        ttlMs = 60 * 60_000L
+                                    )
+                                    val tok = signed.toTokenString()
+                                    generatedCommandToken = tok
+                                    P2pSyncQueue.enqueue(context, tok)
+                                    WifiP2pSyncManager.triggerImmediateFlush(context)
+                                    statusMessage = "Guest Visit (${mins}m) QR & sync queued."
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = {
+                                    val nowZ = java.time.ZonedDateTime.now()
+                                    val target22 = nowZ.withHour(22).withMinute(0).withSecond(0)
+                                    val end = if (target22.isAfter(nowZ)) target22 else target22.plusDays(1)
+                                    val mins = java.time.Duration.between(nowZ, end).toMinutes().toInt().coerceAtLeast(30)
+                                    dispatchGuest(mins)
+                                }) { Text("Today 22:00") }
+                                OutlinedButton(onClick = { dispatchGuest(24 * 60) }) { Text("Tomorrow") }
+                                OutlinedButton(onClick = { dispatchGuest(48 * 60) }) { Text("Weekend") }
+                                OutlinedButton(onClick = { dispatchGuest(7 * 24 * 60) }) { Text("7 Days") }
+                                OutlinedButton(onClick = {
+                                    val secretB32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
+                                    val nowUtcCmd = TrustedTimeClock.now().trustedUtcMs
+                                    val seq = ParentCommandEngine.nextParentSequence(context)
+                                    val tok = ParentCommandEngine.signCommand(
+                                        TotpEngine.decodeBase32(secretB32),
+                                        ParentCommandType.END_GUEST_VISIT,
+                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                        0,
+                                        seq,
+                                        nowUtcCmd,
+                                        60 * 60_000L
+                                    ).toTokenString()
+                                    generatedCommandToken = tok
+                                    P2pSyncQueue.enqueue(context, tok)
+                                    WifiP2pSyncManager.triggerImmediateFlush(context)
+                                    statusMessage = "End Guest Visit queued."
+                                }) { Text("End Visit") }
+                            }
+                        }
                         val bleMgr = remember { BleP2pSyncManager(context) }
                         val blePermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                             androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
