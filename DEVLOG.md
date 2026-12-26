@@ -962,3 +962,10 @@ PENDING DEVICE VERIFY:
 - Moved `PermissionChecker.inspect` & `IntelligenceEngine.evaluate` out of `OmniViewModel`'s `_uiState.update` CAS lambda, made `MonitoringCoordinator` hotspot/charge tracking process-wide, and added `DELETE FROM mesh_outbox WHERE sent = 1` + `PRAGMA wal_checkpoint(TRUNCATE)` in `TelemetryWorker`.
 - Hardened `LocalFirewallVpnService` (`wakePipeWrite` signal + `readerJob.join()` before closing FDs, IPv6 packet + UDP/53 NXDOMAIN support), `DnsNxdomainBuilder` (QNAME bounds & `qdCount` check), `NetworkDeepToolsC1` (direct validated `InetAddress` connection + `registerNetworkCallback`), `NetworkDeepTools` (IP-literal SNI guard), `StorageCleaner`/`StorageForensicsDepth` (symlink skip, case-insensitive `"Android"`, `canonicalPath` dedup), and `ForensicsTools` (bounded `.so`/EXIF reads, 64-bit `ePhoff`, `ePhentsize >= 56`, JPEG `0xFF` fill handling, `IsolatedForensicsService` with `isolatedProcess="true"`).
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 137. Batch 3 (Workstation Refocus) — Full Monitor Default, SafeDrawing/NavRail & Tablet Adaptive Layouts
+- Made `Full Device Monitor` the primary onboarding button in `WelcomeIntentGate`, and added `WindowInsets.safeDrawing` padding to both `WelcomeIntentGate` and the App Lock gate in `MainActivity.kt`.
+- Passed `windowInsets = WindowInsets(0)` to `NavigationRail` inside `Scaffold` `innerPadding` and added `BadgedBox` to `NavigationRailItem` for `TopTab.Tools`.
+- Added `screenWidthDp >= 600` adaptive padding and 4-column tablet Bento grid in `DashboardScreen.kt`.
+- Replaced `"Net C1"` with `"Network Probes"` in `DiagnosticsHubScreen.kt`, collapsed >5 dangerous permissions behind `"Show all N"` in `ActivityCategoryScreens.kt`, added inline `"Grant Permission"` buttons in `RadioSensorLogScreens.kt`, moved CSV export to `Dispatchers.IO` in `TimelineScreen.kt`, and added `OemCompatibilityRegistry.openOemAutostartOrBatterySettings()` + Settings launcher button.
+- Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

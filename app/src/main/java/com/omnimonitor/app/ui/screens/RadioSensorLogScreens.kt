@@ -229,6 +229,9 @@ fun BluetoothRfScreen(
     onToggleBleScan: () -> Unit = {}
 ) {
     val bt = state.bluetoothRf
+    val btPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -243,8 +246,20 @@ fun BluetoothRfScreen(
                     KeyValueRow("NFC", bt.nfcState)
                     KeyValueRow("Bonded Devices", if (bt.needsBluetoothPermission) "Permission required" else bt.bondedDevices.size.toString())
                     Spacer(modifier = Modifier.height(8.dp))
-                    Button(onClick = onToggleBleScan) {
-                        Text(if (bt.isScanningBle) "Stop BLE Scan (${bt.bleBeacons.size})" else "Scan BLE Beacons")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (bt.needsBluetoothPermission && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            Button(onClick = {
+                                btPermLauncher.launch(
+                                    arrayOf(
+                                        android.Manifest.permission.BLUETOOTH_SCAN,
+                                        android.Manifest.permission.BLUETOOTH_CONNECT
+                                    )
+                                )
+                            }) { Text("Grant Permission") }
+                        }
+                        Button(onClick = onToggleBleScan) {
+                            Text(if (bt.isScanningBle) "Stop BLE Scan (${bt.bleBeacons.size})" else "Scan BLE Beacons")
+                        }
                     }
                 }
             }
@@ -268,6 +283,9 @@ fun BluetoothRfScreen(
 @Composable
 fun GnssScreen(state: OmniUiState) {
     val g = state.gnss
+    val locPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -277,6 +295,17 @@ fun GnssScreen(state: OmniUiState) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     KeyValueRow("Location Permission", if (g.hasLocationPermission) "Granted" else "Needs Access")
+                    if (!g.hasLocationPermission) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Button(onClick = {
+                            locPermLauncher.launch(
+                                arrayOf(
+                                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                                    android.Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }) { Text("Grant Permission") }
+                    }
                     KeyValueRow("Enabled Providers", g.enabledProviders.joinToString(", ").ifBlank { "None" })
                     KeyValueRow("Last Fix", g.lastFixSummary)
                     KeyValueRow("Accuracy", g.accuracyMeters?.let { String.format(Locale.US, "%.1f m", it) } ?: "—")

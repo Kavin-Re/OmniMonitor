@@ -191,12 +191,22 @@ fun PrivacyScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    var showAllPerms by remember(report.packageName) { mutableStateOf(false) }
+                    val perms = report.dangerousPermissions
+                    val shownPerms = if (showAllPerms || perms.size <= 5) perms else perms.take(5)
                     Text(
-                        text = report.dangerousPermissions.ifEmpty { listOf("No dangerous permissions") }
-                            .joinToString(", "),
+                        text = shownPerms.ifEmpty { listOf("No dangerous permissions") }.joinToString(", "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (perms.size > 5) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { showAllPerms = !showAllPerms },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Text(if (showAllPerms) "Show fewer" else "Show all ${perms.size}")
+                        }
+                    }
                 }
             }
         }

@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -103,10 +104,11 @@ fun TodayTabScreen(
         grouped.ifEmpty { listOf(ProChartPoint(0f, "Now")) }
     }
     val chartUnit = if (state.networkSpeedHistoryKb.isNotEmpty()) "KB/s" else "events"
+    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = if (isTablet) 24.dp else 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Prominent Search / Command Palette Trigger
@@ -172,9 +174,9 @@ fun TodayTabScreen(
             )
         }
 
-        // 2x2 Bento Grid
+        // 2x2 Bento Grid (or 4-up row on tablets >= 600dp)
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (isTablet) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -197,11 +199,6 @@ fun TodayTabScreen(
                         onClick = { onSelectCategory(MonitorCategory.BATTERY) },
                         modifier = Modifier.weight(1f)
                     )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
                     BentoTile(
                         title = "Mobile / Hotspot",
                         value = FormatUtils.formatBytes(state.network.mobileBytes24h),
@@ -220,6 +217,55 @@ fun TodayTabScreen(
                         onClick = { onSelectCategory(MonitorCategory.NOTIFICATIONS) },
                         modifier = Modifier.weight(1f)
                     )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        BentoTile(
+                            title = "Screen Time",
+                            value = if (state.screenTime.hasPermission) FormatUtils.formatDuration(state.screenTime.totalScreenTimeMs) else "Needs Access",
+                            subtitle = "${state.timelineSummary.distinctAppsOpened.size} apps opened",
+                            icon = Icons.Outlined.PhoneAndroid,
+                            tone = if (state.screenTime.hasPermission) StatusTone.INFO else StatusTone.WARNING,
+                            onClick = { onSelectCategory(MonitorCategory.SCREEN_TIME) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        BentoTile(
+                            title = "Battery & ETA",
+                            value = "${state.battery.levelPercent}%",
+                            subtitle = "${String.format(Locale.US, "%.1fW", state.battery.powerWatts)} • ${state.batteryAnalytics.etaSummary}",
+                            icon = Icons.Outlined.BatteryChargingFull,
+                            tone = if (state.battery.levelPercent <= 20) StatusTone.CRITICAL else StatusTone.GOOD,
+                            onClick = { onSelectCategory(MonitorCategory.BATTERY) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        BentoTile(
+                            title = "Mobile / Hotspot",
+                            value = FormatUtils.formatBytes(state.network.mobileBytes24h),
+                            subtitle = "Hotspot: $hotspotText",
+                            icon = Icons.Outlined.WifiTethering,
+                            tone = if (state.hotspot.isApEnabled == true) StatusTone.WARNING else StatusTone.INFO,
+                            onClick = { onOpenRoute("hotspot") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        BentoTile(
+                            title = "Unlocks & Notifs",
+                            value = "${state.timelineSummary.screenUnlockCount} / ${state.persistedNotifications.size}",
+                            subtitle = "Tap for notifications",
+                            icon = Icons.Outlined.Notifications,
+                            tone = StatusTone.MUTED,
+                            onClick = { onSelectCategory(MonitorCategory.NOTIFICATIONS) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -365,9 +411,10 @@ fun NetworkTabScreen(
         false -> "AP Off • ${state.hotspotSessions.size} sessions"
         null -> "AP State OEM Restricted"
     }
+    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = if (isTablet) 24.dp else 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -417,9 +464,10 @@ fun DeviceTabScreen(
     state: OmniUiState,
     onSelectCategory: (MonitorCategory) -> Unit
 ) {
+    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = if (isTablet) 24.dp else 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -461,9 +509,10 @@ fun ToolsTabScreen(
     val availableCount = state.apiDiagnostics.count { it.state == CapabilityState.AVAILABLE }
     val totalCount = state.apiDiagnostics.size
 
+    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = if (isTablet) 24.dp else 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {

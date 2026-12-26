@@ -182,8 +182,12 @@ fun TimelineScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = {
-                            val file = TelemetryExporter.exportTimelineCsv(context, summary.events)
-                            exportStatus = "Saved CSV: ${file.name}"
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val file = TelemetryExporter.exportTimelineCsv(context, summary.events)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    exportStatus = "Saved CSV: ${file.name}"
+                                }
+                            }
                         }) { Text("CSV") }
                         OutlinedButton(onClick = {
                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {

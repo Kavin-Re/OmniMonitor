@@ -507,6 +507,12 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(onClick = {
+                        com.omnimonitor.app.core.resilience.OemCompatibilityRegistry.openOemAutostartOrBatterySettings(context)
+                    }) {
+                        Text("Open OEM Battery / Autostart Settings")
+                    }
                 }
             }
         }

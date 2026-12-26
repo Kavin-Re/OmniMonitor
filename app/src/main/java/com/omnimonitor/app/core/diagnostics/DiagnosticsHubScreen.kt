@@ -52,7 +52,7 @@ fun DiagnosticsHubScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Hardware", "Net C1", "Snapshots", "Hygiene")
+    val tabs = listOf("Hardware", "Network Probes", "Snapshots", "Hygiene")
 
     var hwResults by remember { mutableStateOf(HardwareSelfTestSuite.runProbe(context)) }
     var httpUrl by remember { mutableStateOf("https://example.com") }
