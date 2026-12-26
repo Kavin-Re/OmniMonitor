@@ -1115,6 +1115,12 @@ object GameLockoutCoordinator {
                     ParentCommandType.SET_HOLIDAY_GRACE -> {
                         ParentCommandEngine.setHolidayGraceMinutes(context, cmd.valueMinutes)
                     }
+                    ParentCommandType.RELEASE_DEVICE_OWNER -> {
+                        DeviceOwnerEnforcer.releaseChildHardening(
+                            context,
+                            clearDeviceOwner = cmd.valueMinutes == 1
+                        )
+                    }
                 }
                 dao.insertLockEvent(
                     LockEventEntity(

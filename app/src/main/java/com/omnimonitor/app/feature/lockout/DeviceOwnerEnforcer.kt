@@ -4,25 +4,93 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.os.UserManager
+import java.security.MessageDigest
+import java.security.SecureRandom
+
+enum class DeviceOwnerTier {
+    UNINSTALL_GUARD_ONLY,
+    FULL_KIOSK_CHILD
+}
 
 object DeviceOwnerEnforcer {
+    private const val PREFS = "omnimonitor_do_prefs"
+    private const val KEY_TIER = "do_tier"
+    private const val KEY_BG_SALT = "master_bg_salt"
+    private const val KEY_BG_HASH = "master_bg_hash"
+
+    fun getTier(context: Context): DeviceOwnerTier {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TIER, null)
+        return DeviceOwnerTier.entries.firstOrNull { it.name == raw } ?: DeviceOwnerTier.UNINSTALL_GUARD_ONLY
+    }
+
+    fun setTier(context: Context, tier: DeviceOwnerTier) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TIER, tier.name).apply()
+    }
+
+    fun setMasterBreakGlassCode(context: Context, code: String) {
+        val trimmed = code.trim()
+        require(trimmed.length >= 8) { "Master Break-Glass code must be >= 8 characters" }
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val hashHex = hashWithSalt(salt, trimmed)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_BG_SALT, saltHex)
+            .putString(KEY_BG_HASH, hashHex)
+            .apply()
+    }
+
+    fun hasMasterBreakGlassCode(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return !prefs.getString(KEY_BG_HASH, null).isNullOrBlank()
+    }
+
+    fun verifyMasterBreakGlassCode(context: Context, candidate: String): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saltHex = prefs.getString(KEY_BG_SALT, null) ?: return false
+        val expectedHex = prefs.getString(KEY_BG_HASH, null) ?: return false
+        val salt = saltHex.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray()
+        if (salt.size != 16) return false
+        val actualHex = hashWithSalt(salt, candidate.trim())
+        return MessageDigest.isEqual(
+            actualHex.toByteArray(Charsets.US_ASCII),
+            expectedHex.toByteArray(Charsets.US_ASCII)
+        )
+    }
+
+    private fun hashWithSalt(salt: ByteArray, code: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(salt)
+        md.update(code.toByteArray(Charsets.UTF_8))
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
     fun isDeviceOwner(context: Context): Boolean {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
         return runCatching { dpm.isDeviceOwnerApp(context.packageName) }.getOrDefault(false)
     }
 
-    fun applyChildHardening(context: Context): Boolean {
+    fun applyChildHardening(
+        context: Context,
+        tier: DeviceOwnerTier = getTier(context),
+        hasRecoveryOrPairing: Boolean = true
+    ): Boolean {
         if (!isDeviceOwner(context)) return false
+        if (tier == DeviceOwnerTier.FULL_KIOSK_CHILD && !hasRecoveryOrPairing) {
+            return false
+        }
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
         val admin = ComponentName(context, OmniDeviceAdminReceiver::class.java)
         return runCatching {
             dpm.setUninstallBlocked(admin, context.packageName, true)
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
-            dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
-            dpm.addUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET)
-            dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
-            dpm.addUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
-            dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
+            if (tier == DeviceOwnerTier.FULL_KIOSK_CHILD) {
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET)
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
+            }
+            setTier(context, tier)
             true
         }.getOrDefault(false)
     }

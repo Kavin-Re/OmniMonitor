@@ -208,6 +208,10 @@ object QrPairingAndCommandHandler {
                 ParentCommandEngine.setHolidayGraceMinutes(context, cmd.valueMinutes)
                 if (cmd.valueMinutes > 0) "Holiday Grace (+${cmd.valueMinutes}m) enabled." else "Holiday Grace turned off."
             }
+            ParentCommandType.RELEASE_DEVICE_OWNER -> {
+                val ok = DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = cmd.valueMinutes == 1)
+                if (ok) "Device Owner protections released." else "Device Owner not active."
+            }
         }
     }
 }

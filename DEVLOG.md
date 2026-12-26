@@ -925,3 +925,8 @@ PENDING DEVICE VERIFY:
 - Moved `dao.getUnusedRecoveryCodes()` above `config == null || !config.enabled` in `TotpVerificationService.verifyAndPersist`, switched `ChildMySpaceScreen`'s `showParentDoor` to `verifyWithPinOrTotp`, and added a `"Reset to Just Me"` escape when no auth is configured and not Device Owner.
 - Fixed `GameLockoutCoordinator` `countOnlyActive` to match `webgame:` targets under `sharedModeActive` and added `.setOnlyAlertOnce(true)` + 5s/state debounce to `updateLiveCountdownNotification`.
 - Added `recoveryCodeWorks_evenWhenTotpConfigIsNull` in `TotpVerificationServiceTest` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 131. Batch B — Samsung One UI 6 Anti-Uninstall & 2-Tier Device Owner
+- Hardened `UrlBarGamingWatcherService` with `com.sec.android.app.launcher`, `com.samsung.android.lool` (Device Care), depth-10 text traversal, and `windows` root scanning; updated `ChildModePolicy.isSensitiveSettingsPage` with targeted Launcher/Device Care rules and `"uninstall"`/`"force stop"`.
+- Refactored `DeviceOwnerEnforcer` into 2-tier `DeviceOwnerTier` (`UNINSTALL_GUARD_ONLY` default vs `FULL_KIOSK_CHILD`), added salted SHA-256 Master Break-Glass storage/verification, added `ParentCommandType.RELEASE_DEVICE_OWNER`, and exposed Break-Glass / `OMNI1` unlock inside `ChildSettingsGate`.
+- Added `BatchBOneUiPolicyTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

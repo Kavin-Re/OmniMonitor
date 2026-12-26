@@ -1858,7 +1858,8 @@ fun ChildSettingsGate(
                 scope.launch {
                     val dao = AppDatabase.getInstance(context).lockDao()
                     val res = withContext(Dispatchers.IO) {
-                        TotpVerificationService.verifyAndPersist(
+                        TotpVerificationService.verifyWithPinOrTotp(
+                            context,
                             dao,
                             pinInput,
                             TrustedTimeClock.now().trustedUtcMs,
@@ -1869,6 +1870,46 @@ fun ChildSettingsGate(
                 }
             }) {
                 Text("Unlock Settings")
+            }
+            Spacer(Modifier.height(10.dp))
+            var showBreakGlass by remember { mutableStateOf(false) }
+            var tokenOrBgInput by remember { mutableStateOf("") }
+            OutlinedButton(onClick = { showBreakGlass = !showBreakGlass }) {
+                Text(if (showBreakGlass) "Hide Break-Glass / OMNI1" else "Emergency Break-Glass / OMNI1 Token")
+            }
+            if (showBreakGlass) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = tokenOrBgInput,
+                    onValueChange = { tokenOrBgInput = it },
+                    label = { Text("Master Break-Glass Code or OMNI1:... token") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = {
+                    val trimmed = tokenOrBgInput.trim()
+                    if (DeviceOwnerEnforcer.verifyMasterBreakGlassCode(context, trimmed)) {
+                        DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = true)
+                        unlocked = true
+                    } else if (trimmed.startsWith("OMNI1:")) {
+                        scope.launch {
+                            val dao = AppDatabase.getInstance(context).lockDao()
+                            val outcome = withContext(Dispatchers.IO) {
+                                QrPairingAndCommandHandler.handleScannedPayload(
+                                    context, dao, trimmed, TrustedTimeClock.now().trustedUtcMs
+                                )
+                            }
+                            if (outcome is QrFamilyOutcome.CommandApplied) {
+                                unlocked = true
+                            } else {
+                                pinMsg = "Token rejected."
+                            }
+                        }
+                    } else {
+                        pinMsg = "Invalid Break-Glass code or OMNI1 token."
+                    }
+                }) { Text("Apply Emergency Unlock") }
             }
         }
     }

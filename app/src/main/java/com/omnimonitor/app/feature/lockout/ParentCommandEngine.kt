@@ -24,7 +24,8 @@ enum class ParentCommandType {
     GRANT_PASS,
     LOCK_NOW,
     UNLOCK_ALL,
-    SET_HOLIDAY_GRACE
+    SET_HOLIDAY_GRACE,
+    RELEASE_DEVICE_OWNER
 }
 
 data class SignedParentCommand(

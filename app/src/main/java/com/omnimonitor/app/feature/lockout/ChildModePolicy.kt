@@ -11,7 +11,9 @@ object ChildModePolicy {
         "developer options",
         "usb debugging",
         "secure folder",
-        "dual messenger"
+        "dual messenger",
+        "uninstall",
+        "force stop"
     )
 
     private val PACKAGE_INSTALLER_PACKAGES = setOf(
@@ -42,6 +44,20 @@ object ChildModePolicy {
         if (packageName == "com.samsung.android.securefolder") return true
         if (packageName in PACKAGE_INSTALLER_PACKAGES) {
             return "omnimonitor" in lower
+        }
+        if (packageName == "com.sec.android.app.launcher") {
+            return "omnimonitor" in lower &&
+                ("uninstall" in lower || "remove" in lower || "app info" in lower || "disable" in lower)
+        }
+        if (packageName == "com.samsung.android.lool") {
+            return "omnimonitor" in lower && (
+                "sleeping" in lower ||
+                    "deep sleeping" in lower ||
+                    "battery" in lower ||
+                    "background" in lower ||
+                    "unrestricted" in lower ||
+                    "restricted" in lower
+                )
         }
         if (packageName != "com.android.settings") return false
         if ("omnimonitor" in lower && ("notification" in lower || "notifications" in lower)) {
