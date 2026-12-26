@@ -56,6 +56,8 @@ class TotpVerificationServiceTest {
             val idx = codes.indexOfFirst { it.id == id }
             if (idx >= 0) codes[idx] = codes[idx].copy(used = true, usedAtUtc = usedAtUtc)
         }
+        override suspend fun deleteRule(ruleId: String) {}
+        override suspend fun deleteMembersForRule(ruleId: String) {}
         override suspend fun clearRecoveryCodes() { codes.clear() }
     }
 

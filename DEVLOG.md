@@ -906,3 +906,10 @@ PENDING DEVICE VERIFY:
 - Added `OemCompatibilityRegistry` for Xiaomi/MIUI/HyperOS, Samsung One UI, ColorOS/OxygenOS, Vivo/iQOO, Motorola, and Android 13+ Restricted Settings / API 35+ guidance.
 - Added adaptive `NavigationRail` on `width >= 600.dp` in `MainActivity.kt` alongside `enableEdgeToEdge()`.
 - Added `Batch6MeshOemTest.kt` and updated `MigrationIntegrityTest.kt` for v1–v6; verified `./gradlew testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 128. Shared Phone, Night/Study, Custom Rules, Digest CSV & Atomic SAF Restore Polish
+- Added explicit `shared_phone_mode_enabled` pref (`setSharedModeEnabled` / `isSharedModeActive`) and unified `youtube.com`/`m.youtube.com`/`youtu.be` under `webgame:youtube` in `SharedAppSessionManager`, keeping `UNTIL_CLOSE` alive across brief screen-off.
+- Updated `GameLockoutCoordinator` to filter only the specific `sharedTarget` from `effectiveVisiblePackages` (never skipping split-screen games or bypassing counting/T2 when overlay permission is off), prevent `Night Quiet`/`Study` schedules from consuming `dailyBudgetMs` and `saveGraceUsed`, and show accurate schedule-vs-budget copy.
+- Updated `ChildMySpaceScreen` `tomorrowCycleKey` to use `LocalDate.plusDays(1)` for 25h DST safety, and upgraded `LockedAppActivity` Shared Chooser to support Quick PIN, TOTP, Recovery Codes, `Ask +15m`, and `Scan Pass QR`.
+- Wired Custom Rule toggle/app-picker/delete (`LockDao.deleteCustomRuleWithMembers`), saved+shared `Digest CSV` export, `Just Me` / `Two Phones (Primary)` / `Two Phones (Personal)` labels in `LockoutScreen`, and atomic SAF Restore (`verifyChunked` + WAL checkpoint + atomic swap) in `SettingsScreen`.
+- Verified `./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

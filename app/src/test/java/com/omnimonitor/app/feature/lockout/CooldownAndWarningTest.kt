@@ -53,6 +53,8 @@ class CooldownAndWarningTest {
         override suspend fun insertRecoveryCodes(codes: List<TotpRecoveryCodeEntity>) {}
         override suspend fun getUnusedRecoveryCodes() = emptyList<TotpRecoveryCodeEntity>()
         override suspend fun markRecoveryCodeUsed(id: Long, usedAtUtc: Long) {}
+        override suspend fun deleteRule(ruleId: String) {}
+        override suspend fun deleteMembersForRule(ruleId: String) {}
         override suspend fun clearRecoveryCodes() {}
     }
 

@@ -110,7 +110,11 @@ fun ChildMySpaceScreen(
                 val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 val cKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
-                val tKey = LockPolicyEngine.computeCycleKey(nowUtc + 24 * 3_600_000L, r.zoneId, r.resetHour)
+                val tKey = runCatching {
+                    java.time.LocalDate.parse(cKey).plusDays(1).toString()
+                }.getOrElse {
+                    LockPolicyEngine.computeCycleKey(nowUtc + 26 * 3_600_000L, r.zoneId, r.resetHour)
+                }
                 todayCycleKey = cKey
                 tomorrowCycleKey = tKey
                 val usage = dao.getPoolUsage(r.ruleId, cKey)

@@ -1046,11 +1046,66 @@ fun LockoutRoute(
                 }
                 items(rules, key = { it.ruleId }) { rule ->
                     val usage = usages.firstOrNull { it.ruleId == rule.ruleId && it.packageName == LockPolicyEngine.UNION_PACKAGE }
+                    var expandedRuleApps by remember(rule.ruleId) { mutableStateOf(false) }
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(rule.name, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(4.dp))
-                            Text("Used: ${(usage?.usedMs ?: 0L) / 60_000L} / ${rule.dailyBudgetMs / 60_000L} min • Reset ${rule.resetHour}:00")
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(rule.name, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "Used: ${(usage?.usedMs ?: 0L) / 60_000L} / ${rule.dailyBudgetMs / 60_000L} min • Reset ${rule.resetHour}:00",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                Switch(
+                                    checked = rule.enabled,
+                                    onCheckedChange = { on ->
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                dao.upsertRule(rule.copy(enabled = on, updatedAtUtc = System.currentTimeMillis()))
+                                            }
+                                            refreshState()
+                                        }
+                                    }
+                                )
+                            }
+                            if (rule.ruleId != GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { expandedRuleApps = !expandedRuleApps }) {
+                                        Text(if (expandedRuleApps) "Hide Apps" else "Pick Apps")
+                                    }
+                                    OutlinedButton(onClick = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { dao.deleteCustomRuleWithMembers(rule.ruleId) }
+                                            statusMessage = "Deleted rule ${rule.name}."
+                                            refreshState()
+                                        }
+                                    }) { Text("Delete") }
+                                }
+                                if (expandedRuleApps && discoveredGames.isNotEmpty()) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        discoveredGames.take(8).forEach { app ->
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = {
+                                                    scope.launch {
+                                                        withContext(Dispatchers.IO) {
+                                                            GameLockoutCoordinator.setAppPoolMembership(context, rule.ruleId, app.packageName, included = true)
+                                                        }
+                                                        statusMessage = "Added ${app.label} to ${rule.name}."
+                                                        refreshState()
+                                                    }
+                                                },
+                                                label = { Text("+ ${app.label}") }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1157,8 +1212,16 @@ fun LockoutRoute(
                                         }
                                     }) { Text("24h Break-Glass") }
                                     OutlinedButton(onClick = {
-                                        val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, usages, events)
-                                        statusMessage = "Digest CSV (${csv.lines().size - 1} rows) ready."
+                                        scope.launch {
+                                            val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, usages, events)
+                                            val outFile = withContext(Dispatchers.IO) {
+                                                java.io.File(context.filesDir, "omnimonitor_digest_${System.currentTimeMillis()}.csv").apply {
+                                                    writeText(csv)
+                                                }
+                                            }
+                                            ShareLinkUtils.shareTokenLink(context, "OmniMonitor Digest (${outFile.name})", csv.take(2000))
+                                            statusMessage = "Saved Digest CSV (${csv.lines().size - 1} rows) to ${outFile.name}."
+                                        }
                                     }) { Text("Digest CSV") }
                                 }
                             }
@@ -1242,9 +1305,9 @@ fun LockoutRoute(
                                             label = {
                                                 Text(
                                                     when (role) {
-                                                        DeviceRole.STANDALONE -> "Solo"
-                                                        DeviceRole.ADULT_PARENT -> "Primary"
-                                                        DeviceRole.CHILD_MANAGED -> "Personal"
+                                                        DeviceRole.STANDALONE -> "Just Me"
+                                                        DeviceRole.ADULT_PARENT -> "Two Phones (Primary)"
+                                                        DeviceRole.CHILD_MANAGED -> "Two Phones (Personal)"
                                                     }
                                                 )
                                             }

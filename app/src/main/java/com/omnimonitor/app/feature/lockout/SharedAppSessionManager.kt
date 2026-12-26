@@ -46,8 +46,10 @@ object SharedAppSessionManager {
     private const val KEY_STARTED_ELAPSED = "started_elapsed_ms"
     private const val KEY_EXPIRES_ELAPSED = "expires_elapsed_ms"
     private const val KEY_BOOT_COUNT = "boot_count"
+    private const val KEY_SHARED_MODE_ENABLED = "shared_phone_mode_enabled"
     private const val BRIEF_SWITCH_GRACE_MS = 30_000L
     const val ADULT_SESSION_NOTIF_ID = 9413
+    const val CANONICAL_YOUTUBE_WEB_KEY = "webgame:youtube"
 
     val SHARED_APP_PACKAGES: Set<String> = setOf(
         "com.google.android.youtube",
@@ -67,9 +69,31 @@ object SharedAppSessionManager {
     private val activeChildSessions = mutableSetOf<String>()
     private val childLeftSinceElapsedMs = mutableMapOf<String, Long>()
 
+    fun setSharedModeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SHARED_MODE_ENABLED, enabled)
+            .apply()
+    }
+
     fun isSharedModeActive(context: Context): Boolean {
-        return ParentCommandEngine.hasLocalParentPin(context) &&
-            ParentCommandEngine.getRole(context) != DeviceRole.CHILD_MANAGED
+        if (ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED) return false
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return if (prefs.contains(KEY_SHARED_MODE_ENABLED)) {
+            prefs.getBoolean(KEY_SHARED_MODE_ENABLED, false)
+        } else {
+            ParentCommandEngine.hasLocalParentPin(context)
+        }
+    }
+
+    fun canonicalTargetKey(targetKey: String): String {
+        if (targetKey.startsWith("webgame:")) {
+            val domain = targetKey.removePrefix("webgame:").lowercase()
+            if (SHARED_WEB_DOMAINS.any { d -> domain == d || domain.endsWith(".$d") }) {
+                return CANONICAL_YOUTUBE_WEB_KEY
+            }
+        }
+        return targetKey
     }
 
     fun matchesSharedWebDomain(hostOrUrl: String): String? {
@@ -87,7 +111,7 @@ object SharedAppSessionManager {
     }
 
     fun isSharedTarget(packageName: String): Boolean {
-        if (packageName in SHARED_APP_PACKAGES) return true
+        if (packageName in SHARED_APP_PACKAGES || packageName == CANONICAL_YOUTUBE_WEB_KEY) return true
         if (packageName.startsWith("webgame:")) {
             val domain = packageName.removePrefix("webgame:").lowercase()
             return SHARED_WEB_DOMAINS.any { d -> domain == d || domain.endsWith(".$d") }
@@ -111,7 +135,7 @@ object SharedAppSessionManager {
 
     @Synchronized
     fun startChildCountedSession(targetKey: String) {
-        activeChildSessions.add(targetKey)
+        activeChildSessions.add(canonicalTargetKey(targetKey))
     }
 
     @Synchronized
@@ -119,7 +143,7 @@ object SharedAppSessionManager {
         if (targetKey == null) {
             activeChildSessions.clear()
         } else {
-            activeChildSessions.remove(targetKey)
+            activeChildSessions.remove(canonicalTargetKey(targetKey))
         }
     }
 
@@ -130,12 +154,13 @@ object SharedAppSessionManager {
         duration: AdultSessionDuration,
         nowElapsedMs: Long = safeElapsedRealtime()
     ): AdultSessionState {
+        val canonicalKey = canonicalTargetKey(targetKey)
         activeChildSessions.clear()
         childLeftSinceElapsedMs.clear()
         adultLeftSinceElapsedMs = null
         val expiresAt = duration.durationMs?.let { nowElapsedMs + it }
         val state = AdultSessionState(
-            targetKey = targetKey,
+            targetKey = canonicalKey,
             duration = duration,
             startedAtElapsedMs = nowElapsedMs,
             expiresAtElapsedMs = expiresAt
@@ -143,7 +168,7 @@ object SharedAppSessionManager {
         activeAdultSession = state
         context?.let {
             it.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(KEY_TARGET, targetKey)
+                .putString(KEY_TARGET, canonicalKey)
                 .putString(KEY_DURATION, duration.name)
                 .putLong(KEY_STARTED_ELAPSED, nowElapsedMs)
                 .putLong(KEY_EXPIRES_ELAPSED, expiresAt ?: -1L)
@@ -215,9 +240,7 @@ object SharedAppSessionManager {
         activeChildSessions.clear()
         childLeftSinceElapsedMs.clear()
         val adult = getActiveAdultSession(context) ?: return false
-        if (adult.duration == AdultSessionDuration.UNTIL_LOCK ||
-            adult.duration == AdultSessionDuration.UNTIL_CLOSE
-        ) {
+        if (adult.duration == AdultSessionDuration.UNTIL_LOCK) {
             endAdultSession(context)
             return true
         }
@@ -259,18 +282,19 @@ object SharedAppSessionManager {
         nowElapsedMs: Long = safeElapsedRealtime(),
         context: Context? = null
     ): SharedGateDecision {
-        if (!sharedModeActive || !isSharedTarget(targetKey)) {
+        val canonicalKey = canonicalTargetKey(targetKey)
+        if (!sharedModeActive || !isSharedTarget(canonicalKey)) {
             return SharedGateDecision.NOT_SHARED
         }
         val adult = getActiveAdultSession(context, nowElapsedMs)
-        if (adult != null && adult.targetKey == targetKey) {
+        if (adult != null && canonicalTargetKey(adult.targetKey) == canonicalKey) {
             return SharedGateDecision.ALLOW_ADULT_UNCOUNTED
         }
         if (isScheduledLock || remainingBudgetMs <= 0L) {
-            activeChildSessions.remove(targetKey)
+            activeChildSessions.remove(canonicalKey)
             return SharedGateDecision.SHOW_CHOOSER_LOCKED_AT_ZERO
         }
-        if (targetKey in activeChildSessions) {
+        if (canonicalKey in activeChildSessions) {
             return SharedGateDecision.ALLOW_CHILD_COUNTED
         }
         return SharedGateDecision.SHOW_CHOOSER

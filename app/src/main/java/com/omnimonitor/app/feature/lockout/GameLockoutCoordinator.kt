@@ -187,6 +187,7 @@ object GameLockoutCoordinator {
         if (spotifyInstalled || !includeSpotify) {
             setAppPoolMembership(context, DEFAULT_GAMES_POOL_ID, "com.spotify.music", included = includeSpotify)
         }
+        SharedAppSessionManager.setSharedModeEnabled(context, true)
     }
 
     fun startEnforcementService(context: Context) {
@@ -432,6 +433,7 @@ object GameLockoutCoordinator {
             val isScheduledLock = isSleepNow || ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
             val remainingMsForShared = (effectiveBudgetMs - (currentUsage?.usedMs ?: 0L)).coerceAtLeast(0L)
             val sharedModeActive = SharedAppSessionManager.isSharedModeActive(context)
+            var effectiveVisiblePackages = visiblePackages
             val sharedTarget = visiblePackages.firstOrNull { pkg ->
                 SharedAppSessionManager.isSharedTarget(pkg) &&
                     (pkg in members || (sharedModeActive && pkg.startsWith("webgame:")))
@@ -447,27 +449,36 @@ object GameLockoutCoordinator {
                         context = context
                     )
                 ) {
-                    SharedGateDecision.ALLOW_ADULT_UNCOUNTED -> continue
+                    SharedGateDecision.ALLOW_ADULT_UNCOUNTED -> {
+                        val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
+                        effectiveVisiblePackages = visiblePackages.filterNot { pkg ->
+                            SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
+                        }.toSet()
+                    }
                     SharedGateDecision.SHOW_CHOOSER,
                     SharedGateDecision.SHOW_CHOOSER_LOCKED_AT_ZERO -> {
                         val remMin = (remainingMsForShared / 60_000L).toInt().coerceAtLeast(0)
                         val zeroBudget = isScheduledLock || remainingMsForShared <= 0L
                         if (!drillModeEnabled && Settings.canDrawOverlays(context)) {
+                            val reasonText = when {
+                                isScheduledLock -> "Night Quiet / Study active — Adult Session (Quick PIN) available"
+                                zeroBudget -> "Daily budget reached — Adult Session (Quick PIN) available"
+                                else -> "Shared app — choose how to continue"
+                            }
                             val chooserIntent = Intent(context, LockedAppActivity::class.java).apply {
                                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                                 putExtra(LockedAppActivity.EXTRA_RULE_ID, rule.ruleId)
                                 putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, sharedTarget)
-                                putExtra(
-                                    LockedAppActivity.EXTRA_REASON,
-                                    if (zeroBudget) "Daily budget reached — Adult Session (Quick PIN) available"
-                                    else "Shared app — choose how to continue"
-                                )
+                                putExtra(LockedAppActivity.EXTRA_REASON, reasonText)
                                 putExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, true)
                                 putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, remMin)
                                 putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, zeroBudget)
                             }
                             runCatching { context.startActivity(chooserIntent) }
-                            continue
+                            val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
+                            effectiveVisiblePackages = visiblePackages.filterNot { pkg ->
+                                SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
+                            }.toSet()
                         }
                     }
                     SharedGateDecision.ALLOW_CHILD_COUNTED,
@@ -479,7 +490,7 @@ object GameLockoutCoordinator {
                 SessionTickInput(
                     rule = effectiveRule,
                     poolUsage = currentUsage,
-                    visiblePackages = visiblePackages,
+                    visiblePackages = effectiveVisiblePackages,
                     lockedMembers = members,
                     isInteractive = isInteractive,
                     isKeyguardLocked = isKeyguardLocked,
@@ -491,7 +502,7 @@ object GameLockoutCoordinator {
                 )
             )
 
-            if (!tickResult.pauseCounting && deltaMs > 0L) {
+            if (!tickResult.pauseCounting && !isScheduledLock && deltaMs > 0L) {
                 lastGameActiveElapsedMs = nowElapsed
                 continuousSessionMs = if (tickResult.resetContinuousSession) 0L else continuousSessionMs + deltaMs
                 val updated = LockPolicyEngine.addUnionPoolDelta(currentUsage, rule.ruleId, cycleKey, deltaMs, nowUtc)

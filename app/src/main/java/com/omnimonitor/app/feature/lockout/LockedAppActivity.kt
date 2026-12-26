@@ -277,19 +277,33 @@ class LockedAppActivity : ComponentActivity() {
                                         Text("Continue (uses budget • ${sharedRemainingMin}m left)")
                                     }
                                 } else {
+                                    val isSchedReason = reason.contains("Night Quiet", ignoreCase = true) ||
+                                        reason.contains("Study", ignoreCase = true)
                                     Text(
-                                        text = "Daily budget is at 0m. Start an Adult Session or unlock +15m with Quick PIN.",
+                                        text = if (isSchedReason) {
+                                            "Night Quiet / Study is active. Start an Adult Session or unlock +15m with Quick PIN / TOTP / Recovery Code."
+                                        } else {
+                                            "Daily budget is at 0m. Start an Adult Session or unlock +15m with Quick PIN / TOTP / Recovery Code."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = sem.warning
                                     )
                                     Spacer(Modifier.height(6.dp))
                                     OutlinedButton(
                                         onClick = {
-                                            val res = ParentCommandEngine.verifyLocalParentPinWithGuard(applicationContext, adultPin)
-                                            if (res.authorized) {
-                                                scope.launch {
-                                                    val dao = AppDatabase.getInstance(applicationContext).lockDao()
-                                                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                            scope.launch {
+                                                val dao = AppDatabase.getInstance(applicationContext).lockDao()
+                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                                val res = withContext(Dispatchers.IO) {
+                                                    TotpVerificationService.verifyWithPinOrTotp(
+                                                        applicationContext,
+                                                        dao,
+                                                        adultPin,
+                                                        nowUtc,
+                                                        SystemClock.elapsedRealtime()
+                                                    )
+                                                }
+                                                if (res.authorized) {
                                                     val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "chooser_unlock")
                                                     withContext(Dispatchers.IO) {
                                                         dao.upsertTimer(pass)
@@ -297,13 +311,37 @@ class LockedAppActivity : ComponentActivity() {
                                                     }
                                                     SharedAppSessionManager.startChildCountedSession(pkgName)
                                                     finish()
+                                                } else {
+                                                    chooserError = res.message.ifBlank { "Enter Quick PIN, TOTP, or Recovery Code below." }
                                                 }
-                                            } else {
-                                                chooserError = res.message.ifBlank { "Enter Quick PIN below to unlock +15m." }
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Unlock +15m (Quick PIN)") }
+                                    ) { Text("Unlock +15m (PIN / TOTP)") }
+                                    if (ParentCommandEngine.getPairedSecretBase32(applicationContext) != null) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                                    val req = ParentCommandEngine.buildSignedRequest(applicationContext, 15, "Extra time for $appLabel", nowUtc)
+                                                    if (req != null) {
+                                                        P2pSyncQueue.enqueue(applicationContext, req)
+                                                        WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
+                                                        chooserError = "Sent +15m request over Wi-Fi."
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("Ask +15m") }
+                                            OutlinedButton(
+                                                onClick = { showPassScanner = true },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("Scan Pass QR") }
+                                        }
+                                    }
                                 }
 
                                 Spacer(Modifier.height(12.dp))
@@ -361,10 +399,10 @@ class LockedAppActivity : ComponentActivity() {
                                 Spacer(Modifier.height(8.dp))
                                 OutlinedTextField(
                                     value = adultPin,
-                                    onValueChange = { adultPin = it.filter(Char::isDigit).take(8) },
-                                    label = { Text("Quick PIN") },
+                                    onValueChange = { adultPin = it.take(20) },
+                                    label = { Text("Quick PIN, TOTP, or Recovery Code") },
                                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -386,16 +424,28 @@ class LockedAppActivity : ComponentActivity() {
                                     ) { Text("Back") }
                                     Button(
                                         onClick = {
-                                            val res = ParentCommandEngine.verifyLocalParentPinWithGuard(applicationContext, adultPin)
-                                            if (res.authorized) {
-                                                SharedAppSessionManager.startAdultSession(
-                                                    context = applicationContext,
-                                                    targetKey = pkgName,
-                                                    duration = selectedDuration
-                                                )
-                                                finish()
-                                            } else {
-                                                chooserError = res.message
+                                            scope.launch {
+                                                val dao = AppDatabase.getInstance(applicationContext).lockDao()
+                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                                val res = withContext(Dispatchers.IO) {
+                                                    TotpVerificationService.verifyWithPinOrTotp(
+                                                        applicationContext,
+                                                        dao,
+                                                        adultPin,
+                                                        nowUtc,
+                                                        SystemClock.elapsedRealtime()
+                                                    )
+                                                }
+                                                if (res.authorized) {
+                                                    SharedAppSessionManager.startAdultSession(
+                                                        context = applicationContext,
+                                                        targetKey = pkgName,
+                                                        duration = selectedDuration
+                                                    )
+                                                    finish()
+                                                } else {
+                                                    chooserError = res.message
+                                                }
                                             }
                                         },
                                         modifier = Modifier.weight(1f)

@@ -659,19 +659,68 @@ fun SettingsScreen(
                                     runCatching {
                                         val inFile = File(context.filesDir, "omnimonitor_backup.ombk")
                                         if (!inFile.exists()) return@runCatching "No backup file found."
-                                        val testBytes = inFile.inputStream().use { ins ->
-                                            EncryptedBackupEngine.decryptBytes(ins.readBytes(), backupPassphrase.toCharArray())
+                                        val valid = inFile.inputStream().use { ins ->
+                                            EncryptedBackupEngine.verifyChunked(ins, backupPassphrase.toCharArray())
                                         }
-                                        if (EncryptedBackupEngine.hasValidSqliteHeader(testBytes)) {
-                                            "Verified backup (${testBytes.size / 1024} KB, valid SQLite3 header)"
+                                        if (valid) {
+                                            "Verified backup (valid AES-GCM chunks & SQLite3 header)"
                                         } else {
-                                            "Decrypted but invalid SQLite header!"
+                                            "Backup verification failed (wrong passphrase or corrupt header)."
                                         }
                                     }.getOrElse { "Verify failed: ${it.message}" }
                                 }
                                 backupStatus = res
                             }
                         }) { Text("Verify Backup") }
+                    }
+                    val safRestoreLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            if (backupPassphrase.length < 6) {
+                                backupStatus = "Enter backup passphrase (6+ chars) before restoring."
+                                return@rememberLauncherForActivityResult
+                            }
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val verified = context.contentResolver.openInputStream(uri)?.use { ins ->
+                                            EncryptedBackupEngine.verifyChunked(ins, backupPassphrase.toCharArray())
+                                        } ?: false
+                                        if (!verified) return@runCatching "Restore aborted: invalid passphrase or corrupt backup."
+                                        val dbFile = context.getDatabasePath("omnimonitor.db")
+                                        val tmpFile = File(dbFile.parentFile, "omnimonitor.db.restore.tmp")
+                                        context.contentResolver.openInputStream(uri)?.use { ins ->
+                                            tmpFile.outputStream().use { out ->
+                                                EncryptedBackupEngine.decryptChunked(ins, out, backupPassphrase.toCharArray())
+                                            }
+                                        } ?: return@runCatching "Unable to open selected backup."
+                                        val headerBytes = tmpFile.inputStream().use { ins ->
+                                            ByteArray(16).also { buf -> ins.read(buf) }
+                                        }
+                                        if (!EncryptedBackupEngine.hasValidSqliteHeader(headerBytes)) {
+                                            tmpFile.delete()
+                                            return@runCatching "Restore aborted: decrypted file is not a valid SQLite DB."
+                                        }
+                                        val db = com.omnimonitor.app.core.database.AppDatabase.getInstance(context)
+                                        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
+                                        db.close()
+                                        if (tmpFile.renameTo(dbFile)) {
+                                            File(dbFile.parentFile, "omnimonitor.db-wal").delete()
+                                            File(dbFile.parentFile, "omnimonitor.db-shm").delete()
+                                            "Atomic SAF restore succeeded — restart app to reload DB."
+                                        } else {
+                                            tmpFile.delete()
+                                            "Restore failed during atomic swap."
+                                        }
+                                    }.getOrElse { "Restore failed: ${it.message}" }
+                                }
+                                backupStatus = res
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = { safRestoreLauncher.launch(arrayOf("*/*")) }) {
+                        Text("Restore from SAF Backup")
                     }
                     backupStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                 }

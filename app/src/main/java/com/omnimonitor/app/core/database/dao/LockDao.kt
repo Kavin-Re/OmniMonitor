@@ -115,6 +115,18 @@ interface LockDao {
     @Query("DELETE FROM totp_recovery_codes")
     suspend fun clearRecoveryCodes()
 
+    @Query("DELETE FROM lock_rules WHERE ruleId = :ruleId")
+    suspend fun deleteRule(ruleId: String)
+
+    @Query("DELETE FROM lock_rule_members WHERE ruleId = :ruleId")
+    suspend fun deleteMembersForRule(ruleId: String)
+
+    @Transaction
+    suspend fun deleteCustomRuleWithMembers(ruleId: String) {
+        deleteMembersForRule(ruleId)
+        deleteRule(ruleId)
+    }
+
     @Transaction
     suspend fun replaceRecoveryCodes(codes: List<TotpRecoveryCodeEntity>) {
         clearRecoveryCodes()
