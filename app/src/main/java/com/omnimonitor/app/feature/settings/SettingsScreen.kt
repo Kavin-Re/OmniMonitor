@@ -498,8 +498,15 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
-                    Button(onClick = { onToggleWebCompanion(false) }) {
-                        Text(if (webCompanion.isRunning) "Stop Web Companion" else "Start Localhost Companion (127.0.0.1)")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onToggleWebCompanion(false) }) {
+                            Text(if (webCompanion.isRunning) "Stop Web Companion" else "Start Localhost (127.0.0.1)")
+                        }
+                        if (!webCompanion.isRunning) {
+                            OutlinedButton(onClick = { onToggleWebCompanion(true) }) {
+                                Text("Start Tailscale")
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
@@ -708,12 +715,27 @@ fun SettingsScreen(
                                             tmpFile.delete()
                                             return@runCatching "Restore aborted: decrypted file is not a valid SQLite DB."
                                         }
+                                        val checkOk = runCatching {
+                                            android.database.sqlite.SQLiteDatabase.openDatabase(
+                                                tmpFile.absolutePath,
+                                                null,
+                                                android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+                                            ).use { sq ->
+                                                sq.rawQuery("PRAGMA integrity_check", null).use { c ->
+                                                    c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
+                                                }
+                                            }
+                                        }.getOrDefault(false)
+                                        if (!checkOk) {
+                                            tmpFile.delete()
+                                            return@runCatching "Restore aborted: SQLite integrity_check failed."
+                                        }
                                         val db = com.omnimonitor.app.core.database.AppDatabase.getInstance(context)
                                         db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
                                         db.close()
+                                        File(dbFile.parentFile, "omnimonitor.db-wal").delete()
+                                        File(dbFile.parentFile, "omnimonitor.db-shm").delete()
                                         if (tmpFile.renameTo(dbFile)) {
-                                            File(dbFile.parentFile, "omnimonitor.db-wal").delete()
-                                            File(dbFile.parentFile, "omnimonitor.db-shm").delete()
                                             "Atomic SAF restore succeeded — restart app to reload DB."
                                         } else {
                                             tmpFile.delete()

@@ -152,6 +152,27 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                 runCatching { db.meshDao().getAllPeers() }.getOrDefault(emptyList())
             }
+        },
+        omniAuthValidator = { header ->
+            val nowUtc = com.omnimonitor.app.feature.lockout.TrustedTimeClock.now().trustedUtcMs
+            if (header.startsWith("OMNI1|")) {
+                val secret = com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(context)
+                    ?.let { com.omnimonitor.app.feature.lockout.TotpEngine.decodeBase32(it) }
+                val lastSeq = com.omnimonitor.app.feature.lockout.ParentCommandEngine.getLastAcceptedChildSequence(context)
+                secret != null && com.omnimonitor.app.feature.lockout.ParentCommandEngine.verifyToken(
+                    secret, header, nowUtc, lastSeq
+                ) is com.omnimonitor.app.feature.lockout.CommandVerifyResult.Valid
+            } else {
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                    com.omnimonitor.app.feature.lockout.TotpVerificationService.verifyWithPinOrTotp(
+                        context = context,
+                        dao = db.lockDao(),
+                        candidate = header,
+                        nowUtcMs = nowUtc,
+                        elapsedRealtimeMs = android.os.SystemClock.elapsedRealtime()
+                    ).authorized
+                }
+            }
         }
     )
 

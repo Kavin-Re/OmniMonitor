@@ -969,3 +969,11 @@ PENDING DEVICE VERIFY:
 - Added `screenWidthDp >= 600` adaptive padding and 4-column tablet Bento grid in `DashboardScreen.kt`.
 - Replaced `"Net C1"` with `"Network Probes"` in `DiagnosticsHubScreen.kt`, collapsed >5 dangerous permissions behind `"Show all N"` in `ActivityCategoryScreens.kt`, added inline `"Grant Permission"` buttons in `RadioSensorLogScreens.kt`, moved CSV export to `Dispatchers.IO` in `TimelineScreen.kt`, and added `OemCompatibilityRegistry.openOemAutostartOrBatterySettings()` + Settings launcher button.
 - Verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 138. Batch 4 (Workstation Refocus) — Workstation Hardening, Backup `isFinal` AAD, FileProvider OTA & Widget Polish
+- Hardened `WebCompanionServer` (`omniAuthValidator` checking real `OMNI1|` / PIN / TOTP via `OmniViewModel`, bounded headers, `clientScope` cancellation on `stop()`, `suspend fun streamPersistentSse` with `delay(2000L)`, `tun`/`tailscale` interface check in `findTailscaleIpv4()`, `*.ts.net` MagicDNS support, `NaN`/`Infinity` guard in `buildStatusJson`, `GET /api/diagnostics` & `GET /api/exit-reasons`, and 5-tab streaming `fetch` `ReadableStream` console in `buildConsoleHtml()`).
+- Added Tailscale bind toggle (`Start Tailscale`) and `PRAGMA integrity_check` + pre-swap `-wal`/`-shm` cleanup in `SettingsScreen.kt` SAF restore.
+- Added authenticated `isFinal` flag to `EncryptedBackupEngine` `OMBK\x02` AAD (`buildV2Aad`) to reject truncated streams even with a forged EOF sentinel.
+- Added `androidx.core.content.FileProvider` (`file_paths.xml`, `AndroidManifest.xml`) and wired `OtaUpdateManager` non-DO installs to use `FileProvider.getUriForFile` + `ACTION_VIEW`.
+- Hardened `OmniWidgetProvider` (`withTimeoutOrNull(8_000L)` inside `goAsync()`, `ACTION_REFRESH_WIDGET` button, and `onAppWidgetOptionsChanged` compact/tablet density).
+- Added `Batch4WorkstationAndBackupTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -25,9 +27,11 @@ data class WebCompanionState(
 
 class WebCompanionServer(
     private val stateProvider: () -> OmniUiState,
-    private val peersProvider: () -> List<com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity> = { emptyList() }
+    private val peersProvider: () -> List<com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity> = { emptyList() },
+    private val omniAuthValidator: ((String) -> Boolean)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var clientScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -54,7 +58,7 @@ class WebCompanionServer(
                 } catch (_: Exception) {
                     break
                 }
-                launch { handleClient(client, token, port, host) }
+                clientScope.launch { handleClient(client, token, port, host) }
             }
         }
         return WebCompanionState(isRunning = true, bindHost = host, port = port, ephemeralToken = token)
@@ -62,6 +66,7 @@ class WebCompanionServer(
 
     fun stop(): WebCompanionState {
         acceptJob?.cancel()
+        clientScope.coroutineContext.cancelChildren()
         try {
             serverSocket?.close()
         } catch (_: Exception) {
@@ -70,11 +75,11 @@ class WebCompanionServer(
         return WebCompanionState(isRunning = false)
     }
 
-    private fun handleClient(client: Socket, expectedToken: String, boundPort: Int, boundHost: String) {
+    private suspend fun handleClient(client: Socket, expectedToken: String, boundPort: Int, boundHost: String) {
         client.use { sock ->
             sock.soTimeout = 3000
             val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
-            val requestLine = reader.readLine() ?: return
+            val requestLine = reader.readLine()?.take(2048) ?: return
             val parts = requestLine.split(" ")
             val method = parts.getOrNull(0)?.uppercase() ?: "GET"
             val path = parts.getOrNull(1) ?: "/"
@@ -83,8 +88,14 @@ class WebCompanionServer(
             var hostHeader: String? = null
             var originHeader: String? = null
             var omniAuthHeader: String? = null
-            while (true) {
+            var headerLines = 0
+            while (headerLines < 64) {
                 val line = reader.readLine() ?: break
+                headerLines++
+                if (line.length > 4096) {
+                    writeResponse(sock, "431 Request Header Fields Too Large", "{\"error\":\"header_too_large\"}")
+                    return
+                }
                 if (line.isEmpty()) break
                 when {
                     line.startsWith("Authorization:", ignoreCase = true) ->
@@ -114,8 +125,9 @@ class WebCompanionServer(
             }
 
             if (method == "POST" && path.startsWith("/api/lockout/")) {
-                if (omniAuthHeader.isNullOrBlank() || (!omniAuthHeader.startsWith("OMNI1:") && omniAuthHeader.length < 6)) {
-                    writeResponse(sock, "403 Forbidden", "{\"error\":\"omni1_or_totp_required_for_lockout_mutation\"}")
+                val validOmniAuth = !omniAuthHeader.isNullOrBlank() && (omniAuthValidator?.invoke(omniAuthHeader) == true)
+                if (!validOmniAuth) {
+                    writeResponse(sock, "403 Forbidden", "{\"error\":\"valid_omni1_or_totp_required\"}")
                     return
                 }
                 writeResponse(sock, "200 OK", "{\"status\":\"accepted\"}")
@@ -131,16 +143,18 @@ class WebCompanionServer(
             val body = when (path) {
                 "/api/status" -> buildStatusJson(ui)
                 "/api/timeline" -> buildTimelineJson(ui)
+                "/api/diagnostics" -> buildDiagnosticsJson(ui)
+                "/api/exit-reasons" -> buildExitReasonsJson(ui)
                 "/api/devices" -> buildDevicesJson(peersProvider())
                 else -> JSONObject().apply {
-                    put("endpoints", JSONArray(listOf("/", "/api/status", "/api/timeline", "/api/devices", "/api/events")))
+                    put("endpoints", JSONArray(listOf("/", "/api/status", "/api/timeline", "/api/diagnostics", "/api/exit-reasons", "/api/devices", "/api/events")))
                 }.toString(2)
             }
             writeResponse(sock, "200 OK", body)
         }
     }
 
-    private fun streamPersistentSse(sock: Socket) {
+    private suspend fun streamPersistentSse(sock: Socket) {
         val headers = "HTTP/1.1 200 OK\r\n" +
             "Content-Type: text/event-stream; charset=utf-8\r\n" +
             "Cache-Control: no-store\r\n" +
@@ -155,7 +169,7 @@ class WebCompanionServer(
             val payload = "event: status\ndata: $singleLine\n\n".toByteArray(Charsets.UTF_8)
             out.write(payload)
             out.flush()
-            Thread.sleep(2000L)
+            delay(2000L)
             ticks++
         }
     }
@@ -191,12 +205,18 @@ class WebCompanionServer(
     private fun buildConsoleHtml(): String = """
         <!doctype html>
         <html lang="en"><head><meta charset="utf-8"><title>OmniMonitor Workstation</title>
-        <style>body{font-family:system-ui,sans-serif;background:#0f1114;color:#e6e8eb;margin:20px}nav button{margin-right:8px;padding:8px 12px;background:#1e232a;color:#e6e8eb;border:1px solid #333;border-radius:6px;cursor:pointer}pre{background:#16191e;padding:12px;border-radius:8px;overflow:auto}</style>
-        </head><body><h2>OmniMonitor Local Console</h2>
-        <div><input id="tok" type="password" placeholder="Bearer token" style="width:320px;padding:6px"> <button onclick="load('/api/status')">Connect</button></div>
-        <nav style="margin:12px 0"><button onclick="load('/api/status')">Status</button><button onclick="load('/api/timeline')">Timeline</button><button onclick="load('/api/events')">SSE Snapshot</button><button onclick="clearOut()">Clear</button></nav>
+        <style>body{font-family:system-ui,sans-serif;background:#0f1114;color:#e6e8eb;margin:20px}nav button{margin-right:8px;padding:8px 12px;background:#1e232a;color:#e6e8eb;border:1px solid #333;border-radius:6px;cursor:pointer}pre{background:#16191e;padding:12px;border-radius:8px;overflow:auto;max-height:70vh}</style>
+        </head><body><h2>OmniMonitor 4-Device Workstation Console</h2>
+        <div><input id="tok" type="password" placeholder="Bearer token" style="width:320px;padding:6px"> <button onclick="load('/api/status')">Connect</button> <button onclick="stopSse()">Stop SSE</button></div>
+        <nav style="margin:12px 0"><button onclick="startSse()">Live SSE</button><button onclick="load('/api/timeline')">Timeline</button><button onclick="load('/api/diagnostics')">Diagnostics</button><button onclick="load('/api/exit-reasons')">Exit Reasons</button><button onclick="load('/api/devices')">Devices</button><button onclick="clearOut()">Clear</button></nav>
         <pre id="out">Enter Bearer token from OmniMonitor Settings → Web Companion.</pre>
-        <script>async function load(p){const t=document.getElementById('tok').value;const r=await fetch(p,{headers:{Authorization:'Bearer '+t}});document.getElementById('out').textContent=await r.text();}function clearOut(){document.getElementById('out').textContent='';}</script>
+        <script>
+        let sseCtrl=null;
+        function stopSse(){if(sseCtrl){sseCtrl.abort();sseCtrl=null;}}
+        async function load(p){stopSse();const t=document.getElementById('tok').value;const r=await fetch(p,{headers:{Authorization:'Bearer '+t}});document.getElementById('out').textContent=await r.text();}
+        async function startSse(){stopSse();sseCtrl=new AbortController();const t=document.getElementById('tok').value;const out=document.getElementById('out');out.textContent='Streaming SSE...\\n';const r=await fetch('/api/events',{headers:{Authorization:'Bearer '+t},signal:sseCtrl.signal});const reader=r.body.getReader();const dec=new TextDecoder();while(true){const{value,done}=await reader.read();if(done)break;out.textContent=dec.decode(value,{stream:true});}}
+        function clearOut(){stopSse();document.getElementById('out').textContent='';}
+        </script>
         </body></html>
     """.trimIndent()
 
@@ -229,7 +249,10 @@ class WebCompanionServer(
 
         fun findTailscaleIpv4(): String? = runCatching {
             java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-                .filter { it.isUp && !it.isLoopback }
+                .filter { nif ->
+                    nif.isUp && !nif.isLoopback &&
+                        (nif.name.startsWith("tun", ignoreCase = true) || nif.name.startsWith("tailscale", ignoreCase = true))
+                }
                 .flatMap { it.inetAddresses.toList() }
                 .filterIsInstance<java.net.Inet4Address>()
                 .mapNotNull { it.hostAddress }
@@ -241,6 +264,9 @@ class WebCompanionServer(
             return octets.size == 4 && octets[0] == 100 && octets[1] in 64..127
         }
 
+        private fun isMagicDnsHost(hostNoPort: String): Boolean =
+            hostNoPort.endsWith(".ts.net") && hostNoPort.length > ".ts.net".length
+
         fun isAllowedHostAndOrigin(
             hostHeader: String?,
             originHeader: String?,
@@ -249,18 +275,26 @@ class WebCompanionServer(
         ): Boolean {
             val h = hostHeader?.trim()?.lowercase() ?: return false
             val validHosts = mutableSetOf("127.0.0.1", "localhost", "127.0.0.1:$boundPort", "localhost:$boundPort")
-            if (isTailscaleCgnatIp(boundHost)) {
+            val tailscaleActive = isTailscaleCgnatIp(boundHost)
+            if (tailscaleActive) {
                 validHosts.add(boundHost.lowercase())
                 validHosts.add("${boundHost.lowercase()}:$boundPort")
             }
-            if (h !in validHosts) return false
+            val hostNoPort = h.substringBefore(":")
+            val hostOk = (h in validHosts) || (tailscaleActive && isMagicDnsHost(hostNoPort))
+            if (!hostOk) return false
             if (!originHeader.isNullOrBlank()) {
                 val o = originHeader.trim().lowercase()
+                val originHost = o.removePrefix("http://").removePrefix("https://").substringBefore("/").substringBefore(":")
                 val okOrigin = o == "http://127.0.0.1" ||
                     o == "http://localhost" ||
                     o.startsWith("http://127.0.0.1:") ||
                     o.startsWith("http://localhost:") ||
-                    (isTailscaleCgnatIp(boundHost) && (o == "http://$boundHost" || o.startsWith("http://$boundHost:")))
+                    (tailscaleActive && (
+                        o == "http://$boundHost" ||
+                            o.startsWith("http://$boundHost:") ||
+                            isMagicDnsHost(originHost)
+                        ))
                 if (!okOrigin) return false
             }
             return true
@@ -278,17 +312,34 @@ class WebCompanionServer(
         }
 
         fun buildStatusJson(ui: OmniUiState): String {
+            val safeWatts = ui.battery.powerWatts.let { if (it.isFinite()) it else 0f }
             return JSONObject().apply {
                 put("healthScore", ui.healthScore)
                 put("batteryPercent", ui.battery.levelPercent)
                 put("batteryStatus", ui.battery.statusLabel)
-                put("powerWatts", ui.battery.powerWatts)
+                put("powerWatts", safeWatts)
                 put("activeTransport", ui.radio.activeTransport)
                 put("mobileBytes24h", ui.network.mobileBytes24h)
                 put("tetheringBytes24h", ui.hotspot.tetheringBytes24h ?: JSONObject.NULL)
                 put("screenTime24hMs", ui.screenTime.totalScreenTimeMs)
                 put("storageFreeBytes", ui.storage.freeBytes)
             }.toString(2)
+        }
+
+        fun buildDiagnosticsJson(ui: OmniUiState): String {
+            fun esc(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
+            val items = ui.apiDiagnostics.joinToString(",\n") { d ->
+                """    {"name":"${esc(d.name)}","category":"${esc(d.category)}","state":"${d.state.name}","detail":"${esc(d.detail)}"}"""
+            }
+            return "{\n  \"count\": ${ui.apiDiagnostics.size},\n  \"diagnostics\": [\n$items\n  ]\n}"
+        }
+
+        fun buildExitReasonsJson(ui: OmniUiState): String {
+            fun esc(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
+            val items = ui.exitReasons.joinToString(",\n") { e ->
+                """    {"processName":"${esc(e.processName)}","reason":"${esc(e.reason)}","timestampMs":${e.timestampMs},"importance":${e.importance},"pssKb":${e.pssKb}}"""
+            }
+            return "{\n  \"count\": ${ui.exitReasons.size},\n  \"exitReasons\": [\n$items\n  ]\n}"
         }
 
         fun buildTimelineJson(ui: OmniUiState): String {

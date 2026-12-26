@@ -32,11 +32,12 @@ object EncryptedBackupEngine {
         return total
     }
 
-    private fun buildV2Aad(magic: ByteArray, salt: ByteArray, chunkIndex: Int): ByteArray =
-        ByteBuffer.allocate(magic.size + salt.size + 4)
+    private fun buildV2Aad(magic: ByteArray, salt: ByteArray, chunkIndex: Int, isFinal: Boolean): ByteArray =
+        ByteBuffer.allocate(magic.size + salt.size + 5)
             .put(magic)
             .put(salt)
             .putInt(chunkIndex)
+            .put(if (isFinal) 1.toByte() else 0.toByte())
             .array()
 
     fun hasValidSqliteHeader(bytes: ByteArray): Boolean {
@@ -63,24 +64,42 @@ object EncryptedBackupEngine {
         output.write(MAGIC_V2)
         output.write(salt)
 
-        val buf = ByteArray(CHUNK_SIZE)
+        var curBuf = ByteArray(CHUNK_SIZE)
+        var curRead = readChunk(input, curBuf)
+        var nextBuf = ByteArray(CHUNK_SIZE)
         var chunkIndex = 0
-        while (true) {
-            val read = input.read(buf)
-            if (read <= 0) break
+        while (curRead > 0) {
+            val nextRead = readChunk(input, nextBuf)
+            val isFinal = nextRead <= 0
             val iv = ByteArray(IV_BYTES).also { rng.nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
-            cipher.updateAAD(buildV2Aad(MAGIC_V2, salt, chunkIndex))
-            val encrypted = cipher.doFinal(buf, 0, read)
+            cipher.updateAAD(buildV2Aad(MAGIC_V2, salt, chunkIndex, isFinal))
+            val encrypted = cipher.doFinal(curBuf, 0, curRead)
 
             output.write(ByteBuffer.allocate(4).putInt(encrypted.size).array())
+            output.write(if (isFinal) 1 else 0)
             output.write(iv)
             output.write(encrypted)
             chunkIndex++
+            if (isFinal) break
+            val tmp = curBuf
+            curBuf = nextBuf
+            nextBuf = tmp
+            curRead = nextRead
         }
         output.write(ByteBuffer.allocate(4).putInt(0).array()) // EOF sentinel
         output.flush()
+    }
+
+    private fun readChunk(input: InputStream, buf: ByteArray): Int {
+        var total = 0
+        while (total < buf.size) {
+            val n = input.read(buf, total, buf.size - total)
+            if (n <= 0) break
+            total += n
+        }
+        return total
     }
 
     fun decryptChunked(input: InputStream, output: OutputStream, passphrase: CharArray) {
@@ -99,11 +118,25 @@ object EncryptedBackupEngine {
 
         val lenBuf = ByteArray(4)
         var chunkIndex = 0
+        var sawFinalChunk = false
         while (true) {
             if (readFully(input, lenBuf) != 4) throw IllegalArgumentException("Truncated chunk length")
             val encLen = ByteBuffer.wrap(lenBuf).int
-            if (encLen == 0) break
+            if (encLen == 0) {
+                if (isV2 && chunkIndex > 0 && !sawFinalChunk) {
+                    throw IllegalArgumentException("Truncated backup stream: missing final chunk")
+                }
+                break
+            }
             require(encLen in 16..(CHUNK_SIZE + 1024)) { "Invalid chunk size $encLen" }
+
+            val isFinal = if (isV2) {
+                val flag = input.read()
+                if (flag != 0 && flag != 1) throw IllegalArgumentException("Truncated or invalid chunk flag")
+                flag == 1
+            } else {
+                false
+            }
 
             val iv = ByteArray(IV_BYTES)
             if (readFully(input, iv) != IV_BYTES) throw IllegalArgumentException("Truncated chunk IV")
@@ -113,10 +146,11 @@ object EncryptedBackupEngine {
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            val aad = if (isV2) buildV2Aad(magic, salt, chunkIndex) else ByteBuffer.allocate(4).putInt(chunkIndex).array()
+            val aad = if (isV2) buildV2Aad(magic, salt, chunkIndex, isFinal) else ByteBuffer.allocate(4).putInt(chunkIndex).array()
             cipher.updateAAD(aad)
             val plain = cipher.doFinal(encBytes)
             output.write(plain)
+            if (isFinal) sawFinalChunk = true
             chunkIndex++
         }
         output.flush()
