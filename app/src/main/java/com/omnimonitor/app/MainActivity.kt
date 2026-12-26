@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
     private var pendingRoute by mutableStateOf<String?>(null)
     private var pendingSyncToken by mutableStateOf<String?>(null)
     private var appUnlockedState by mutableStateOf(true)
+    private var parentSessionUnlockedState by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -224,7 +225,9 @@ class MainActivity : ComponentActivity() {
                     OmniMonitorApp(
                         viewModel = vm,
                         initialRoute = pendingRoute,
-                        onConsumeInitialRoute = { pendingRoute = null }
+                        onConsumeInitialRoute = { pendingRoute = null },
+                        parentSessionUnlocked = parentSessionUnlockedState,
+                        onParentSessionUnlockedChange = { parentSessionUnlockedState = it }
                     )
                 }
             }
@@ -233,11 +236,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations &&
-            com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled &&
-            com.omnimonitor.app.core.security.AppLockGuard.isDeviceSecure(this)
-        ) {
-            appUnlockedState = false
+        if (!isChangingConfigurations) {
+            if (com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled &&
+                com.omnimonitor.app.core.security.AppLockGuard.isDeviceSecure(this)
+            ) {
+                appUnlockedState = false
+            }
+            parentSessionUnlockedState = false
         }
     }
 
@@ -256,23 +261,34 @@ class MainActivity : ComponentActivity() {
 fun OmniMonitorApp(
     viewModel: OmniViewModel = viewModel(),
     initialRoute: String? = null,
-    onConsumeInitialRoute: () -> Unit = {}
+    onConsumeInitialRoute: () -> Unit = {},
+    parentSessionUnlocked: Boolean = false,
+    onParentSessionUnlockedChange: (Boolean) -> Unit = {}
 ) {
     val navController = rememberNavController()
-    androidx.compose.runtime.LaunchedEffect(initialRoute) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentDestination = backStack?.destination
+    val isFocusFirstNow = uiState.dataPlanSettings.appExperienceMode ==
+        com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
+    androidx.compose.runtime.LaunchedEffect(initialRoute, currentDestination) {
+        if (currentDestination == null) return@LaunchedEffect
         val route = initialRoute ?: return@LaunchedEffect
         when (route) {
-            "lockout", "timeline", "radio", "settings", "hotspot", "dataplan" -> navController.navigate(route)
+            "dashboard" -> {
+                val target = if (isFocusFirstNow) TopTab.Focus.route else TopTab.Today.route
+                navController.navigate(target) { launchSingleTop = true }
+            }
+            "lockout", "timeline", "radio", "settings", "hotspot", "dataplan" -> {
+                navController.navigate(route) { launchSingleTop = true }
+            }
             "mark_moment" -> {
                 viewModel.addTimelineNote("Marked Moment (Shortcut)")
-                navController.navigate("timeline")
+                navController.navigate("timeline") { launchSingleTop = true }
             }
         }
         onConsumeInitialRoute()
     }
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val backStack by navController.currentBackStackEntryAsState()
-    val currentDestination = backStack?.destination
     val currentRoute = currentDestination?.route ?: TopTab.Today.route
 
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -297,14 +313,12 @@ fun OmniMonitorApp(
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    var parentSessionUnlocked by remember { mutableStateOf(false) }
-
     if (initialChildRestricted && !parentSessionUnlocked) {
         com.omnimonitor.app.feature.lockout.ChildMySpaceScreen(
             settings = uiState.dataPlanSettings,
             onSelectThemeMode = viewModel::setThemeMode,
             onToggleDynamicColor = viewModel::setUseDynamicColor,
-            onParentUnlocked = { parentSessionUnlocked = true }
+            onParentUnlocked = { onParentSessionUnlockedChange(true) }
         )
         return
     }

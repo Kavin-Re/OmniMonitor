@@ -21,12 +21,18 @@ class BootReceiver : BroadcastReceiver() {
             )
             val isPairedPrimary = role == com.omnimonitor.app.feature.lockout.DeviceRole.ADULT_PARENT &&
                 com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(appCtx) != null
-            if (isRestricted || isPairedPrimary) {
+            val isSharedMode = com.omnimonitor.app.feature.lockout.SharedAppSessionManager.isSharedModeActive(appCtx)
+            if (isRestricted || isPairedPrimary || isSharedMode) {
                 MonitorRuntime(appCtx).startForegroundMonitorSafely()
+            }
+            if (action == Intent.ACTION_BOOT_COMPLETED) {
+                appCtx.getSharedPreferences("omnimonitor_lock_sync", Context.MODE_PRIVATE)
+                    .edit().putInt("pkg_seq", 0).apply()
             }
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
+                    GameLockoutCoordinator.reconcileChangedPackages(appCtx)
                     GameLockoutCoordinator.tickEnforcement(appCtx)
                 } finally {
                     pending.finish()

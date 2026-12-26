@@ -59,6 +59,9 @@ object ReinstallGuard {
     suspend fun evaluateReinstall(
         dao: LockDao,
         identity: PackageIdentityKey,
+        nowUtcMs: Long = System.currentTimeMillis(),
+        extraBudgetByRuleMs: Map<String, Long> = emptyMap(),
+        scheduledLocked: Boolean = false,
         cycleKeyProvider: suspend (ruleId: String) -> String
     ): ReinstallDecision {
         val members = dao.getMembersByPackage(identity.packageName, identity.userSerial)
@@ -67,6 +70,7 @@ object ReinstallGuard {
             return ReinstallDecision(shouldRelock = false, matchingRuleIds = emptyList(), signerChanged = false)
         }
 
+        val activeTimers = dao.getActiveTimers().filter { it.expiresAtUtc > nowUtcMs }
         val matchingRuleIds = mutableListOf<String>()
         var signerChanged = false
         for (member in members) {
@@ -75,9 +79,14 @@ object ReinstallGuard {
             }
             val rule = dao.getRule(member.ruleId) ?: continue
             if (!rule.enabled) continue
+            val ruleTimers = activeTimers.filter { it.ruleId == rule.ruleId }
+            val hasPass = ruleTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
+            if (hasPass) continue
+            val hasCooldown = ruleTimers.any { it.timerType == "COOLDOWN" }
             val cycleKey = cycleKeyProvider(rule.ruleId)
             val usage = dao.getPoolUsage(rule.ruleId, cycleKey)
-            if ((usage?.usedMs ?: 0L) >= rule.dailyBudgetMs) {
+            val effectiveBudgetMs = (rule.dailyBudgetMs + (extraBudgetByRuleMs[rule.ruleId] ?: 0L)).coerceAtLeast(0L)
+            if (scheduledLocked || hasCooldown || (usage?.usedMs ?: 0L) >= effectiveBudgetMs) {
                 matchingRuleIds += rule.ruleId
             }
         }
@@ -92,10 +101,20 @@ object ReinstallGuard {
         dao: LockDao,
         identity: PackageIdentityKey,
         bootId: String,
+        nowUtcMs: Long = System.currentTimeMillis(),
+        extraBudgetByRuleMs: Map<String, Long> = emptyMap(),
+        scheduledLocked: Boolean = false,
         elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
         cycleKeyProvider: suspend (String) -> String
     ): ReinstallDecision {
-        val decision = evaluateReinstall(dao, identity, cycleKeyProvider)
+        val decision = evaluateReinstall(
+            dao = dao,
+            identity = identity,
+            nowUtcMs = nowUtcMs,
+            extraBudgetByRuleMs = extraBudgetByRuleMs,
+            scheduledLocked = scheduledLocked,
+            cycleKeyProvider = cycleKeyProvider
+        )
         if (decision.shouldRelock) {
             dao.insertLockEvent(
                 LockEventEntity(
@@ -116,7 +135,7 @@ object ReinstallGuard {
 
     fun getChangedPackagesSince(context: Context, lastSequenceNumber: Int): Pair<Int, List<String>> {
         val changed = context.packageManager.getChangedPackages(lastSequenceNumber)
-            ?: return lastSequenceNumber to emptyList()
+            ?: return 0 to emptyList()
         return changed.sequenceNumber to changed.packageNames
     }
 }
@@ -143,16 +162,21 @@ class PackageChangeReceiver : BroadcastReceiver() {
                         rule?.resetHour ?: 4
                     )
                 }
-                if (decision.shouldRelock && ShizukuShellExecutor.isShizukuAvailable()) {
-                    LockoutEnforcer.suspendPackageWithJournal(
-                        context = context,
-                        dao = dao,
-                        ruleId = decision.matchingRuleIds.first(),
-                        packageName = pkg,
-                        userSerial = userSerial,
-                        bootId = "runtime",
-                        executor = ShizukuShellExecutor
-                    )
+                if (decision.shouldRelock) {
+                    if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
+                        DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(pkg), true)
+                    } else if (ShizukuShellExecutor.isShizukuAvailable()) {
+                        LockoutEnforcer.suspendPackageWithJournal(
+                            context = context,
+                            dao = dao,
+                            ruleId = decision.matchingRuleIds.first(),
+                            packageName = pkg,
+                            userSerial = userSerial,
+                            bootId = "runtime",
+                            executor = ShizukuShellExecutor
+                        )
+                    }
+                    GameLockoutCoordinator.tickEnforcement(context)
                 }
             } finally {
                 pending.finish()

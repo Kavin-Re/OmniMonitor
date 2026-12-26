@@ -493,7 +493,30 @@ fun SettingsScreen(
         }
 
         items(diagnostics) { item ->
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val actionIntent = when {
+                        item.name.contains("Usage", ignoreCase = true) ->
+                            android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                        item.name.contains("Notification", ignoreCase = true) ->
+                            android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        item.name.contains("Overlay", ignoreCase = true) ->
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                android.net.Uri.parse("package:${context.packageName}")
+                            )
+                        item.name.contains("Accessibility", ignoreCase = true) ->
+                            android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        else ->
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:${context.packageName}")
+                            )
+                    }.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(actionIntent) }
+                }
+            ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     KeyValueRow(
                         item.name,

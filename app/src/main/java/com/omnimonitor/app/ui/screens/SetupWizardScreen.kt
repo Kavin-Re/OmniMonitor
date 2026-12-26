@@ -65,7 +65,61 @@ fun SetupWizardScreen(
     var limitMinutes by remember { mutableIntStateOf(60) }
     var valueSetupStatus by remember { mutableStateOf<String?>(null) }
     var showA11yPrePrompt by remember { mutableStateOf(false) }
+    var showFullMonitorPinGate by remember { mutableStateOf(false) }
+    var fullMonitorPinInput by remember { mutableStateOf("") }
+    var fullMonitorPinError by remember { mutableStateOf<String?>(null) }
     val a11yEnabled = UrlBarGamingWatcher.isServiceEnabled(context)
+
+    if (showFullMonitorPinGate) {
+        AlertDialog(
+            onDismissRequest = {
+                showFullMonitorPinGate = false
+                fullMonitorPinInput = ""
+                fullMonitorPinError = null
+            },
+            title = { Text("Enter Quick PIN") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Focus Guard is active. Enter your Quick PIN to switch to Full Device Monitor.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = fullMonitorPinInput,
+                        onValueChange = { fullMonitorPinInput = it.filter(Char::isDigit).take(8) },
+                        label = { Text("Quick PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (fullMonitorPinError != null) {
+                        Text(fullMonitorPinError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val res = ParentCommandEngine.verifyLocalParentPinWithGuard(context, fullMonitorPinInput)
+                    if (res.authorized) {
+                        showFullMonitorPinGate = false
+                        fullMonitorPinInput = ""
+                        fullMonitorPinError = null
+                        onSelectAppExperienceMode(com.omnimonitor.app.core.datastore.AppExperienceMode.FULL_MONITOR)
+                    } else {
+                        fullMonitorPinError = res.message
+                    }
+                }) { Text("Unlock") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = {
+                    showFullMonitorPinGate = false
+                    fullMonitorPinInput = ""
+                    fullMonitorPinError = null
+                }) { Text("Cancel") }
+            }
+        )
+    }
 
     if (showA11yPrePrompt) {
         AlertDialog(
@@ -217,7 +271,16 @@ fun SetupWizardScreen(
                                 Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(label) }
                             } else {
                                 androidx.compose.material3.OutlinedButton(
-                                    onClick = { onSelectAppExperienceMode(mode) },
+                                    onClick = {
+                                        if (appExperienceMode == com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST &&
+                                            mode == com.omnimonitor.app.core.datastore.AppExperienceMode.FULL_MONITOR &&
+                                            ParentCommandEngine.hasLocalParentPin(context)
+                                        ) {
+                                            showFullMonitorPinGate = true
+                                        } else {
+                                            onSelectAppExperienceMode(mode)
+                                        }
+                                    },
                                     modifier = Modifier.weight(1f)
                                 ) { Text(label) }
                             }

@@ -825,14 +825,30 @@ object GameLockoutCoordinator {
         for (pkg in changedPkgs) {
             val signer = ReinstallGuard.getSignerSha256(context, pkg)
             val identity = PackageIdentityKey(userSerial, pkg, signer)
-            val decision = ReinstallGuard.handlePackageReinstalled(dao, identity, "sync") { ruleId ->
+            val defaultCycle = LockPolicyEngine.computeCycleKey(nowUtc, ZoneId.systemDefault().id, 4)
+            val extraMs = (ParentCommandEngine.getHolidayGraceMinutes(context) +
+                ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, defaultCycle)) * 60_000L
+            val scheduledLocked = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc) ||
+                ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
+            val decision = ReinstallGuard.handlePackageReinstalled(
+                dao = dao,
+                identity = identity,
+                bootId = "sync",
+                nowUtcMs = nowUtc,
+                extraBudgetByRuleMs = mapOf(DEFAULT_GAMES_POOL_ID to extraMs),
+                scheduledLocked = scheduledLocked
+            ) { ruleId ->
                 val rule = dao.getRule(ruleId)
                 LockPolicyEngine.computeCycleKey(nowUtc, rule?.zoneId ?: ZoneId.systemDefault().id, rule?.resetHour ?: 4)
             }
-            if (decision.shouldRelock && ShizukuShellExecutor.isShizukuAvailable()) {
-                LockoutEnforcer.suspendPackageWithJournal(
-                    context, dao, decision.matchingRuleIds.first(), pkg, userSerial, "sync", ShizukuShellExecutor
-                )
+            if (decision.shouldRelock) {
+                if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
+                    DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(pkg), true)
+                } else if (ShizukuShellExecutor.isShizukuAvailable()) {
+                    LockoutEnforcer.suspendPackageWithJournal(
+                        context, dao, decision.matchingRuleIds.first(), pkg, userSerial, "sync", ShizukuShellExecutor
+                    )
+                }
             }
         }
     }

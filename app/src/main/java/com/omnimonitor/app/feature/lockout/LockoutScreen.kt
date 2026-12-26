@@ -447,7 +447,7 @@ fun LockoutRoute(
             }
         }
 
-        val pendingChecks = listOf(!usageAccessGranted, !liveServiceRunning, !ignoringBatteryOpt, !canDrawOverlays).count { it }
+        val pendingChecks = listOf(!liveUsageGranted, !liveServiceRunning, !ignoringBatteryOpt, !canDrawOverlays).count { it }
         if (pendingChecks > 0) {
             item {
                 GroupedSection {
@@ -469,7 +469,7 @@ fun LockoutRoute(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedButton(onClick = {
                                 when {
-                                    !usageAccessGranted -> context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    !liveUsageGranted -> context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                     !canDrawOverlays -> context.startActivity(
                                         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
                                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -495,7 +495,7 @@ fun LockoutRoute(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (!usageAccessGranted) {
+                                if (!liveUsageGranted) {
                                     OutlinedButton(onClick = {
                                         context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                     }) { Text("Usage Access") }
@@ -1225,6 +1225,12 @@ fun LockoutRoute(
                                                     if (ChildModePolicy.canSwitchRole(deviceRole, role, isOwner, authOk)) {
                                                         deviceRole = role
                                                         ParentCommandEngine.setRole(context, role)
+                                                        if (role == DeviceRole.CHILD_MANAGED) {
+                                                            withContext(Dispatchers.IO) {
+                                                                GameLockoutCoordinator.activateChildProtectionDefaults(context)
+                                                            }
+                                                            GameLockoutCoordinator.startEnforcementService(context)
+                                                        }
                                                         statusMessage = "Device role set to ${role.name}."
                                                     } else {
                                                         statusMessage = "Changing mode requires Primary Phone code in Guard tab."

@@ -869,3 +869,10 @@ PENDING DEVICE VERIFY:
 - Gated 24h Break-Glass in `LockoutScreen.kt` and any `resetHour` change in `LockPolicyEngine.kt` behind PIN/TOTP auth.
 - Fixed 2-min Save Grace (`saveGraceUsed` marked only on exhaustion), `resetContinuousSession` after gap > `gapForgivenessMs`, durable burst `COOLDOWN` timer, T2 unsuspend on `GRANT_PASS`/`UNLOCK_ALL`, `activateSharedDeviceDefaults` removal on `false`, URL-bar early return, `onScreenOff` preserving timed presets, and 0m Chooser `Unlock +15m`.
 - Added `Batch1LockoutAuthTest.kt` and verified `./gradlew testDebugUnitTest --no-daemon` (all 115 tests passing).
+
+### 123. Batch 2 — Settings, Roles, Deep-Links & Reinstall/Boot (P1 Fixes)
+- Guarded `MainActivity` deep-link/shortcut/tile navigation until `NavHost` `currentDestination` is ready, handled `"dashboard"` route, auto-relocked `parentSessionUnlocked` on `onStop()`, and enforced Quick PIN in `SetupWizardScreen` when switching `FOCUS_FIRST` → `FULL_MONITOR`.
+- Updated `LockoutScreen` to activate child protection defaults + `LiveMonitorService` on `CHILD_MANAGED` role switch, use `liveUsageGranted`, and made `SettingsScreen` diagnostic rows clickable to open Android Settings.
+- Added `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` to `AndroidManifest.xml` and exempted OmniMonitor's own notification settings in `ChildModePolicy`.
+- Hardened `ReinstallGuard` & `BootReceiver` (reset `pkg_seq` on null/boot, include Shared Mode + `reconcileChangedPackages` on boot, trigger Device Owner + T1 relocks on reinstall, factor grace/borrow/schedule/cooldown/PASS in `evaluateReinstall`).
+- Added `Batch2PolicyAndReinstallTest.kt` and verified `./gradlew testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).

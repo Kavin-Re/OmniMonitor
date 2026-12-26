@@ -44,6 +44,9 @@ object ChildModePolicy {
             return "omnimonitor" in lower
         }
         if (packageName != "com.android.settings") return false
+        if ("omnimonitor" in lower && ("notification" in lower || "notifications" in lower)) {
+            return false
+        }
         return SENSITIVE_SETTINGS_KEYWORDS.any { it in lower }
     }
 }
