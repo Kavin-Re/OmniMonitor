@@ -146,10 +146,23 @@ fun TodayTabScreen(
 
         // Hero Health Ring Card
         item {
+            val apiReadyCount = if (state.apiDiagnostics.isNotEmpty()) {
+                state.apiDiagnostics.count { it.state == CapabilityState.AVAILABLE }
+            } else {
+                listOf(
+                    state.capabilities.hasUsageStats,
+                    state.capabilities.hasNotificationListener,
+                    state.capabilities.hasAllFilesAccess,
+                    state.capabilities.hasLocation,
+                    state.capabilities.hasPhoneState,
+                    state.capabilities.hasReadLogs
+                ).count { it }
+            }
+            val apiTotalCount = if (state.apiDiagnostics.isNotEmpty()) state.apiDiagnostics.size else 6
             HeroMetricCard(
                 title = "DEVICE HEALTH",
                 value = "${state.healthScore} / 100",
-                subtitle = "${state.activeFailures.size} active alerts • ${state.apiDiagnostics.count { it.state == CapabilityState.AVAILABLE }}/${state.apiDiagnostics.size} APIs ready",
+                subtitle = "${state.activeFailures.size} active alerts • $apiReadyCount/$apiTotalCount APIs ready",
                 pillText = healthLabel,
                 pillTone = healthTone,
                 onClick = { onOpenRoute("settings") },
@@ -601,7 +614,7 @@ private fun summaryFor(category: MonitorCategory, state: OmniUiState): String = 
     MonitorCategory.CPU_RAM -> {
         val cpuText = state.cpuRam.cpuUsagePercent?.let {
             String.format(Locale.US, "CPU %.1f%%", it)
-        } ?: "App CPU ${state.cpuRam.appCpuTimeMs}ms"
+        } ?: "App CPU ${FormatUtils.formatDuration(state.cpuRam.appCpuTimeMs)}"
         "$cpuText • RAM ${FormatUtils.formatBytes(state.cpuRam.usedRamBytes)} / ${FormatUtils.formatBytes(state.cpuRam.totalRamBytes)}"
     }
     MonitorCategory.BATTERY ->

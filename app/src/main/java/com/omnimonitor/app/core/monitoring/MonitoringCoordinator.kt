@@ -51,6 +51,8 @@ class MonitoringCoordinator(
         val prev = lastHotspotState
         if (prev == current) return
         lastHotspotState = current
+        // Avoid recording a spurious "Hotspot turned OFF" event on initial startup when AP is already off.
+        if (prev == null && !current) return
 
         val now = TimeUtils.nowUtcMs()
         val elapsed = TimeUtils.elapsedMs()

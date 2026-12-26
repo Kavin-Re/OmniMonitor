@@ -3,6 +3,7 @@ package com.omnimonitor.app.feature.lockout
 import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
@@ -165,6 +166,149 @@ object GameLockoutCoordinator {
         }
         setScheduleEnabled(context, "sleep", true)
         startEnforcementService(context)
+    }
+
+    private const val PREF_SYNC = "omnimonitor_lock_sync"
+    private const val KEY_COUNT_ONLY_PACKAGES = "count_only_packages"
+    private const val KEY_GRANT_EPOCH = "grant_epoch"
+    private const val KEY_SENT_WARNINGS = "sent_warnings_persisted"
+    private const val LIVE_TIMER_CHANNEL_ID = "omnimonitor_live_timer"
+    private const val LIVE_TIMER_NOTIF_ID = 4209
+
+    fun isCountOnlyYoutubeEnabled(context: Context): Boolean {
+        val set = context.getSharedPreferences(PREF_SYNC, Context.MODE_PRIVATE)
+            .getStringSet(KEY_COUNT_ONLY_PACKAGES, emptySet()) ?: emptySet()
+        return "com.google.android.youtube" in set || SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY in set
+    }
+
+    fun setCountOnlyYoutubeEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREF_SYNC, Context.MODE_PRIVATE)
+        val current = (prefs.getStringSet(KEY_COUNT_ONLY_PACKAGES, emptySet()) ?: emptySet()).toMutableSet()
+        if (enabled) {
+            current.add("com.google.android.youtube")
+            current.add(SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY)
+        } else {
+            current.remove("com.google.android.youtube")
+            current.remove(SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY)
+        }
+        prefs.edit().putStringSet(KEY_COUNT_ONLY_PACKAGES, current).apply()
+    }
+
+    fun isCountOnlyTarget(context: Context, packageName: String): Boolean {
+        val prefs = context.getSharedPreferences(PREF_SYNC, Context.MODE_PRIVATE)
+        val set = prefs.getStringSet(KEY_COUNT_ONLY_PACKAGES, emptySet()) ?: emptySet()
+        val canonical = SharedAppSessionManager.canonicalTargetKey(packageName)
+        return packageName in set || canonical in set
+    }
+
+    fun getGrantEpoch(context: Context): Int =
+        context.getSharedPreferences(PREF_SYNC, Context.MODE_PRIVATE).getInt(KEY_GRANT_EPOCH, 0)
+
+    fun incrementGrantEpoch(context: Context) {
+        val prefs = context.getSharedPreferences(PREF_SYNC, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_GRANT_EPOCH, prefs.getInt(KEY_GRANT_EPOCH, 0) + 1).apply()
+    }
+
+    fun isCallActive(context: Context): Boolean {
+        val callState = runCatching {
+            val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+            @Suppress("DEPRECATION")
+            tm?.callState ?: android.telephony.TelephonyManager.CALL_STATE_IDLE
+        }.getOrDefault(android.telephony.TelephonyManager.CALL_STATE_IDLE)
+
+        val audioMode = runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.mode ?: android.media.AudioManager.MODE_NORMAL
+        }.getOrDefault(android.media.AudioManager.MODE_NORMAL)
+        val inCallByAudio = audioMode == android.media.AudioManager.MODE_IN_CALL ||
+            audioMode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
+            audioMode == android.media.AudioManager.MODE_RINGTONE
+        return ProtectedPackageGuard.shouldYieldOverlayForCallState(callState) || inCallByAudio
+    }
+
+    fun getHumanAppLabel(context: Context?, packageName: String): String {
+        val canonical = SharedAppSessionManager.canonicalTargetKey(packageName)
+        if (canonical == SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY) return "YouTube (Browser)"
+        if (packageName.startsWith("webgame:")) return packageName.removePrefix("webgame:")
+        if (context == null) return packageName
+        return runCatching {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            context.packageManager.getApplicationLabel(info).toString()
+        }.getOrDefault(packageName)
+    }
+
+    fun cancelLiveCountdownNotification(context: Context?) {
+        if (context == null) return
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(LIVE_TIMER_NOTIF_ID)
+        }
+    }
+
+    fun updateLiveCountdownNotification(
+        context: Context?,
+        nm: NotificationManager?,
+        appLabel: String,
+        remainingMs: Long,
+        inSaveGrace: Boolean,
+        isTwoPhone: Boolean
+    ) {
+        if (context == null || nm == null || remainingMs <= 0L) {
+            cancelLiveCountdownNotification(context)
+            return
+        }
+        val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!canNotify) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(LIVE_TIMER_CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(LIVE_TIMER_CHANNEL_ID, "Focus Live Timer", NotificationManager.IMPORTANCE_LOW).apply {
+                    setShowBadge(false)
+                }
+            )
+        }
+        val publicNotif = NotificationCompat.Builder(context, LIVE_TIMER_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("Focus timer active")
+            .setSilent(true)
+            .build()
+
+        val title = if (inSaveGrace) "Time's up — 2m to save & exit" else "$appLabel • Focus timer"
+        val builder = NotificationCompat.Builder(context, LIVE_TIMER_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(title)
+            .setContentText(if (inSaveGrace) "Wrapping up soon" else "Daily budget countdown")
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
+            .setWhen(System.currentTimeMillis() + remainingMs)
+            .setOngoing(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotif)
+
+        val homeIntent = PendingIntent.getActivity(
+            context,
+            LIVE_TIMER_NOTIF_ID + 1,
+            Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        builder.addAction(0, if (inSaveGrace) "Close App Now" else "Pause Now", homeIntent)
+        if (isTwoPhone && !inSaveGrace) {
+            val askIntent = PendingIntent.getActivity(
+                context,
+                LIVE_TIMER_NOTIF_ID + 2,
+                Intent(context, com.omnimonitor.app.MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra("navigate_to", "lockout")
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "Ask +15m", askIntent)
+        }
+        runCatching { nm.notify(LIVE_TIMER_NOTIF_ID, builder.build()) }
     }
 
     /**
@@ -434,7 +578,33 @@ object GameLockoutCoordinator {
             val remainingMsForShared = (effectiveBudgetMs - (currentUsage?.usedMs ?: 0L)).coerceAtLeast(0L)
             val sharedModeActive = SharedAppSessionManager.isSharedModeActive(context)
             var effectiveVisiblePackages = visiblePackages
-            val sharedTarget = visiblePackages.firstOrNull { pkg ->
+            // Handle per-device Count-Only targets (e.g. YouTube tracked in SessionTimeline without closing/locking).
+            val countOnlyActive = effectiveVisiblePackages.filter { pkg ->
+                pkg in members && isCountOnlyTarget(context, pkg)
+            }
+            if (countOnlyActive.isNotEmpty()) {
+                if (isInteractive && !isKeyguardLocked && deltaMs > 0L) {
+                    countOnlyActive.forEach { countPkg ->
+                        dao.insertUsageJournal(
+                            LockUsageJournalEntity(
+                                ruleId = rule.ruleId,
+                                cycleKey = cycleKey,
+                                packageName = countPkg,
+                                userSerial = ReinstallGuard.currentUserSerial(context),
+                                bootId = "runtime",
+                                startElapsedMs = (nowElapsed - deltaMs).coerceAtLeast(0L),
+                                endElapsedMs = nowElapsed,
+                                deltaMs = deltaMs,
+                                source = "COUNT_ONLY",
+                                recordedAtUtc = nowUtc
+                            )
+                        )
+                    }
+                }
+                effectiveVisiblePackages = effectiveVisiblePackages - countOnlyActive.toSet()
+            }
+
+            val sharedTarget = effectiveVisiblePackages.firstOrNull { pkg ->
                 SharedAppSessionManager.isSharedTarget(pkg) &&
                     (pkg in members || (sharedModeActive && pkg.startsWith("webgame:")))
             }
@@ -536,7 +706,11 @@ object GameLockoutCoordinator {
                 persistCooldownTimer(dao, rule, nowUtc, nowElapsed)
             }
 
-            if (tickResult.warningMinutesLeft != null && tickResult.triggeringPackage != null) {
+            val suppressNudges = !isInteractive || isKeyguardLocked || isScheduledLock ||
+                SharedAppSessionManager.getActiveAdultSession(context, nowElapsed) != null ||
+                isCallActive(context)
+
+            if (!suppressNudges && tickResult.warningMinutesLeft != null && tickResult.triggeringPackage != null) {
                 dispatchWarningOnce(
                     context = context,
                     dao = dao,
@@ -549,6 +723,27 @@ object GameLockoutCoordinator {
                     nowUtc = nowUtc,
                     nowElapsed = nowElapsed
                 )
+            }
+
+            if (!suppressNudges && !tickResult.pauseCounting && tickResult.triggeringPackage != null) {
+                val usedTotal = (currentUsage?.usedMs ?: 0L) + deltaMs
+                val remMs = (effectiveRule.dailyBudgetMs - usedTotal).coerceAtLeast(0L)
+                val inGrace = tickResult.action == EnforcementAction.SAVE_GRACE_ACTIVE
+                val timerRemMs = if (inGrace) SessionEnforcementEngine.SAVE_GRACE_MS else remMs
+                if (timerRemMs > 0L) {
+                    updateLiveCountdownNotification(
+                        context = context,
+                        nm = nm,
+                        appLabel = getHumanAppLabel(context, tickResult.triggeringPackage),
+                        remainingMs = timerRemMs,
+                        inSaveGrace = inGrace,
+                        isTwoPhone = ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED
+                    )
+                } else {
+                    cancelLiveCountdownNotification(context)
+                }
+            } else if (suppressNudges || tickResult.pauseCounting) {
+                cancelLiveCountdownNotification(context)
             }
 
             if (tickResult.triggeringPackage != null && tickResult.action != EnforcementAction.NONE) {
@@ -605,21 +800,7 @@ object GameLockoutCoordinator {
         val userSerial = ReinstallGuard.currentUserSerial(context)
         val isWebGame = packageName.startsWith("webgame:")
 
-        val callState = runCatching {
-            val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
-            @Suppress("DEPRECATION")
-            tm?.callState ?: android.telephony.TelephonyManager.CALL_STATE_IDLE
-        }.getOrDefault(android.telephony.TelephonyManager.CALL_STATE_IDLE)
-
-        val audioMode = runCatching {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
-            am?.mode ?: android.media.AudioManager.MODE_NORMAL
-        }.getOrDefault(android.media.AudioManager.MODE_NORMAL)
-        val inCallByAudio = audioMode == android.media.AudioManager.MODE_IN_CALL ||
-            audioMode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
-            audioMode == android.media.AudioManager.MODE_RINGTONE
-
-        if (ProtectedPackageGuard.shouldYieldOverlayForCallState(callState) || inCallByAudio) {
+        if (isCallActive(context)) {
             dao.insertLockEvent(
                 LockEventEntity(
                     timestampUtc = nowUtc,
@@ -782,8 +963,15 @@ object GameLockoutCoordinator {
         nowUtc: Long,
         nowElapsed: Long
     ): Boolean {
-        val dedupKey = "$ruleId:$cycleKey:$minutesLeft"
+        val grantEpoch = if (context != null) getGrantEpoch(context) else 0
+        val dedupKey = "$ruleId:$cycleKey:$grantEpoch:$minutesLeft"
         if (!sentWarnings.add(dedupKey)) return false
+        context?.let {
+            val prefs = it.getSharedPreferences(PREF_SYNC, Context.MODE_PRIVATE)
+            val persisted = (prefs.getStringSet(KEY_SENT_WARNINGS, emptySet()) ?: emptySet()).toMutableSet()
+            if (!persisted.add(dedupKey)) return false
+            prefs.edit().putStringSet(KEY_SENT_WARNINGS, persisted).apply()
+        }
 
         if (suppressedByDnd) {
             dao.insertLockEvent(
@@ -807,12 +995,21 @@ object GameLockoutCoordinator {
                 context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             if (canNotify) {
                 nm.createNotificationChannel(
-                    NotificationChannel("omnimonitor_lockout_warnings", "Game Lock Warnings", NotificationManager.IMPORTANCE_DEFAULT)
+                    NotificationChannel("omnimonitor_lockout_warnings", "Focus Time Reminders", NotificationManager.IMPORTANCE_DEFAULT)
                 )
+                val appLabel = getHumanAppLabel(context, packageName)
+                val title = when (minutesLeft) {
+                    10 -> "10 minutes left today"
+                    5 -> "5 minutes left today — Good moment to wrap up"
+                    1 -> "1 minute left — Wrapping up soon"
+                    0 -> "Time's up — 2m to save & exit"
+                    else -> "$minutesLeft minutes left today"
+                }
+                val body = "$appLabel • Save your progress when you're ready."
                 val notif = NotificationCompat.Builder(context, "omnimonitor_lockout_warnings")
                     .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                    .setContentTitle("Game budget: $minutesLeft min left")
-                    .setContentText("Save your progress in $packageName before lockout.")
+                    .setContentTitle(title)
+                    .setContentText(body)
                     .setAutoCancel(true)
                     .build()
                 nm.notify(4200 + minutesLeft, notif)

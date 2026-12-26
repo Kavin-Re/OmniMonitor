@@ -37,6 +37,21 @@ class Batch6MeshOemTest {
     }
 
     @Test
+    fun meshSyncEngine_hmacSignAndGCounterSumOfMax() {
+        val secret = "mesh-shared-secret-key".toByteArray(Charsets.UTF_8)
+        val payload = MeshSyncEngine.buildProbeResponse("pair-1", "phone-a", "2026-12-26", 600_000L, 1_700_000_020L)
+        val signed = MeshSyncEngine.signProbe(secret, payload)
+        assertEquals(payload, MeshSyncEngine.verifyProbe(secret, signed))
+        assertNull(MeshSyncEngine.verifyProbe("wrong-secret".toByteArray(Charsets.UTF_8), signed))
+
+        val merged = MeshSyncEngine.mergeGCounterMax(
+            mapOf("phone-a" to 400_000L, "phone-b" to 200_000L),
+            mapOf("phone-a" to 300_000L, "phone-b" to 500_000L, "phone-c" to 100_000L)
+        )
+        assertEquals(1_000_000L, MeshSyncEngine.totalGCounterUsage(merged))
+    }
+
+    @Test
     fun oemCompatibilityRegistry_recognizesMajorOemsAndApi33PlusRescue() {
         val xiaomi = OemCompatibilityRegistry.evaluate(manufacturer = "Xiaomi", apiLevel = 34)
         assertTrue(xiaomi.needsAutostartSetting)

@@ -748,6 +748,32 @@ fun LockoutRoute(
                                 Text("Include Spotify in Shared Lock", style = MaterialTheme.typography.bodyMedium)
                                 Switch(checked = includeSpotify, onCheckedChange = { includeSpotify = it })
                             }
+                            var countOnlyYoutube by remember {
+                                mutableStateOf(GameLockoutCoordinator.isCountOnlyYoutubeEnabled(context))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Count YouTube in session time, but never close/lock it",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = countOnlyYoutube,
+                                    onCheckedChange = { on ->
+                                        countOnlyYoutube = on
+                                        GameLockoutCoordinator.setCountOnlyYoutubeEnabled(context, on)
+                                        statusMessage = if (on) {
+                                            "YouTube set to Count-Only on this device (never closed/locked)."
+                                        } else {
+                                            "YouTube set to normal quota enforcement."
+                                        }
+                                    }
+                                )
+                            }
                             OutlinedTextField(
                                 value = sharedPinInput,
                                 onValueChange = { sharedPinInput = it.filter { c -> c.isDigit() }.take(8) },

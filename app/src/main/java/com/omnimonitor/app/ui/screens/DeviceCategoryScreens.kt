@@ -241,7 +241,7 @@ fun CpuRamScreen(state: OmniUiState) {
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                     }
-                    KeyValueRow("App CPU Time", "${cr.appCpuTimeMs} ms")
+                    KeyValueRow("App CPU Time", com.omnimonitor.app.core.FormatUtils.formatDuration(cr.appCpuTimeMs))
                     KeyValueRow("CPU Cores", cr.cpuCores.toString())
                     KeyValueRow("Load Average", cr.loadAverage)
                 }

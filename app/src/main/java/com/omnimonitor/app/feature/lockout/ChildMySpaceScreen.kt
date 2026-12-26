@@ -660,9 +660,12 @@ fun ChildMySpaceScreen(
                                 }
                             }
                         }
-                        GroupedSection(title = "Apps in Daily Plan (${restrictedLabels.size})") {
+                        val visibleRestrictedLabels = if (GameLockoutCoordinator.isCountOnlyYoutubeEnabled(context)) {
+                            restrictedLabels.filterNot { it.contains("YouTube", ignoreCase = true) }
+                        } else restrictedLabels
+                        GroupedSection(title = "Apps in Daily Plan (${visibleRestrictedLabels.size})") {
                             Text(
-                                text = if (restrictedLabels.isEmpty()) "No apps added yet." else restrictedLabels.joinToString(", "),
+                                text = if (visibleRestrictedLabels.isEmpty()) "No apps added yet." else visibleRestrictedLabels.joinToString(", "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

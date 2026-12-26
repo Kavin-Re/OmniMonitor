@@ -279,7 +279,10 @@ fun OmniMonitorApp(
                 val target = if (isFocusFirstNow) TopTab.Focus.route else TopTab.Today.route
                 navController.navigate(target) { launchSingleTop = true }
             }
-            "lockout", "timeline", "radio", "settings", "hotspot", "dataplan" -> {
+            "lockout", "timeline", "radio", "settings", "hotspot", "dataplan",
+            "diagnostics", "wizard", "firewall", "privacy", "battery",
+            "cpuram", "storage", "screentime", "notifications", "logs",
+            "sensors", "hardware", "bluetooth", "gnss" -> {
                 navController.navigate(route) { launchSingleTop = true }
             }
             "mark_moment" -> {

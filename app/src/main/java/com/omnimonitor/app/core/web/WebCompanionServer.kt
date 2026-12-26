@@ -124,6 +124,9 @@ class WebCompanionServer(
         val bytes = html.toByteArray(Charsets.UTF_8)
         val headers = "HTTP/1.1 200 OK\r\n" +
             "Content-Type: text/html; charset=utf-8\r\n" +
+            "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Cache-Control: no-store\r\n" +
             "Content-Length: ${bytes.size}\r\n" +
             "Connection: close\r\n\r\n"
         val out = sock.getOutputStream()

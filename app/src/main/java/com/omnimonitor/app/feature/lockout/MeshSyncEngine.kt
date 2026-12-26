@@ -21,6 +21,43 @@ object MeshSyncEngine {
     fun mergePoolUsageMax(localUsedMs: Long, remoteUsedMs: Long): Long =
         maxOf(localUsedMs.coerceAtLeast(0L), remoteUsedMs.coerceAtLeast(0L))
 
+    /**
+     * Per-device G-Counter merge: element-wise max per senderId, summed for total cluster usage.
+     */
+    fun mergeGCounterMax(local: Map<String, Long>, remote: Map<String, Long>): Map<String, Long> {
+        val merged = local.mapValues { it.value.coerceAtLeast(0L) }.toMutableMap()
+        remote.forEach { (senderId, remoteVal) ->
+            merged[senderId] = maxOf(merged[senderId] ?: 0L, remoteVal.coerceAtLeast(0L))
+        }
+        return merged
+    }
+
+    fun totalGCounterUsage(counter: Map<String, Long>): Long =
+        counter.values.sumOf { it.coerceAtLeast(0L) }
+
+    fun signProbe(secretBytes: ByteArray, payload: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(secretBytes, "HmacSHA256"))
+        val sig = mac.doFinal(payload.toByteArray(Charsets.UTF_8))
+        val hex = sig.joinToString("") { "%02x".format(it) }
+        return "$payload|$hex"
+    }
+
+    fun verifyProbe(secretBytes: ByteArray, signedPayload: String): String? {
+        val idx = signedPayload.lastIndexOf('|')
+        if (idx <= 0 || idx >= signedPayload.length - 1) return null
+        val payload = signedPayload.substring(0, idx)
+        val providedHex = signedPayload.substring(idx + 1).lowercase()
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(secretBytes, "HmacSHA256"))
+        val expectedHex = mac.doFinal(payload.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        return if (java.security.MessageDigest.isEqual(
+                providedHex.toByteArray(Charsets.US_ASCII),
+                expectedHex.toByteArray(Charsets.US_ASCII)
+            )
+        ) payload else null
+    }
+
     fun buildProbeRequest(pairId: String, senderId: String, timestampUtc: Long): String {
         val cleanPair = pairId.replace("|", "")
         val cleanSender = senderId.replace("|", "")

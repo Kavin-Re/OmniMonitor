@@ -473,9 +473,17 @@ class LockedAppActivity : ComponentActivity() {
                             } else {
                                 if (!useRecoveryText) {
                                     val hasLocalPin = remember { ParentCommandEngine.hasLocalParentPin(applicationContext) }
+                                    val isSoloUnpaired = remember {
+                                        ParentCommandEngine.getRole(applicationContext) == DeviceRole.STANDALONE &&
+                                            ParentCommandEngine.getPairedSecretBase32(applicationContext) == null
+                                    }
                                     Text(
-                                        text = if (hasLocalPin) "Enter Quick PIN or 6-digit TOTP for a 15m pass"
-                                        else "Enter 6-digit Primary Phone TOTP for a 15m pass",
+                                        text = when {
+                                            isSoloUnpaired && hasLocalPin -> "Enter Quick PIN for a 15m pass"
+                                            isSoloUnpaired -> "Set a Quick PIN in Focus Guard to unlock"
+                                            hasLocalPin -> "Enter Quick PIN or 6-digit TOTP for a 15m pass"
+                                            else -> "Enter 6-digit Primary Phone TOTP for a 15m pass"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -550,24 +558,24 @@ class LockedAppActivity : ComponentActivity() {
                                         Text("Go Home")
                                     }
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(5, 15, 30, 60).forEach { mins ->
-                                        androidx.compose.material3.FilterChip(
-                                            selected = askMinutes == mins,
-                                            onClick = { askMinutes = mins },
-                                            label = { Text("+${mins}m", maxLines = 1) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
                                 val isPairedFamily = remember {
                                     ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
                                         ParentCommandEngine.getPairedSecretBase32(applicationContext) != null
                                 }
                                 if (isPairedFamily) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(5, 15, 30, 60).forEach { mins ->
+                                            androidx.compose.material3.FilterChip(
+                                                selected = askMinutes == mins,
+                                                onClick = { askMinutes = mins },
+                                                label = { Text("+${mins}m", maxLines = 1) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)

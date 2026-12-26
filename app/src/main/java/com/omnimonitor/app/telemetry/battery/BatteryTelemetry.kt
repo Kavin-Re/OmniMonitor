@@ -32,7 +32,7 @@ class BatteryTelemetry(private val context: Context) {
 
         val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
         val voltage = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
-        val currentNow = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        val rawCurrent = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
         val tech = intent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY) ?: "Unknown"
 
         val status = when (intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)) {
@@ -41,6 +41,17 @@ class BatteryTelemetry(private val context: Context) {
             BatteryManager.BATTERY_STATUS_FULL -> "Full"
             BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Not Charging"
             else -> "Unknown"
+        }
+
+        // Calibrate sign: some OEMs (e.g. Motorola Moto G34) report negative uA while charging.
+        val currentNow = if (rawCurrent == Int.MIN_VALUE) {
+            Int.MIN_VALUE
+        } else if (status == "Charging" && rawCurrent < 0) {
+            -rawCurrent
+        } else if (status == "Discharging" && rawCurrent > 0) {
+            -rawCurrent
+        } else {
+            rawCurrent
         }
 
         val health = when (intent?.getIntExtra(BatteryManager.EXTRA_HEALTH, -1)) {
