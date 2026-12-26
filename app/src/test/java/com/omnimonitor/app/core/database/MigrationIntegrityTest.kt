@@ -75,13 +75,20 @@ class MigrationIntegrityTest {
             }
             assertTrue("v5 schema must not contain SQL CHECK constraints", !v5Text.contains("CHECK("))
         }
+
+        val v6 = File(schemaDir, "6.json")
+        if (v6.exists()) {
+            val v6Text = v6.readText()
+            assertTrue("v6 schema missing device_mesh_peers", v6Text.contains("\"device_mesh_peers\""))
+            assertTrue("v6 schema missing mesh_outbox", v6Text.contains("\"mesh_outbox\""))
+        }
     }
 
     @Test
-    fun databaseMigrations_coverVersions1Through5_sequentially() {
+    fun databaseMigrations_coverVersions1Through6_sequentially() {
         val all = DatabaseMigrations.ALL
-        assertTrue("Expected at least 4 migrations (1->2..4->5)", all.size >= 4)
-        for (v in 1..4) {
+        assertTrue("Expected at least 5 migrations (1->2..5->6)", all.size >= 5)
+        for (v in 1..5) {
             val found = all.any { it.startVersion == v && it.endVersion == v + 1 }
             assertTrue("Missing migration ${v} -> ${v + 1}", found)
         }

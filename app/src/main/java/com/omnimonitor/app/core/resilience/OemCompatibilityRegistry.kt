@@ -1,0 +1,72 @@
+package com.omnimonitor.app.core.resilience
+
+import android.os.Build
+
+data class OemGuidance(
+    val manufacturer: String,
+    val apiLevel: Int,
+    val quirkSummary: String,
+    val recommendedAction: String,
+    val needsAutostartSetting: Boolean,
+    val supportsRestrictedSettingsRescue: Boolean
+)
+
+object OemCompatibilityRegistry {
+    fun evaluate(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        apiLevel: Int = Build.VERSION.SDK_INT
+    ): OemGuidance {
+        val m = manufacturer.trim().lowercase()
+        val restrictedRescue = apiLevel >= 33 // Android 13+ Restricted Settings gate
+        return when {
+            "xiaomi" in m || "redmi" in m || "poco" in m -> OemGuidance(
+                manufacturer = manufacturer.ifBlank { "Xiaomi" },
+                apiLevel = apiLevel,
+                quirkSummary = "MIUI/HyperOS may kill background services and block background pop-ups.",
+                recommendedAction = "Enable Autostart, set Battery Saver to No Restrictions, and allow Display pop-up windows while running in background.",
+                needsAutostartSetting = true,
+                supportsRestrictedSettingsRescue = restrictedRescue
+            )
+            "samsung" in m -> OemGuidance(
+                manufacturer = manufacturer.ifBlank { "Samsung" },
+                apiLevel = apiLevel,
+                quirkSummary = "One UI Sleeping/Deep Sleeping Apps can pause UsageStats & Accessibility watchers.",
+                recommendedAction = "Add OmniMonitor to Never Sleeping Apps and set Battery to Unrestricted.",
+                needsAutostartSetting = false,
+                supportsRestrictedSettingsRescue = restrictedRescue
+            )
+            "oneplus" in m || "oppo" in m || "realme" in m -> OemGuidance(
+                manufacturer = manufacturer.ifBlank { "ColorOS/OxygenOS" },
+                apiLevel = apiLevel,
+                quirkSummary = "ColorOS/OxygenOS aggressively freezes background accessibility services.",
+                recommendedAction = "Enable Allow background activity & Auto-launch in App Info → Battery usage.",
+                needsAutostartSetting = true,
+                supportsRestrictedSettingsRescue = restrictedRescue
+            )
+            "vivo" in m || "iqoo" in m -> OemGuidance(
+                manufacturer = manufacturer.ifBlank { "Vivo" },
+                apiLevel = apiLevel,
+                quirkSummary = "FuntouchOS/OriginOS restricts background power consumption.",
+                recommendedAction = "Enable High background power consumption & Autostart.",
+                needsAutostartSetting = true,
+                supportsRestrictedSettingsRescue = restrictedRescue
+            )
+            "motorola" in m -> OemGuidance(
+                manufacturer = manufacturer.ifBlank { "Motorola" },
+                apiLevel = apiLevel,
+                quirkSummary = "Near-stock Android with Moto Adaptive Battery throttling.",
+                recommendedAction = "Set OmniMonitor Battery usage to Unrestricted for reliable 1.5s lockout checks.",
+                needsAutostartSetting = false,
+                supportsRestrictedSettingsRescue = restrictedRescue
+            )
+            else -> OemGuidance(
+                manufacturer = manufacturer.ifBlank { "Android" },
+                apiLevel = apiLevel,
+                quirkSummary = if (apiLevel >= 35) "Android 15+ enforces strict foreground service & restricted settings rules." else "Standard Android Doze/App Standby applies.",
+                recommendedAction = "Set Battery usage to Unrestricted.",
+                needsAutostartSetting = false,
+                supportsRestrictedSettingsRescue = restrictedRescue
+            )
+        }
+    }
+}

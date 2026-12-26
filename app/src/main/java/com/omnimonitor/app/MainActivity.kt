@@ -477,7 +477,8 @@ fun OmniMonitorApp(
             }
         },
         bottomBar = {
-            if (isTopTab) {
+            val useNavRail = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+            if (isTopTab && !useNavRail) {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
@@ -511,11 +512,39 @@ fun OmniMonitorApp(
             }
         }
     ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = initialStartRoute,
-            modifier = Modifier.padding(innerPadding)
+        val useNavRail = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
         ) {
+            if (isTopTab && useNavRail) {
+                androidx.compose.material3.NavigationRail {
+                    topTabs.forEach { tab ->
+                        val isSelected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                        val navIcon = if (isSelected) tab.filledIcon else tab.outlinedIcon
+                        androidx.compose.material3.NavigationRailItem(
+                            selected = isSelected,
+                            onClick = {
+                                navController.navigate(tab.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = { Icon(navIcon, contentDescription = tab.label) },
+                            label = { Text(tab.label) }
+                        )
+                    }
+                }
+            }
+            NavHost(
+                navController = navController,
+                startDestination = initialStartRoute,
+                modifier = Modifier.weight(1f)
+            ) {
             composable(TopTab.Today.route) {
                 TodayTabScreen(
                     state = uiState,
@@ -672,6 +701,7 @@ fun OmniMonitorApp(
                 )
             }
             composable(MonitorCategory.GNSS_LOCATION.route) { GnssScreen(uiState) }
+        }
         }
     }
 }

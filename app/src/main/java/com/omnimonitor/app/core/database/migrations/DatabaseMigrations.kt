@@ -324,5 +324,40 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_timers_active` ON `lock_timers` (`active`)")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `device_mesh_peers` (
+                    `peerId` TEXT NOT NULL,
+                    `displayName` TEXT NOT NULL,
+                    `role` TEXT NOT NULL,
+                    `fingerprint` TEXT NOT NULL,
+                    `lastSeenUtc` INTEGER NOT NULL,
+                    `lastSyncedCycleKey` TEXT,
+                    `status` TEXT NOT NULL,
+                    PRIMARY KEY(`peerId`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_device_mesh_peers_lastSeenUtc` ON `device_mesh_peers` (`lastSeenUtc`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `mesh_outbox` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `targetPeerId` TEXT NOT NULL,
+                    `payload` TEXT NOT NULL,
+                    `createdAtUtc` INTEGER NOT NULL,
+                    `attempts` INTEGER NOT NULL,
+                    `sent` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_mesh_outbox_sent_createdAtUtc` ON `mesh_outbox` (`sent`, `createdAtUtc`)")
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 }

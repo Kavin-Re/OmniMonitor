@@ -899,3 +899,10 @@ PENDING DEVICE VERIFY:
 - Upgraded `EncryptedBackupEngine` to v2 (`OMBK\x02` header+salt+chunkIndex AAD, `readFully`, streaming `verifyChunked` SQLite check, v1 backward-compatible decrypt) and `WebCompanionServer` to v2 (HTML5/JS console at `/`, `/api/events` SSE snapshot, `Reveal/Hide` token & `Copy adb forward` in `SettingsScreen`).
 - Fixed `ParentCommandEngine.borrowFromTomorrow` same-cycle self-overwrite guard, wired live `private_dns_mode` & `wifi_scan_always_enabled` in `DiagnosticsHubScreen`, and hid paired-only QR/Request buttons in `LockedAppActivity` when in Solo mode.
 - Added `Batch5DepthWorkstationUxTest.kt` and verified `./gradlew testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 127. Batch 6 — Multi-Device Mesh & OEM Compatibility (Cycles 1–2)
+- Added Room `MIGRATION_5_6` (`AppDatabase` v6 with exported `6.json`): `device_mesh_peers`, `mesh_outbox`, and `index_lock_timers_active` on `lock_timers(active)`.
+- Added `MeshSyncEngine` (`mergePoolUsageMax` monotonic CRDT max-register merge, `OMNI_PROBE_REQ1` / `OMNI_PROBE_RESP1` builders & parsers).
+- Added `OemCompatibilityRegistry` for Xiaomi/MIUI/HyperOS, Samsung One UI, ColorOS/OxygenOS, Vivo/iQOO, Motorola, and Android 13+ Restricted Settings / API 35+ guidance.
+- Added adaptive `NavigationRail` on `width >= 600.dp` in `MainActivity.kt` alongside `enableEdgeToEdge()`.
+- Added `Batch6MeshOemTest.kt` and updated `MigrationIntegrityTest.kt` for v1–v6; verified `./gradlew testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).

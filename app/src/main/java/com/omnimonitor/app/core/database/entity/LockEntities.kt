@@ -97,7 +97,10 @@ data class LockEventEntity(
 
 @Entity(
     tableName = "lock_timers",
-    indices = [Index(value = ["ruleId", "active"])]
+    indices = [
+        Index(value = ["ruleId", "active"]),
+        Index(value = ["active"])
+    ]
 )
 data class LockTimerEntity(
     @PrimaryKey val timerKey: String,
