@@ -129,7 +129,11 @@ data class OmniUiState(
     val deepSleep: DeepSleepSnapshot = DeepSleepSnapshot(),
     val exitReasons: List<ExitReasonEntry> = emptyList(),
     val elfReport: ElfAlignmentReport? = null,
-    val webCompanion: WebCompanionState = WebCompanionState()
+    val webCompanion: WebCompanionState = WebCompanionState(),
+    val burnRateConfidence: com.omnimonitor.app.telemetry.network.BurnRateConfidenceInterval? = null,
+    val chargePhase: com.omnimonitor.app.telemetry.battery.ChargePhase = com.omnimonitor.app.telemetry.battery.ChargePhase.DISCHARGING,
+    val drainAttribution: com.omnimonitor.app.telemetry.battery.DrainAttributionResult? = null,
+    val wakeCoincidencesCount: Int = 0
 )
 
 class OmniViewModel(application: Application) : AndroidViewModel(application) {
@@ -389,10 +393,39 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             val topApps = storageTelemetry.queryTopAppStorage()
             val privacy = packageInventoryRepo.getOrRefreshInventory()
 
+            val currentSnapshot = _uiState.value
+            val dailyMbSample = listOf(
+                (currentSnapshot.network.mobileBytes24h / (1024.0 * 1024.0)).coerceAtLeast(0.1)
+            )
+            val remainingMb = (currentSnapshot.dataPlanSettings.mobileQuotaMb -
+                (currentSnapshot.network.mobileBytes24h / (1024.0 * 1024.0))).coerceAtLeast(0.0)
+            val burnConfidence = com.omnimonitor.app.telemetry.network.NetworkAccountingDepth
+                .computeBurnRateConfidence(dailyMbSample, remainingMb)
+            val powerSample = com.omnimonitor.app.telemetry.battery.PowerSample(
+                elapsedMs = System.currentTimeMillis(),
+                voltageMv = currentSnapshot.battery.voltageMv,
+                currentUa = currentSnapshot.battery.currentMicroAmps.toLong(),
+                levelPercent = currentSnapshot.battery.levelPercent,
+                tempDeciC = (currentSnapshot.battery.temperatureCelsius * 10).toInt()
+            )
+            val phase = com.omnimonitor.app.telemetry.battery.BatteryAndThermalDepth
+                .classifyChargePhase(powerSample, currentSnapshot.battery.statusLabel == "Charging" || currentSnapshot.battery.statusLabel == "Full")
+            val appWeights = currentSnapshot.screenTime.apps.take(5).associate { app ->
+                app.appName to app.foregroundTimeMs.toDouble()
+            }
+            val drainRate = currentSnapshot.batteryAnalytics.ratePercentPerHour?.let { kotlin.math.abs(it).toDouble() } ?: 0.0
+            val drainAttr = com.omnimonitor.app.telemetry.battery.BatteryAndThermalDepth
+                .attributeDrainWithUnattributed(appWeights, drainRate * 6.0)
+            val wakeCount = currentSnapshot.timelineSummary.notificationsFollowedByUnlock
+
             _uiState.update {
                 it.copy(
                     storage = it.storage.copy(topApps = topApps),
-                    privacyReports = privacy
+                    privacyReports = privacy,
+                    burnRateConfidence = burnConfidence,
+                    chargePhase = phase,
+                    drainAttribution = drainAttr,
+                    wakeCoincidencesCount = wakeCount
                 )
             }
 

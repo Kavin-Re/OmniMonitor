@@ -223,12 +223,19 @@ fun DiagnosticsHubScreen(
             else -> {
                 item {
                     val adbOn = Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+                    val privateDnsMode = runCatching {
+                        Settings.Global.getString(context.contentResolver, "private_dns_mode")
+                    }.getOrNull()
+                    val privateDnsEnabled = !privateDnsMode.equals("off", ignoreCase = true)
+                    val wifiScanAlways = runCatching {
+                        Settings.Global.getInt(context.contentResolver, "wifi_scan_always_enabled", 0) == 1
+                    }.getOrDefault(false)
                     val report = PrivacyHygieneChecklist.evaluate(
-                        privateDnsEnabled = true,
+                        privateDnsEnabled = privateDnsEnabled,
                         usbDebuggingEnabled = adbOn,
                         appLockEnabled = AppLockGuard.appLockEnabled,
                         flagSecureEnabled = AppLockGuard.flagSecureEnabled,
-                        wifiScanningAlwaysAvailable = false
+                        wifiScanningAlwaysAvailable = wifiScanAlways
                     )
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

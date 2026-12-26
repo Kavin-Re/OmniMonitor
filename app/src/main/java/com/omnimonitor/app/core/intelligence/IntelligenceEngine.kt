@@ -110,6 +110,101 @@ object IntelligenceEngine {
         // #113 Daily Health Score Summary
         add("#113", "Daily Device Health Score", "INFO", "Composite Score: $score / 100 (${list.size} active signals)")
 
+        // #114 Background vs Foreground Data Ratio
+        val totalAppNet = state.network.topApps.sumOf { it.totalBytes }
+        if (totalAppNet > 10L * 1024L * 1024L) {
+            val bgBytes = state.network.topApps.sumOf { it.backgroundBytes }
+            val ratio = (bgBytes.toDouble() / totalAppNet.toDouble())
+            if (ratio > 0.45) {
+                add("#114", "High Background Data Share", "INFO", "${(ratio * 100).toInt()}% of tracked app traffic occurred in background")
+            }
+        }
+        // #115 Data Burn-Rate Days Left
+        state.burnRateConfidence?.let { burn ->
+            if (quotaBytes > 0L && burn.medianDaysRemaining in 0.1..5.0) {
+                add("#115", "Quota Burn-Rate Alert", "WARN", "Median ${String.format("%.1f", burn.medianDaysRemaining)} days left at ${String.format("%.0f", burn.avgMbPerDay)} MB/day", 6)
+            }
+        }
+        // #116 Charge Phase Watch
+        if (state.chargePhase == com.omnimonitor.app.telemetry.battery.ChargePhase.THERMAL_THROTTLE) {
+            add("#116", "Thermal Charge Throttling", "WARN", "Charging throttled at ${state.battery.temperatureCelsius}°C", 8)
+        } else if (state.chargePhase == com.omnimonitor.app.telemetry.battery.ChargePhase.HOLD_FULL) {
+            add("#116", "Hold-Full Trickle Charge", "INFO", "Device sitting at ${state.battery.levelPercent}% on charger")
+        }
+        // #117 Unattributed Battery Drain Watch
+        val drainPctPerHr = state.batteryAnalytics.ratePercentPerHour?.let { kotlin.math.abs(it) } ?: 0f
+        state.drainAttribution?.let { attr ->
+            if (attr.unattributedPercent >= 50.0 && drainPctPerHr >= 6f) {
+                add("#117", "High Unattributed Drain", "INFO", "${attr.unattributedPercent.toInt()}% drain from OS/background wakeups")
+            }
+        }
+        // #118 Wake Coincidence Burst
+        if (state.wakeCoincidencesCount >= 10) {
+            add("#118", "Wake Coincidence Burst", "INFO", "${state.wakeCoincidencesCount} screen-ons coincided with notifications")
+        }
+        // #119 Storage Growth Forecast Watch
+        if (state.storage.totalBytes > 0L) {
+            val freePct = (state.storage.freeBytes * 100L) / state.storage.totalBytes
+            if (freePct <= 12L) {
+                add("#119", "Low Storage Percentage", "WARN", "Only $freePct% storage remaining", 6)
+            }
+        }
+        // #120 Media/Thumbnail Bloat
+        if (state.storageCleaner.duplicateGroups.size >= 5) {
+            add("#120", "Duplicate File Bloat", "INFO", "${state.storageCleaner.duplicateGroups.size} duplicate groups detected")
+        }
+        // #121 Large File Clutter
+        if (state.storageCleaner.largeFiles.size >= 8) {
+            add("#121", "Large File Accumulation", "INFO", "${state.storageCleaner.largeFiles.size} files >=25 MB found in storage")
+        }
+        // #122 High-Frequency Notification Noise
+        if (state.notifications.size >= 150) {
+            add("#122", "High Notification Volume", "INFO", "${state.notifications.size} notifications captured in buffer")
+        }
+        // #123 Weak Wi-Fi Signal
+        if (state.radio.wifiRssiDbm in -120..-82) {
+            add("#123", "Weak Wi-Fi Signal", "WARN", "${state.radio.wifiRssiDbm} dBm increases radio battery drain", 5)
+        }
+        // #124 Private DNS Off/Disabled
+        if (state.linkAndInterfaces.privateDnsServer.equals("Off", ignoreCase = true)) {
+            add("#124", "Private DNS Disabled", "INFO", "DNS queries are unencrypted on current network")
+        }
+        // #125 Active Firewall / DNS Blocklist
+        if (state.firewall.isActive) {
+            add("#125", "Local Firewall Active", "INFO", "${state.firewall.blockedPackages.size} app(s) isolated in local TUN")
+        }
+        // #126 High Foreground App Switching
+        if (state.timelineSummary.screenUnlockCount >= 80) {
+            add("#126", "Frequent Screen Unlocks", "INFO", "${state.timelineSummary.screenUnlockCount} unlocks recorded in window")
+        }
+        // #127 Deep Sleep Ratio Watch
+        if (state.deepSleep.deepSleepPercent in 1f..35f) {
+            add("#127", "Low Deep Sleep Ratio", "WARN", "Deep sleep at ${state.deepSleep.deepSleepPercent.toInt()}% — check wakelocks", 5)
+        }
+        // #128 Crash / LMK Exit Reasons
+        if (state.exitReasons.size >= 5) {
+            add("#128", "Recent Process Exits", "INFO", "${state.exitReasons.size} recorded app exit reasons")
+        }
+        // #129 Heavy Hotspot + Mobile Quota Combo
+        if (tetherBytes >= 500_000_000L && quotaBytes > 0L && state.network.mobileBytes24h >= quotaBytes / 2L) {
+            add("#129", "Hotspot + Quota Pressure", "WARN", "Tethering is consuming limited mobile quota", 4)
+        }
+        // #130 GNSS Cold/Sparse Fix Watch
+        val satVisible = state.gnss.satellites.size
+        val satUsed = state.gnss.satellites.count { it.usedInFix }
+        if (satVisible > 0 && satUsed == 0) {
+            add("#130", "GNSS Searching", "INFO", "$satVisible satellites visible, 0 used in fix")
+        }
+        // #131 Bluetooth Scan Activity
+        if (state.bluetoothRf.bleBeacons.size >= 15) {
+            add("#131", "Dense BLE Environment", "INFO", "${state.bluetoothRf.bleBeacons.size} nearby BLE beacons observed")
+        }
+        // #132 ELF 16KB Alignment Watch
+        val unaligned = state.elfReport?.unalignedLibs?.size ?: 0
+        if (unaligned > 0) {
+            add("#132", "16KB Page Alignment", "INFO", "$unaligned native libraries lack 16KB alignment")
+        }
+
         return IntelligenceReport(healthScore = score, insights = list)
     }
 }

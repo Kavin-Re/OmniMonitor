@@ -572,13 +572,18 @@ object ParentCommandEngine {
         tomorrowCycleKey: String,
         minutes: Int = 15
     ): Boolean {
+        if (todayCycleKey.isBlank() || tomorrowCycleKey.isBlank() || todayCycleKey == tomorrowCycleKey) {
+            return false
+        }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getString("borrowed_from_cycle", null) == todayCycleKey) return false
         val safeMin = minutes.coerceIn(5, 30)
+        val todayAdj = (getCycleBudgetAdjustmentMinutes(context, todayCycleKey) + safeMin).coerceIn(-60, 60)
+        val tomorrowAdj = (getCycleBudgetAdjustmentMinutes(context, tomorrowCycleKey) - safeMin).coerceIn(-60, 60)
         prefs.edit()
             .putString("borrowed_from_cycle", todayCycleKey)
-            .putInt("adj_min_$todayCycleKey", getCycleBudgetAdjustmentMinutes(context, todayCycleKey) + safeMin)
-            .putInt("adj_min_$tomorrowCycleKey", getCycleBudgetAdjustmentMinutes(context, tomorrowCycleKey) - safeMin)
+            .putInt("adj_min_$todayCycleKey", todayAdj)
+            .putInt("adj_min_$tomorrowCycleKey", tomorrowAdj)
             .apply()
         return true
     }

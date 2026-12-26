@@ -513,32 +513,38 @@ class LockedAppActivity : ComponentActivity() {
                                         )
                                     }
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { showPassScanner = true },
-                                        modifier = Modifier.weight(1f)
+                                val isPairedFamily = remember {
+                                    ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
+                                        ParentCommandEngine.getPairedSecretBase32(applicationContext) != null
+                                }
+                                if (isPairedFamily) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Text("Scan Pass QR")
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                            val req = ParentCommandEngine.buildSignedRequest(applicationContext, askMinutes, "Extra time for $appLabel", nowUtc)
-                                            if (req != null) {
-                                                P2pSyncQueue.enqueue(applicationContext, req)
-                                                WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
-                                                askQrToken = req
-                                                feedback = "Sent +${askMinutes}m over Wi-Fi — unlocks automatically once approved."
-                                            } else {
-                                                feedback = "Ask Primary Phone for their 6-digit code."
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Send +${askMinutes}m")
+                                        OutlinedButton(
+                                            onClick = { showPassScanner = true },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Scan Pass QR")
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                                val req = ParentCommandEngine.buildSignedRequest(applicationContext, askMinutes, "Extra time for $appLabel", nowUtc)
+                                                if (req != null) {
+                                                    P2pSyncQueue.enqueue(applicationContext, req)
+                                                    WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
+                                                    askQrToken = req
+                                                    feedback = "Sent +${askMinutes}m over Wi-Fi — unlocks automatically once approved."
+                                                } else {
+                                                    feedback = "Ask Primary Phone for their 6-digit code."
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Send +${askMinutes}m")
+                                        }
                                     }
                                 }
                                 if (askQrToken != null) {

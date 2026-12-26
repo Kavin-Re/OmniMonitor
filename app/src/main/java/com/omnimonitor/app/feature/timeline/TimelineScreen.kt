@@ -26,11 +26,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.omnimonitor.app.core.export.SafeReportExporter
 import com.omnimonitor.app.core.export.TelemetryExporter
 import com.omnimonitor.app.core.timeline.BetweenWindowSummary
@@ -60,6 +62,7 @@ fun TimelineScreen(
     var askAnswer by remember { mutableStateOf<String?>(null) }
     var compareResult by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val fmt = remember { SimpleDateFormat("MMM dd HH:mm:ss", Locale.getDefault()) }
     val entityEvents = remember(summary.events) {
         summary.events.map {
@@ -183,18 +186,30 @@ fun TimelineScreen(
                             exportStatus = "Saved CSV: ${file.name}"
                         }) { Text("CSV") }
                         OutlinedButton(onClick = {
-                            val file = TelemetryExporter.exportTimelineJson(context, summary.events)
-                            exportStatus = "Saved JSON: ${file.name}"
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val file = TelemetryExporter.exportTimelineJson(context, summary.events)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    exportStatus = "Saved JSON: ${file.name}"
+                                }
+                            }
                         }) { Text("JSON") }
                         OutlinedButton(onClick = {
-                            val html = SafeReportExporter.exportSafeHtml("OmniMonitor Timeline", entityEvents)
-                            val f = File(context.filesDir, "timeline_report_${System.currentTimeMillis()}.html").apply { writeText(html) }
-                            exportStatus = "Saved Safe HTML: ${f.name}"
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val html = SafeReportExporter.exportSafeHtml("OmniMonitor Timeline", entityEvents)
+                                val f = File(context.filesDir, "timeline_report_${System.currentTimeMillis()}.html").apply { writeText(html) }
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    exportStatus = "Saved Safe HTML: ${f.name}"
+                                }
+                            }
                         }) { Text("HTML") }
                         OutlinedButton(onClick = {
-                            val md = SafeReportExporter.exportMarkdown("OmniMonitor Timeline", entityEvents)
-                            val f = File(context.filesDir, "timeline_report_${System.currentTimeMillis()}.md").apply { writeText(md) }
-                            exportStatus = "Saved MD: ${f.name}"
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val md = SafeReportExporter.exportMarkdown("OmniMonitor Timeline", entityEvents)
+                                val f = File(context.filesDir, "timeline_report_${System.currentTimeMillis()}.md").apply { writeText(md) }
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    exportStatus = "Saved MD: ${f.name}"
+                                }
+                            }
                         }) { Text("MD") }
                     }
                     exportStatus?.let { status ->

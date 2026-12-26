@@ -471,14 +471,31 @@ fun SettingsScreen(
                         if (webCompanion.isRunning) "${webCompanion.bindHost}:${webCompanion.port}" else "Stopped"
                     )
                     if (webCompanion.isRunning) {
+                        var revealToken by remember { mutableStateOf(false) }
                         Text(
-                            text = "Bearer (64-char): ${webCompanion.ephemeralToken}",
+                            text = if (revealToken) {
+                                "Bearer (64-char): ${webCompanion.ephemeralToken}"
+                            } else {
+                                "Bearer (64-char): ${webCompanion.ephemeralToken.take(8)}••••${webCompanion.ephemeralToken.takeLast(4)}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace
                         )
-                        OutlinedButton(onClick = {
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(webCompanion.ephemeralToken))
-                        }) { Text("Copy Bearer Token") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { revealToken = !revealToken }) {
+                                Text(if (revealToken) "Hide Token" else "Reveal Token")
+                            }
+                            OutlinedButton(onClick = {
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(webCompanion.ephemeralToken))
+                            }) { Text("Copy Token") }
+                            OutlinedButton(onClick = {
+                                clipboard.setText(
+                                    androidx.compose.ui.text.AnnotatedString(
+                                        "adb forward tcp:${webCompanion.port} tcp:${webCompanion.port}"
+                                    )
+                                )
+                            }) { Text("Copy adb forward") }
+                        }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Button(onClick = { onToggleWebCompanion(false) }) {

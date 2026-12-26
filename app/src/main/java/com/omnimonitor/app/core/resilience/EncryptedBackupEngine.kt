@@ -13,13 +13,31 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 object EncryptedBackupEngine {
-    private val MAGIC = byteArrayOf('O'.code.toByte(), 'M'.code.toByte(), 'B'.code.toByte(), 'K'.code.toByte(), 1)
+    private val MAGIC_V1 = byteArrayOf('O'.code.toByte(), 'M'.code.toByte(), 'B'.code.toByte(), 'K'.code.toByte(), 1)
+    private val MAGIC_V2 = byteArrayOf('O'.code.toByte(), 'M'.code.toByte(), 'B'.code.toByte(), 'K'.code.toByte(), 2)
     private const val PBKDF2_ITERATIONS = 100_000
     private const val KEY_BITS = 256
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
     private const val CHUNK_SIZE = 64 * 1024
     private const val SQLITE_HEADER = "SQLite format 3\u0000"
+
+    private fun readFully(input: InputStream, buf: ByteArray): Int {
+        var total = 0
+        while (total < buf.size) {
+            val r = input.read(buf, total, buf.size - total)
+            if (r <= 0) break
+            total += r
+        }
+        return total
+    }
+
+    private fun buildV2Aad(magic: ByteArray, salt: ByteArray, chunkIndex: Int): ByteArray =
+        ByteBuffer.allocate(magic.size + salt.size + 4)
+            .put(magic)
+            .put(salt)
+            .putInt(chunkIndex)
+            .array()
 
     fun hasValidSqliteHeader(bytes: ByteArray): Boolean {
         if (bytes.size < 16) return false
@@ -42,7 +60,7 @@ object EncryptedBackupEngine {
         val salt = ByteArray(SALT_BYTES).also { rng.nextBytes(it) }
         val key = deriveKey(passphrase, salt)
 
-        output.write(MAGIC)
+        output.write(MAGIC_V2)
         output.write(salt)
 
         val buf = ByteArray(CHUNK_SIZE)
@@ -53,7 +71,7 @@ object EncryptedBackupEngine {
             val iv = ByteArray(IV_BYTES).also { rng.nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
-            cipher.updateAAD(ByteBuffer.allocate(4).putInt(chunkIndex).array())
+            cipher.updateAAD(buildV2Aad(MAGIC_V2, salt, chunkIndex))
             val encrypted = cipher.doFinal(buf, 0, read)
 
             output.write(ByteBuffer.allocate(4).putInt(encrypted.size).array())
@@ -66,12 +84,15 @@ object EncryptedBackupEngine {
     }
 
     fun decryptChunked(input: InputStream, output: OutputStream, passphrase: CharArray) {
-        val magic = ByteArray(MAGIC.size)
-        if (input.read(magic) != MAGIC.size || !magic.contentEquals(MAGIC)) {
+        val magic = ByteArray(MAGIC_V2.size)
+        if (readFully(input, magic) != MAGIC_V2.size ||
+            (!magic.contentEquals(MAGIC_V2) && !magic.contentEquals(MAGIC_V1))
+        ) {
             throw IllegalArgumentException("Invalid OmniMonitor backup header")
         }
+        val isV2 = magic.contentEquals(MAGIC_V2)
         val salt = ByteArray(SALT_BYTES)
-        if (input.read(salt) != SALT_BYTES) {
+        if (readFully(input, salt) != SALT_BYTES) {
             throw IllegalArgumentException("Truncated backup salt")
         }
         val key = deriveKey(passphrase, salt)
@@ -79,32 +100,43 @@ object EncryptedBackupEngine {
         val lenBuf = ByteArray(4)
         var chunkIndex = 0
         while (true) {
-            if (input.read(lenBuf) != 4) throw IllegalArgumentException("Truncated chunk length")
+            if (readFully(input, lenBuf) != 4) throw IllegalArgumentException("Truncated chunk length")
             val encLen = ByteBuffer.wrap(lenBuf).int
             if (encLen == 0) break
             require(encLen in 16..(CHUNK_SIZE + 1024)) { "Invalid chunk size $encLen" }
 
             val iv = ByteArray(IV_BYTES)
-            if (input.read(iv) != IV_BYTES) throw IllegalArgumentException("Truncated chunk IV")
+            if (readFully(input, iv) != IV_BYTES) throw IllegalArgumentException("Truncated chunk IV")
 
             val encBytes = ByteArray(encLen)
-            var totalRead = 0
-            while (totalRead < encLen) {
-                val r = input.read(encBytes, totalRead, encLen - totalRead)
-                if (r <= 0) break
-                totalRead += r
-            }
-            if (totalRead != encLen) throw IllegalArgumentException("Truncated encrypted chunk")
+            if (readFully(input, encBytes) != encLen) throw IllegalArgumentException("Truncated encrypted chunk")
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            cipher.updateAAD(ByteBuffer.allocate(4).putInt(chunkIndex).array())
+            val aad = if (isV2) buildV2Aad(magic, salt, chunkIndex) else ByteBuffer.allocate(4).putInt(chunkIndex).array()
+            cipher.updateAAD(aad)
             val plain = cipher.doFinal(encBytes)
             output.write(plain)
             chunkIndex++
         }
         output.flush()
     }
+
+    fun verifyChunked(input: InputStream, passphrase: CharArray): Boolean = runCatching {
+        var firstHeader = ByteArray(0)
+        decryptChunked(input, object : OutputStream() {
+            override fun write(b: Int) {
+                if (firstHeader.size < 16) firstHeader += b.toByte()
+            }
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (firstHeader.size < 16) {
+                    val take = minOf(16 - firstHeader.size, len)
+                    firstHeader += b.copyOfRange(off, off + take)
+                }
+            }
+        }, passphrase)
+        hasValidSqliteHeader(firstHeader)
+    }.getOrDefault(false)
 
     fun encryptBytes(plain: ByteArray, passphrase: CharArray): ByteArray {
         val out = ByteArrayOutputStream()

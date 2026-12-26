@@ -93,8 +93,18 @@ class WebCompanionServer(
                 return
             }
 
+            if (path == "/" || path == "/index.html") {
+                writeHtmlResponse(sock, buildConsoleHtml())
+                return
+            }
+
             if (!isAuthorized(authHeader, expectedToken)) {
                 writeResponse(sock, "401 Unauthorized", "{\"error\":\"unauthorized\"}")
+                return
+            }
+
+            if (path == "/api/events") {
+                writeSseEvent(sock, buildStatusJson(stateProvider()))
                 return
             }
 
@@ -103,12 +113,49 @@ class WebCompanionServer(
                 "/api/status" -> buildStatusJson(ui)
                 "/api/timeline" -> buildTimelineJson(ui)
                 else -> JSONObject().apply {
-                    put("endpoints", JSONArray(listOf("/api/status", "/api/timeline")))
+                    put("endpoints", JSONArray(listOf("/", "/api/status", "/api/timeline", "/api/events")))
                 }.toString(2)
             }
             writeResponse(sock, "200 OK", body)
         }
     }
+
+    private fun writeHtmlResponse(sock: Socket, html: String) {
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val headers = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        val out = sock.getOutputStream()
+        out.write(headers.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun writeSseEvent(sock: Socket, jsonPayload: String) {
+        val singleLine = jsonPayload.replace("\n", " ").replace("\r", "")
+        val payload = "event: status\ndata: $singleLine\n\n".toByteArray(Charsets.UTF_8)
+        val headers = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/event-stream; charset=utf-8\r\n" +
+            "Cache-Control: no-cache\r\n" +
+            "Connection: close\r\n\r\n"
+        val out = sock.getOutputStream()
+        out.write(headers.toByteArray(Charsets.US_ASCII))
+        out.write(payload)
+        out.flush()
+    }
+
+    private fun buildConsoleHtml(): String = """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>OmniMonitor Workstation</title>
+        <style>body{font-family:system-ui,sans-serif;background:#0f1114;color:#e6e8eb;margin:20px}nav button{margin-right:8px;padding:8px 12px;background:#1e232a;color:#e6e8eb;border:1px solid #333;border-radius:6px;cursor:pointer}pre{background:#16191e;padding:12px;border-radius:8px;overflow:auto}</style>
+        </head><body><h2>OmniMonitor Local Console</h2>
+        <div><input id="tok" type="password" placeholder="Bearer token" style="width:320px;padding:6px"> <button onclick="load('/api/status')">Connect</button></div>
+        <nav style="margin:12px 0"><button onclick="load('/api/status')">Status</button><button onclick="load('/api/timeline')">Timeline</button><button onclick="load('/api/events')">SSE Snapshot</button><button onclick="clearOut()">Clear</button></nav>
+        <pre id="out">Enter Bearer token from OmniMonitor Settings → Web Companion.</pre>
+        <script>async function load(p){const t=document.getElementById('tok').value;const r=await fetch(p,{headers:{Authorization:'Bearer '+t}});document.getElementById('out').textContent=await r.text();}function clearOut(){document.getElementById('out').textContent='';}</script>
+        </body></html>
+    """.trimIndent()
 
     private fun writeResponse(sock: Socket, status: String, jsonBody: String) {
         val bytes = jsonBody.toByteArray(Charsets.UTF_8)

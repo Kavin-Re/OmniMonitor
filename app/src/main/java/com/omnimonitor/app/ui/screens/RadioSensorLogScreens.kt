@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -137,13 +139,15 @@ fun SensorsScreen(state: OmniUiState) {
     val context = LocalContext.current
     val u = state.sensorUtilities
     var isRecording by remember { mutableStateOf(false) }
-    val recordedRows = remember { mutableListOf<Triple<Long, String, String>>() }
+    val recordedRows = remember { mutableStateListOf<Triple<Long, String, String>>() }
     var exportNote by remember { mutableStateOf<String?>(null) }
 
-    if (isRecording) {
-        val ts = System.currentTimeMillis()
-        state.sensors.forEach { s ->
-            recordedRows += Triple(ts, s.name, s.formattedValues)
+    LaunchedEffect(isRecording, state.sensors) {
+        if (isRecording) {
+            val ts = System.currentTimeMillis()
+            state.sensors.forEach { s ->
+                recordedRows += Triple(ts, s.name, s.formattedValues)
+            }
         }
     }
 
