@@ -57,6 +57,16 @@ class TelemetryWorker(
             )
             coordinator.checkDataPlanAlerts(net.mobileBytes24h)
             runCatching {
+                if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(ctx)) {
+                    val tokens = com.omnimonitor.app.feature.lockout.RemoteRelayClient.pollTokens(ctx)
+                    val lockDao = db.lockDao()
+                    val nowUtc = com.omnimonitor.app.feature.lockout.TrustedTimeClock.now().trustedUtcMs
+                    tokens.forEach { tok ->
+                        com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler.handleScannedPayload(
+                            ctx, lockDao, tok, nowUtc
+                        )
+                    }
+                }
                 com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.reconcileChangedPackages(ctx)
                 com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(ctx)
                 val shouldKeepAlive = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(

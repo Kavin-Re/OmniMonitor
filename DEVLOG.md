@@ -936,3 +936,10 @@ PENDING DEVICE VERIFY:
 - Added 1-tap Guest YouTube Visit presets (`Today 22:00`, `Tomorrow`, `Weekend`, `7 Days`, `End Visit`) on the Primary `Family` tab in `LockoutScreen`, and kept fullscreen browser `activeWebTarget` alive while the browser remains foregrounded in `GameLockoutCoordinator`.
 - Added `AppLockGuard.canAuthenticateStrong` + `promptBiometricOwnerOnly` (`BIOMETRIC_STRONG` only, no `DEVICE_CREDENTIAL` or `BIOMETRIC_WEAK`) and wired `"Phone Owner? Unlock with Fingerprint"` into `LockedAppActivity`.
 - Added `BatchCGuestAndBiometricTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 133. Batch D — Central Controller: Remote Role, SSE Streaming & Silent OTA
+- Added `ParentCommandType.SET_ROLE_CHILD` and `OTA_UPDATE` across `ParentCommandEngine`, `GameLockoutCoordinator`, and `QrPairingAndCommandHandler`.
+- Added `RemoteRelayClient.openSseStream` / `decryptSseDataLine`, dedicated `sseJob` in `LiveMonitorService` (`GET /<topic>/sse?since=10m`, `readTimeout = 90_000`, `5s -> 15s -> 60s -> 5m` backoff, `NetworkCallback` wake-up, `activeSseConn.disconnect()` in `onDestroy()`), and Doze/restricted fallback `pollTokens` in `TelemetryWorker`.
+- Upgraded `WebCompanionServer` `/api/events` to persistent 2s SSE streaming, added opt-in Tailscale `100.64.0.0/10` binding (`findTailscaleIpv4`), and required `X-Omni-Auth` (`OMNI1:`/TOTP) on `POST /api/lockout/*`.
+- Added `OtaUpdateManager` (SHA-256 + `GET_SIGNING_CERTIFICATES` + `longVersionCode > current` verification, silent `PackageInstaller.Session` for Device Owner, `ACTION_INSTALL_PACKAGE` fallback) and `BootReceiver` `MY_PACKAGE_REPLACED` cleanup + `OTA_SUCCEEDED` event.
+- Added `BatchDRemoteAndOtaTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

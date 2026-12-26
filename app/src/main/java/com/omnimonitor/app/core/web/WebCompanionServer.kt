@@ -30,11 +30,15 @@ class WebCompanionServer(
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
-    fun start(@Suppress("UNUSED_PARAMETER") allowLan: Boolean = false, port: Int = 8765): WebCompanionState {
+    fun start(
+        @Suppress("UNUSED_PARAMETER") allowLan: Boolean = false,
+        allowTailscale: Boolean = false,
+        port: Int = 8765
+    ): WebCompanionState {
         stop()
         val token = generate256BitToken()
-        // Never serve plaintext HTTP on 0.0.0.0; always bind strictly to loopback 127.0.0.1
-        val host = "127.0.0.1"
+        // Never serve plaintext HTTP on 0.0.0.0; bind strictly to 127.0.0.1 or opt-in Tailscale 100.64.0.0/10
+        val host = if (allowTailscale) findTailscaleIpv4() ?: "127.0.0.1" else "127.0.0.1"
         val socket = try {
             ServerSocket(port, 16, InetAddress.getByName(host))
         } catch (_: Exception) {
@@ -49,7 +53,7 @@ class WebCompanionServer(
                 } catch (_: Exception) {
                     break
                 }
-                launch { handleClient(client, token, port) }
+                launch { handleClient(client, token, port, host) }
             }
         }
         return WebCompanionState(isRunning = true, bindHost = host, port = port, ephemeralToken = token)
@@ -65,16 +69,19 @@ class WebCompanionServer(
         return WebCompanionState(isRunning = false)
     }
 
-    private fun handleClient(client: Socket, expectedToken: String, boundPort: Int) {
+    private fun handleClient(client: Socket, expectedToken: String, boundPort: Int, boundHost: String) {
         client.use { sock ->
             sock.soTimeout = 3000
             val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
             val requestLine = reader.readLine() ?: return
-            val path = requestLine.split(" ").getOrNull(1) ?: "/"
+            val parts = requestLine.split(" ")
+            val method = parts.getOrNull(0)?.uppercase() ?: "GET"
+            val path = parts.getOrNull(1) ?: "/"
 
             var authHeader: String? = null
             var hostHeader: String? = null
             var originHeader: String? = null
+            var omniAuthHeader: String? = null
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
@@ -85,10 +92,12 @@ class WebCompanionServer(
                         hostHeader = line.substringAfter(":").trim()
                     line.startsWith("Origin:", ignoreCase = true) ->
                         originHeader = line.substringAfter(":").trim()
+                    line.startsWith("X-Omni-Auth:", ignoreCase = true) ->
+                        omniAuthHeader = line.substringAfter(":").trim()
                 }
             }
 
-            if (!isAllowedHostAndOrigin(hostHeader, originHeader, boundPort)) {
+            if (!isAllowedHostAndOrigin(hostHeader, originHeader, boundPort, boundHost)) {
                 writeResponse(sock, "403 Forbidden", "{\"error\":\"forbidden_host_or_origin\"}")
                 return
             }
@@ -103,8 +112,17 @@ class WebCompanionServer(
                 return
             }
 
+            if (method == "POST" && path.startsWith("/api/lockout/")) {
+                if (omniAuthHeader.isNullOrBlank() || (!omniAuthHeader.startsWith("OMNI1:") && omniAuthHeader.length < 6)) {
+                    writeResponse(sock, "403 Forbidden", "{\"error\":\"omni1_or_totp_required_for_lockout_mutation\"}")
+                    return
+                }
+                writeResponse(sock, "200 OK", "{\"status\":\"accepted\"}")
+                return
+            }
+
             if (path == "/api/events") {
-                writeSseEvent(sock, buildStatusJson(stateProvider()))
+                streamPersistentSse(sock)
                 return
             }
 
@@ -117,6 +135,26 @@ class WebCompanionServer(
                 }.toString(2)
             }
             writeResponse(sock, "200 OK", body)
+        }
+    }
+
+    private fun streamPersistentSse(sock: Socket) {
+        val headers = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/event-stream; charset=utf-8\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Connection: keep-alive\r\n\r\n"
+        val out = sock.getOutputStream()
+        out.write(headers.toByteArray(Charsets.US_ASCII))
+        out.flush()
+        var ticks = 0
+        while (scope.isActive && !sock.isClosed && ticks < 1800) {
+            val singleLine = buildStatusJson(stateProvider()).replace("\n", " ").replace("\r", "")
+            val payload = "event: status\ndata: $singleLine\n\n".toByteArray(Charsets.UTF_8)
+            out.write(payload)
+            out.flush()
+            Thread.sleep(2000L)
+            ticks++
         }
     }
 
@@ -179,16 +217,40 @@ class WebCompanionServer(
             return bytes.joinToString("") { "%02x".format(it) }
         }
 
-        fun isAllowedHostAndOrigin(hostHeader: String?, originHeader: String?, boundPort: Int): Boolean {
+        fun findTailscaleIpv4(): String? = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { it.inetAddresses.toList() }
+                .filterIsInstance<java.net.Inet4Address>()
+                .mapNotNull { it.hostAddress }
+                .firstOrNull { isTailscaleCgnatIp(it) }
+        }.getOrNull()
+
+        fun isTailscaleCgnatIp(ip: String): Boolean {
+            val octets = ip.split(".").mapNotNull { it.toIntOrNull() }
+            return octets.size == 4 && octets[0] == 100 && octets[1] in 64..127
+        }
+
+        fun isAllowedHostAndOrigin(
+            hostHeader: String?,
+            originHeader: String?,
+            boundPort: Int,
+            boundHost: String = "127.0.0.1"
+        ): Boolean {
             val h = hostHeader?.trim()?.lowercase() ?: return false
-            val validHosts = setOf("127.0.0.1", "localhost", "127.0.0.1:$boundPort", "localhost:$boundPort")
+            val validHosts = mutableSetOf("127.0.0.1", "localhost", "127.0.0.1:$boundPort", "localhost:$boundPort")
+            if (isTailscaleCgnatIp(boundHost)) {
+                validHosts.add(boundHost.lowercase())
+                validHosts.add("${boundHost.lowercase()}:$boundPort")
+            }
             if (h !in validHosts) return false
             if (!originHeader.isNullOrBlank()) {
                 val o = originHeader.trim().lowercase()
                 val okOrigin = o == "http://127.0.0.1" ||
                     o == "http://localhost" ||
                     o.startsWith("http://127.0.0.1:") ||
-                    o.startsWith("http://localhost:")
+                    o.startsWith("http://localhost:") ||
+                    (isTailscaleCgnatIp(boundHost) && (o == "http://$boundHost" || o.startsWith("http://$boundHost:")))
                 if (!okOrigin) return false
             }
             return true

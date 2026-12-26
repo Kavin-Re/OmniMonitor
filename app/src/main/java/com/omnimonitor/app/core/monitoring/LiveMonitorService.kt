@@ -34,6 +34,9 @@ import java.util.Locale
 class LiveMonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitorJob: Job? = null
+    private var sseJob: Job? = null
+    @Volatile private var activeSseConn: java.net.HttpURLConnection? = null
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var p2pManager: com.omnimonitor.app.feature.lockout.WifiP2pSyncManager? = null
     private var bleManager: com.omnimonitor.app.feature.lockout.BleP2pSyncManager? = null
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -72,6 +75,7 @@ class LiveMonitorService : Service() {
         }
         startForegroundNotification()
         startLoop()
+        startSseLoop()
         _isRunning.value = true
         if (intent?.action == ACTION_FLUSH_P2P &&
             com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(applicationContext) != null
@@ -94,6 +98,16 @@ class LiveMonitorService : Service() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(screenOffReceiver) }
+        networkCallback?.let { cb ->
+            runCatching {
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager)
+                    ?.unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
+        runCatching { activeSseConn?.disconnect() }
+        activeSseConn = null
+        sseJob?.cancel()
         _isRunning.value = false
         p2pManager?.stopDiscovery()
         p2pManager = null
@@ -112,6 +126,64 @@ class LiveMonitorService : Service() {
             NotificationChannel(CHANNEL_ID, "Live Telemetry Monitor", NotificationManager.IMPORTANCE_LOW)
         )
         startForeground(NOTIF_ID, buildNotification("Starting live telemetry..."))
+    }
+
+    private fun startSseLoop() {
+        if (sseJob?.isActive == true) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        if (cm != null && networkCallback == null) {
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    runCatching { activeSseConn?.disconnect() }
+                }
+            }
+            networkCallback = cb
+            runCatching { cm.registerDefaultNetworkCallback(cb) }
+        }
+        sseJob = scope.launch(Dispatchers.IO) {
+            val backoffs = longArrayOf(5_000L, 15_000L, 60_000L, 300_000L)
+            var failIdx = 0
+            while (isActive) {
+                if (!com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(applicationContext) ||
+                    com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(applicationContext) == null
+                ) {
+                    delay(15_000L)
+                    continue
+                }
+                val conn = com.omnimonitor.app.feature.lockout.RemoteRelayClient.openSseStream(applicationContext)
+                if (conn == null) {
+                    delay(backoffs[failIdx.coerceAtMost(backoffs.lastIndex)])
+                    if (failIdx < backoffs.lastIndex) failIdx++
+                    continue
+                }
+                activeSseConn = conn
+                try {
+                    if (conn.responseCode in 200..299) {
+                        failIdx = 0
+                        val db = AppDatabase.getInstance(applicationContext)
+                        val lockDao = db.lockDao()
+                        conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                            while (isActive) {
+                                val line = reader.readLine() ?: break
+                                if (!line.startsWith("data:")) continue
+                                val json = line.removePrefix("data:").trim()
+                                val tok = com.omnimonitor.app.feature.lockout.RemoteRelayClient
+                                    .decryptSseDataLine(applicationContext, json) ?: continue
+                                val nowUtc = com.omnimonitor.app.feature.lockout.TrustedTimeClock.now().trustedUtcMs
+                                com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler
+                                    .handleScannedPayload(applicationContext, lockDao, tok, nowUtc)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { conn.disconnect() }
+                    if (activeSseConn == conn) activeSseConn = null
+                }
+                delay(backoffs[failIdx.coerceAtMost(backoffs.lastIndex)])
+                if (failIdx < backoffs.lastIndex) failIdx++
+            }
+        }
     }
 
     private fun startLoop() {

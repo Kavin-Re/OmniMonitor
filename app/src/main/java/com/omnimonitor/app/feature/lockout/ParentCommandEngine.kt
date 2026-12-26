@@ -27,7 +27,9 @@ enum class ParentCommandType {
     SET_HOLIDAY_GRACE,
     RELEASE_DEVICE_OWNER,
     START_GUEST_VISIT,
-    END_GUEST_VISIT
+    END_GUEST_VISIT,
+    SET_ROLE_CHILD,
+    OTA_UPDATE
 }
 
 data class SignedParentCommand(

@@ -220,6 +220,15 @@ object QrPairingAndCommandHandler {
                 GuestVisitManager.endGuestVisit(context, dao)
                 "Guest Visit ended."
             }
+            ParentCommandType.SET_ROLE_CHILD -> {
+                ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
+                GameLockoutCoordinator.activateChildProtectionDefaults(context)
+                GameLockoutCoordinator.startEnforcementService(context)
+                "Switched to Personal (Child) mode by Primary Phone."
+            }
+            ParentCommandType.OTA_UPDATE -> {
+                "OTA update signal acknowledged."
+            }
         }
     }
 }

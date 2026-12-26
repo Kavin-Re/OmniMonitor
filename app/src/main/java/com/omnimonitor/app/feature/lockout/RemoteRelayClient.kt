@@ -134,4 +134,35 @@ object RemoteRelayClient {
             }
         }.getOrDefault(emptyList())
     }
+
+    fun openSseStream(context: Context): HttpURLConnection? {
+        if (!isEnabled(context)) return null
+        val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return null
+        val secretBytes = TotpEngine.decodeBase32(b32)
+        if (secretBytes.isEmpty()) return null
+        val pairId = ParentCommandEngine.getPairId(context)
+        val topic = deriveTopicName(secretBytes, pairId, pollDirection(context))
+        return runCatching {
+            val url = URL("${getRelayBaseUrl(context)}/$topic/sse?since=10m")
+            (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 90_000
+                setRequestProperty("Accept", "text/event-stream")
+            }
+        }.getOrNull()
+    }
+
+    fun decryptSseDataLine(context: Context, dataJson: String): String? {
+        val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return null
+        val secretBytes = TotpEngine.decodeBase32(b32)
+        if (secretBytes.isEmpty()) return null
+        return runCatching {
+            val obj = org.json.JSONObject(dataJson)
+            val event = obj.optString("event", "message")
+            if (event == "keepalive") return null
+            val msg = obj.optString("message", "").trim()
+            if (msg.isEmpty()) null else decryptPayload(secretBytes, msg)
+        }.getOrNull()
+    }
 }

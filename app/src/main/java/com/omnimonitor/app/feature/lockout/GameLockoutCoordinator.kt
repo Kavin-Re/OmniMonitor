@@ -1126,6 +1126,26 @@ object GameLockoutCoordinator {
                     ParentCommandType.END_GUEST_VISIT -> {
                         GuestVisitManager.endGuestVisit(context, dao)
                     }
+                    ParentCommandType.SET_ROLE_CHILD -> {
+                        ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
+                        activateChildProtectionDefaults(context)
+                        startEnforcementService(context)
+                    }
+                    ParentCommandType.OTA_UPDATE -> {
+                        dao.insertLockEvent(
+                            LockEventEntity(
+                                timestampUtc = nowUtc,
+                                elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                                bootId = "runtime",
+                                ruleId = cmd.ruleId,
+                                packageName = context.packageName,
+                                userSerial = null,
+                                eventType = "OTA_REQUESTED",
+                                detail = "Remote OTA signal received (ver=${cmd.valueMinutes})",
+                                metadataJson = null
+                            )
+                        )
+                    }
                 }
                 dao.insertLockEvent(
                     LockEventEntity(
