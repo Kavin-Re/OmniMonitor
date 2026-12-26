@@ -284,15 +284,26 @@ fun OmniMonitorApp(
                 val target = if (isFocusFirstNow) TopTab.Focus.route else TopTab.Today.route
                 navController.navigate(target) { launchSingleTop = true }
             }
-            "lockout", "timeline", "radio", "settings", "hotspot", "dataplan",
-            "diagnostics", "wizard", "firewall", "privacy", "battery", "devices",
-            "cpuram", "storage", "screentime", "notifications", "logs",
-            "sensors", "hardware", "bluetooth", "gnss" -> {
-                navController.navigate(route) { launchSingleTop = true }
-            }
             "mark_moment" -> {
                 viewModel.addTimelineNote("Marked Moment (Shortcut)")
                 navController.navigate("timeline") { launchSingleTop = true }
+            }
+            else -> {
+                val mapped = when (route) {
+                    "diagnostics" -> "tools_hub"
+                    "wizard" -> "setup"
+                    "cpuram" -> MonitorCategory.CPU_RAM.route
+                    "screentime" -> MonitorCategory.SCREEN_TIME.route
+                    "logs" -> MonitorCategory.SYSTEM_LOGS.route
+                    "hardware" -> MonitorCategory.HARDWARE_INFO.route
+                    "bluetooth" -> MonitorCategory.BLUETOOTH_RF.route
+                    "gnss" -> MonitorCategory.GNSS_LOCATION.route
+                    "network" -> MonitorCategory.NETWORK_DATA.route
+                    else -> route
+                }
+                if (navController.graph.findNode(mapped) != null) {
+                    navController.navigate(mapped) { launchSingleTop = true }
+                }
             }
         }
         onConsumeInitialRoute()
