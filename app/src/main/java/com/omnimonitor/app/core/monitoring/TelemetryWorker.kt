@@ -21,6 +21,9 @@ class TelemetryWorker(
 
     override suspend fun doWork(): Result {
         return try {
+            if (com.omnimonitor.app.core.resilience.SelfCrashGuard.safeModeActive) {
+                return Result.success()
+            }
             val ctx = applicationContext
             val db = AppDatabase.getInstance(ctx)
             val prefs = DataPlanPreferences(ctx)

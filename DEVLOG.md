@@ -883,3 +883,11 @@ PENDING DEVICE VERIFY:
 - Added full copyable WebCompanion (64-char) & Automation (48-char) tokens and `PRAGMA wal_checkpoint(TRUNCATE)` before encrypted backup in `SettingsScreen`, and caught `BindException` in `WebCompanionServer.start()`.
 - Fixed `IntelligenceEngine` `#110`/`#112`/`#113` routing & `#111` `WARN` severity, re-evaluated `IntelligenceEngine` in `OmniViewModel.startLiveTelemetry()`, rate-limited `signal_deadzones` inserts to >=60s, and fixed `MonitoringCoordinator` cycle quota check + `NetworkStats.close()` in `finally` + distinct notification IDs.
 - Added `Batch3SyncAndTelemetryTest.kt` and verified `./gradlew testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 125. Batch 4 — Security, Storage, VPN & DB Integrity (Cycles 3–4)
+- Upgraded `LocalFirewallVpnService` with IPv6 `::/0` routing, `Os.pipe()`/`Os.poll()` immediate unblock on stop/revoke, `onRevoke()`, `FOREGROUND_SERVICE_TYPE_SPECIAL_USE`, live TUN rebuild on rule change, and self-exclusion.
+- Fixed `DnsNxdomainBuilder` to trim trailing EDNS0/OPT RRs to the Question boundary and update IPv4 Total Length & UDP Length headers.
+- Hardened `NetworkDeepTools` (`queryRawDns` shared executor + 5s timeout, `inspectTlsCertificate` SSRF + `HostnameVerifier` checks, safe `ConnectivityManager` cast) and rate-limited `RemoteRelayClient.pollTokens` in `LiveMonitorService` to 30s.
+- Wired `StorageForensicsDepth.isProtectedPath()` + 2-stage `findDuplicates()` into `StorageCleaner`, allowed ZIP-based Office/container extensions in `checkMagicMismatch`, gated `NotificationHistoryService` title/text capture on `storeNotificationTitles`, and bounded `OmniNotificationRouter.lastPostedByKey`.
+- Added `@Transaction` `LockDao.replaceRecoveryCodes`, eliminated PK churn in `TelemetryDaos` (`upsertInsights` / `upsertCollectorCoverage`), wired `SelfCrashGuard.safeModeActive` into `TelemetryWorker` & `LiveMonitorService`, preserved `AppLockGuard.flagSecureEnabled` on `LockoutScreen` dispose, and fixed `TimelineComparisonEngine` `SCREEN` + `SCREEN_ON` matching.
+- Added `Batch4SecurityStorageDbTest.kt` and expanded `MigrationIntegrityTest.kt`; verified `./gradlew testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).

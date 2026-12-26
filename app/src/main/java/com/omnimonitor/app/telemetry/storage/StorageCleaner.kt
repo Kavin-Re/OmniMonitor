@@ -32,7 +32,7 @@ object StorageCleaner {
 
     fun scanDirectory(root: File, maxFiles: Int = 3000): StorageCleanerReport {
         val large = mutableListOf<LargeFileEntry>()
-        val bySize = mutableMapOf<Long, MutableList<File>>()
+        val candidateFiles = mutableListOf<File>()
         var count = 0
 
         val stack = ArrayDeque<File>()
@@ -43,6 +43,7 @@ object StorageCleaner {
             val children = dir.listFiles() ?: continue
             for (child in children) {
                 if (count >= maxFiles) break
+                if (StorageForensicsDepth.isProtectedPath(child.absolutePath)) continue
                 if (child.isDirectory) {
                     if (child.name != "Android") stack.addLast(child)
                 } else if (child.isFile) {
@@ -52,22 +53,18 @@ object StorageCleaner {
                         large += LargeFileEntry(child.name, child.absolutePath, len)
                     }
                     if (len > 4096L) {
-                        bySize.getOrPut(len) { mutableListOf() }.add(child)
+                        candidateFiles.add(child)
                     }
                 }
             }
         }
 
-        val duplicates = mutableListOf<DuplicateGroup>()
-        bySize.filter { it.value.size > 1 }.forEach { (size, files) ->
-            val byHash = files.groupBy { sha256Head(it) }
-            byHash.filter { it.key != null && it.value.size > 1 }.forEach { (hash, dupes) ->
-                duplicates += DuplicateGroup(
-                    sha256Prefix = hash!!.take(12),
-                    sizeBytes = size,
-                    paths = dupes.map { it.absolutePath }
-                )
-            }
+        val duplicates = StorageForensicsDepth.findDuplicates(candidateFiles).map { group ->
+            DuplicateGroup(
+                sha256Prefix = group.sha256.take(12),
+                sizeBytes = group.fileSizeBytes,
+                paths = group.paths
+            )
         }
 
         return StorageCleanerReport(

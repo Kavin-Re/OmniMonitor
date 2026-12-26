@@ -20,7 +20,28 @@ object DnsNxdomainBuilder {
         val dnsLen = length - dnsOffset
         if (dnsLen < 12) return null
 
-        val response = queryPacket.copyOf(length)
+        // Locate end of Question section so any trailing EDNS0/OPT RRs are cleanly stripped.
+        val qdCount = ((queryPacket[dnsOffset + 4].toInt() and 0xFF) shl 8) or (queryPacket[dnsOffset + 5].toInt() and 0xFF)
+        var pos = dnsOffset + 12
+        for (q in 0 until qdCount.coerceAtMost(8)) {
+            while (pos < length) {
+                val labelLen = queryPacket[pos].toInt() and 0xFF
+                if (labelLen == 0) {
+                    pos += 1
+                    break
+                }
+                if ((labelLen and 0xC0) == 0xC0) {
+                    pos += 2
+                    break
+                }
+                pos += 1 + labelLen
+            }
+            pos += 4 // QTYPE + QCLASS
+            if (pos > length) return null
+        }
+        val trimmedLen = if (qdCount > 0 && pos in (dnsOffset + 12)..length) pos else length
+
+        val response = queryPacket.copyOf(trimmedLen)
 
         // Swap IPv4 src (12..15) and dst (16..19)
         for (i in 0 until 4) {
@@ -35,6 +56,10 @@ object DnsNxdomainBuilder {
             response[ihl + i] = response[ihl + 2 + i]
             response[ihl + 2 + i] = tmp
         }
+        // Update IPv4 Total Length (bytes 2..3) and UDP Length (bytes ihl+4..ihl+5)
+        ByteBuffer.wrap(response, 2, 2).putShort(trimmedLen.toShort())
+        val udpLen = trimmedLen - ihl
+        ByteBuffer.wrap(response, ihl + 4, 2).putShort(udpLen.toShort())
         // Zero UDP checksum (optional in IPv4)
         response[ihl + 6] = 0
         response[ihl + 7] = 0

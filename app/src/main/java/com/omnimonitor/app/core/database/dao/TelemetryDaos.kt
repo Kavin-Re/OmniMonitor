@@ -185,14 +185,49 @@ interface Sprint0Dao {
     @Query("UPDATE monitoring_sessions SET endTimestampUtc = :endUtc, status = :status WHERE id = :id")
     suspend fun closeMonitoringSession(id: Long, endUtc: Long, status: String)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertInsights(insights: List<IntelligenceInsightEntity>)
+    @Insert
+    suspend fun insertInsights(insights: List<IntelligenceInsightEntity>)
+
+    @Query("DELETE FROM intelligence_insights WHERE ruleId IN (:ruleIds)")
+    suspend fun deleteInsightsByRuleIds(ruleIds: List<String>)
+
+    @androidx.room.Transaction
+    suspend fun upsertInsights(insights: List<IntelligenceInsightEntity>) {
+        if (insights.isEmpty()) return
+        deleteInsightsByRuleIds(insights.map { it.ruleId })
+        insertInsights(insights)
+    }
 
     @Query("SELECT * FROM intelligence_insights ORDER BY ruleId ASC")
     fun observeInsights(): Flow<List<IntelligenceInsightEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertCollectorCoverage(entry: CollectorCoverageEntity)
+    @Insert
+    suspend fun insertCollectorCoverage(entry: CollectorCoverageEntity)
+
+    @Query("UPDATE collector_coverage SET lastRunUtc = :lastRunUtc, lastSuccessUtc = :lastSuccessUtc, failureCount = :failureCount, status = :status, lastError = :lastError WHERE collectorName = :collectorName")
+    suspend fun updateCollectorCoverage(
+        collectorName: String,
+        lastRunUtc: Long,
+        lastSuccessUtc: Long?,
+        failureCount: Int,
+        status: String,
+        lastError: String?
+    ): Int
+
+    @androidx.room.Transaction
+    suspend fun upsertCollectorCoverage(entry: CollectorCoverageEntity) {
+        val updated = updateCollectorCoverage(
+            collectorName = entry.collectorName,
+            lastRunUtc = entry.lastRunUtc,
+            lastSuccessUtc = entry.lastSuccessUtc,
+            failureCount = entry.failureCount,
+            status = entry.status,
+            lastError = entry.lastError
+        )
+        if (updated == 0) {
+            insertCollectorCoverage(entry)
+        }
+    }
 
     @Query("SELECT * FROM collector_coverage ORDER BY collectorName ASC")
     fun observeCollectorCoverage(): Flow<List<CollectorCoverageEntity>>

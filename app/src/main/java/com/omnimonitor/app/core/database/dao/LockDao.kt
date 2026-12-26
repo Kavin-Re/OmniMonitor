@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.omnimonitor.app.core.database.entity.LockEventEntity
 import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
@@ -113,4 +114,10 @@ interface LockDao {
 
     @Query("DELETE FROM totp_recovery_codes")
     suspend fun clearRecoveryCodes()
+
+    @Transaction
+    suspend fun replaceRecoveryCodes(codes: List<TotpRecoveryCodeEntity>) {
+        clearRecoveryCodes()
+        if (codes.isNotEmpty()) insertRecoveryCodes(codes)
+    }
 }

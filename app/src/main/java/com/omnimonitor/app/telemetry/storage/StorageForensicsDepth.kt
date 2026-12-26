@@ -43,11 +43,17 @@ object StorageForensicsDepth {
         return null
     }
 
+    private val ZIP_CONTAINER_EXTS = setOf("apk", "jar", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub")
+
     fun checkMagicMismatch(fileName: String, header: ByteArray): MagicMismatch? {
         val ext = fileName.substringAfterLast('.', "").lowercase()
         if (ext.isEmpty()) return null
         val detected = detectMagicFormat(header) ?: return null
-        val normalizedExt = if (ext == "jpeg") "jpg" else if (ext == "apk") "zip" else ext
+        val normalizedExt = when {
+            ext == "jpeg" -> "jpg"
+            ext in ZIP_CONTAINER_EXTS -> "zip"
+            else -> ext
+        }
         return if (normalizedExt != detected) {
             MagicMismatch(fileName, ext, detected)
         } else null

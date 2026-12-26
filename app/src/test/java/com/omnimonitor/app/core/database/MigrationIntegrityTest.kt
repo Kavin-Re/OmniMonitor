@@ -1,5 +1,6 @@
 package com.omnimonitor.app.core.database
 
+import com.omnimonitor.app.core.database.migrations.DatabaseMigrations
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -73,6 +74,16 @@ class MigrationIntegrityTest {
                 assertTrue("v5 schema missing $table", v5Text.contains("\"$table\""))
             }
             assertTrue("v5 schema must not contain SQL CHECK constraints", !v5Text.contains("CHECK("))
+        }
+    }
+
+    @Test
+    fun databaseMigrations_coverVersions1Through5_sequentially() {
+        val all = DatabaseMigrations.ALL
+        assertTrue("Expected at least 4 migrations (1->2..4->5)", all.size >= 4)
+        for (v in 1..4) {
+            val found = all.any { it.startVersion == v && it.endVersion == v + 1 }
+            assertTrue("Missing migration ${v} -> ${v + 1}", found)
         }
     }
 }

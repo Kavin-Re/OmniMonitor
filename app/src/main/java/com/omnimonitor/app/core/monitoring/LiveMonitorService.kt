@@ -127,20 +127,26 @@ class LiveMonitorService : Service() {
 
         monitorJob = scope.launch {
             var tickCount = 0
+            var lastRelayPollMs = 0L
             while (isActive) {
-                val net = netTelemetry.sample()
-                val batt = batteryTelemetry.sample()
-                val summary = String.format(
-                    Locale.US,
-                    "↓ %s  ↑ %s • %d%% (%.1fW)",
-                    FormatUtils.formatBytesPerSec(net.rxBytesPerSec),
-                    FormatUtils.formatBytesPerSec(net.txBytesPerSec),
-                    batt.levelPercent,
-                    batt.powerWatts
-                )
+                val safeMode = com.omnimonitor.app.core.resilience.SelfCrashGuard.safeModeActive
+                val net = if (safeMode) null else netTelemetry.sample()
+                val batt = if (safeMode) null else batteryTelemetry.sample()
+                val summary = if (safeMode || net == null || batt == null) {
+                    "Safe Mode active — Lockout Guard running"
+                } else {
+                    String.format(
+                        Locale.US,
+                        "↓ %s  ↑ %s • %d%% (%.1fW)",
+                        FormatUtils.formatBytesPerSec(net.rxBytesPerSec),
+                        FormatUtils.formatBytesPerSec(net.txBytesPerSec),
+                        batt.levelPercent,
+                        batt.powerWatts
+                    )
+                }
                 nm.notify(NOTIF_ID, buildNotification(summary))
 
-                if (tickCount % 30 == 0) {
+                if (!safeMode && net != null && batt != null && tickCount % 30 == 0) {
                     val radio = radioTelemetry.sample()
                     val hotspot = coordinator.sampleHotspotStateAndAccounting()
                     coordinator.syncHotspotSessionIfChanged(hotspot)
@@ -165,7 +171,7 @@ class LiveMonitorService : Service() {
                 runCatching {
                     com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(applicationContext)
                 }
-                if (tickCount % 60 == 0 &&
+                if (!safeMode && tickCount % 60 == 0 &&
                     com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(applicationContext) != null
                 ) {
                     runCatching {
@@ -192,7 +198,11 @@ class LiveMonitorService : Service() {
                         }
                         ble.startSyncSession(lowLatency = false)
                     }
-                    if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(applicationContext)) {
+                    val nowRelayMs = System.currentTimeMillis()
+                    if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(applicationContext) &&
+                        nowRelayMs - lastRelayPollMs >= 30_000L
+                    ) {
+                        lastRelayPollMs = nowRelayMs
                         runCatching {
                             val tokens = com.omnimonitor.app.feature.lockout.RemoteRelayClient.pollTokens(applicationContext)
                             val lockDao = db.lockDao()

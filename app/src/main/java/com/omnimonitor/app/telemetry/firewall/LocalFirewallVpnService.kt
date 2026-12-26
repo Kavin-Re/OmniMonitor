@@ -1,8 +1,16 @@
 package com.omnimonitor.app.telemetry.firewall
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -11,9 +19,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -41,29 +53,84 @@ data class FirewallState(
  */
 class LocalFirewallVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
+    private var wakePipeRead: FileDescriptor? = null
+    private var wakePipeWrite: FileDescriptor? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var readerJob: Job? = null
+    private var watchJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        watchJob = scope.launch {
+            _state
+                .map { it.blockedPackages to it.gamingDomainPackEnabled }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    if (_state.value.isActive) {
+                        startOrRebuildTunnel()
+                    }
+                }
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopFirewall()
             return START_NOT_STICKY
         }
+        startForegroundVpn()
         startOrRebuildTunnel()
         return START_STICKY
     }
 
+    override fun onRevoke() {
+        stopFirewall()
+        super.onRevoke()
+    }
+
     override fun onDestroy() {
         stopFirewall()
+        watchJob?.cancel()
         scope.cancel()
         super.onDestroy()
     }
 
+    private fun startForegroundVpn() {
+        val channelId = "omnimonitor_vpn"
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm?.getNotificationChannel(channelId) == null) {
+            nm?.createNotificationChannel(
+                NotificationChannel(channelId, "Local Firewall VPN", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val notif = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle("OmniMonitor Local Firewall")
+            .setContentText("Filtering selected apps locally")
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(4202, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(4202, notif)
+        }
+    }
+
+    private fun closePipe() {
+        wakePipeWrite?.let { runCatching { Os.close(it) } }
+        wakePipeRead?.let { runCatching { Os.close(it) } }
+        wakePipeWrite = null
+        wakePipeRead = null
+    }
+
     private fun startOrRebuildTunnel() {
         readerJob?.cancel()
+        closePipe()
         tunInterface?.close()
         tunInterface = null
-        val blocked = _state.value.blockedPackages
+        // Self-exclude OmniMonitor so our own sync/UI traffic never enters the blackhole TUN.
+        val blocked = _state.value.blockedPackages - packageName
         if (blocked.isEmpty()) {
             _state.update { it.copy(isActive = false) }
             stopSelf()
@@ -74,6 +141,8 @@ class LocalFirewallVpnService : VpnService() {
             .setSession("OmniMonitor Firewall")
             .addAddress("10.0.0.2", 32)
             .addRoute("0.0.0.0", 0)
+            .addAddress("fd00:1::2", 128)
+            .addRoute("::", 0)
 
         blocked.forEach { pkg ->
             try {
@@ -87,6 +156,9 @@ class LocalFirewallVpnService : VpnService() {
         _state.update { it.copy(isActive = tun != null) }
 
         if (tun != null) {
+            val pipe = runCatching { Os.pipe() }.getOrNull()
+            wakePipeRead = pipe?.getOrNull(0)
+            wakePipeWrite = pipe?.getOrNull(1)
             readerJob = scope.launch {
                 readBlockedPackets(tun)
             }
@@ -97,7 +169,22 @@ class LocalFirewallVpnService : VpnService() {
         val input = FileInputStream(tun.fileDescriptor)
         val output = FileOutputStream(tun.fileDescriptor)
         val buffer = ByteArray(32767)
+        val wakeRead = wakePipeRead
         while (scope.isActive) {
+            if (wakeRead != null) {
+                val pfdTun = StructPollfd().apply {
+                    fd = tun.fileDescriptor
+                    events = OsConstants.POLLIN.toShort()
+                }
+                val pfdWake = StructPollfd().apply {
+                    fd = wakeRead
+                    events = OsConstants.POLLIN.toShort()
+                }
+                val ready = runCatching { Os.poll(arrayOf(pfdTun, pfdWake), -1) }.getOrDefault(-1)
+                if (ready <= 0 || (pfdWake.revents.toInt() and (OsConstants.POLLIN or OsConstants.POLLHUP)) != 0) {
+                    break
+                }
+            }
             val len = try {
                 input.read(buffer)
             } catch (_: Exception) {
@@ -171,9 +258,11 @@ class LocalFirewallVpnService : VpnService() {
 
     private fun stopFirewall() {
         readerJob?.cancel()
+        closePipe()
         tunInterface?.close()
         tunInterface = null
         _state.update { it.copy(isActive = false) }
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 

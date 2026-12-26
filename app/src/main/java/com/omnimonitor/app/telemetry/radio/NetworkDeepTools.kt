@@ -8,12 +8,14 @@ import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -43,9 +45,11 @@ data class LinkAndInterfaceSnapshot(
 )
 
 object NetworkDeepTools {
+    private val dnsExecutor = Executors.newFixedThreadPool(2)
+
     fun inspectLinkAndInterfaces(context: Context): LinkAndInterfaceSnapshot {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val lp = cm.getLinkProperties(cm.activeNetwork)
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val lp = cm?.getLinkProperties(cm.activeNetwork)
         val dns = lp?.dnsServers?.mapNotNull { it.hostAddress } ?: emptyList()
         val privDns = lp?.privateDnsServerName ?: if (lp?.isPrivateDnsActive == true) "Active (Opportunistic)" else "Off"
 
@@ -71,57 +75,67 @@ object NetworkDeepTools {
     suspend fun queryRawDns(domain: String): RawDnsResult = withContext(Dispatchers.IO) {
         val cleanDomain = domain.trim().ifBlank { "example.com" }
         val start = SystemClock.elapsedRealtime()
-        suspendCancellableCoroutine { cont ->
-            val signal = CancellationSignal()
-            cont.invokeOnCancellation { signal.cancel() }
-            try {
-                val queryPacket = buildDnsAQuery(cleanDomain)
-                DnsResolver.getInstance().rawQuery(
-                    null,
-                    queryPacket,
-                    DnsResolver.FLAG_EMPTY,
-                    Executors.newSingleThreadExecutor(),
-                    signal,
-                    object : DnsResolver.Callback<ByteArray> {
-                        override fun onAnswer(answer: ByteArray, rcode: Int) {
-                            val ms = SystemClock.elapsedRealtime() - start
-                            if (cont.isActive) {
-                                cont.resume(
-                                    RawDnsResult(
-                                        domain = cleanDomain,
-                                        latencyMs = ms,
-                                        answerSummary = "rcode=$rcode • ${answer.size} bytes raw DNS response"
+        withTimeoutOrNull(5000L) {
+            suspendCancellableCoroutine { cont ->
+                val signal = CancellationSignal()
+                cont.invokeOnCancellation { signal.cancel() }
+                try {
+                    val queryPacket = buildDnsAQuery(cleanDomain)
+                    DnsResolver.getInstance().rawQuery(
+                        null,
+                        queryPacket,
+                        DnsResolver.FLAG_EMPTY,
+                        dnsExecutor,
+                        signal,
+                        object : DnsResolver.Callback<ByteArray> {
+                            override fun onAnswer(answer: ByteArray, rcode: Int) {
+                                val ms = SystemClock.elapsedRealtime() - start
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        RawDnsResult(
+                                            domain = cleanDomain,
+                                            latencyMs = ms,
+                                            answerSummary = "rcode=$rcode • ${answer.size} bytes raw DNS response"
+                                        )
                                     )
-                                )
+                                }
                             }
-                        }
 
-                        override fun onError(error: DnsResolver.DnsException) {
-                            val ms = SystemClock.elapsedRealtime() - start
-                            if (cont.isActive) {
-                                cont.resume(RawDnsResult(cleanDomain, ms, "Error: ${error.message}"))
+                            override fun onError(error: DnsResolver.DnsException) {
+                                val ms = SystemClock.elapsedRealtime() - start
+                                if (cont.isActive) {
+                                    cont.resume(RawDnsResult(cleanDomain, ms, "Error: ${error.message}"))
+                                }
                             }
                         }
-                    }
-                )
-            } catch (e: Exception) {
-                val ms = SystemClock.elapsedRealtime() - start
-                if (cont.isActive) cont.resume(RawDnsResult(cleanDomain, ms, "Failed: ${e.message}"))
+                    )
+                } catch (e: Exception) {
+                    val ms = SystemClock.elapsedRealtime() - start
+                    if (cont.isActive) cont.resume(RawDnsResult(cleanDomain, ms, "Failed: ${e.message}"))
+                }
             }
-        }
+        } ?: RawDnsResult(cleanDomain, SystemClock.elapsedRealtime() - start, "Timed out after 5000ms")
     }
 
     suspend fun inspectTlsCertificate(host: String, port: Int = 443): TlsCertReport = withContext(Dispatchers.IO) {
         val cleanHost = host.trim().ifBlank { "example.com" }
         try {
+            val addrs = InetAddress.getAllByName(cleanHost)
+            val targetAddr = addrs.firstOrNull() ?: throw IllegalArgumentException("Unresolvable host")
+            if (addrs.any { com.omnimonitor.app.telemetry.network.NetworkDeepToolsC1.isSsrfBlockedAddress(it) }) {
+                throw SecurityException("Blocked private/loopback/link-local target address")
+            }
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            (factory.createSocket(InetAddress.getByName(cleanHost), port) as SSLSocket).use { socket ->
+            (factory.createSocket(targetAddr, port) as SSLSocket).use { socket ->
                 socket.soTimeout = 4000
                 val params = socket.sslParameters
                 params.serverNames = listOf(SNIHostName(cleanHost))
                 socket.sslParameters = params
                 socket.startHandshake()
                 val session = socket.session
+                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(cleanHost, session)) {
+                    throw SecurityException("TLS hostname verification failed for $cleanHost")
+                }
                 val cert = session.peerCertificates.firstOrNull() as? X509Certificate
                 val sha256 = cert?.encoded?.let { bytes ->
                     MessageDigest.getInstance("SHA-256").digest(bytes)

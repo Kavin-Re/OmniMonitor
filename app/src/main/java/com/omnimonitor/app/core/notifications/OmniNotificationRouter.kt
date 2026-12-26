@@ -61,6 +61,13 @@ object OmniNotificationRouter {
     fun shouldNotify(key: String, cooldownMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
         val prev = lastPostedByKey[key] ?: 0L
         if (nowMs - prev < cooldownMs) return false
+        if (lastPostedByKey.size >= 512) {
+            val cutoff = nowMs - maxOf(cooldownMs, 3_600_000L)
+            lastPostedByKey.entries.removeIf { it.value < cutoff }
+            if (lastPostedByKey.size >= 512) {
+                lastPostedByKey.clear()
+            }
+        }
         lastPostedByKey[key] = nowMs
         return true
     }

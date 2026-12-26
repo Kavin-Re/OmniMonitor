@@ -196,7 +196,9 @@ fun LockoutRoute(
         val window = (context as? Activity)?.window
         if (secureScreen) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onDispose {
-            if (secureScreen) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (secureScreen && !com.omnimonitor.app.core.security.AppLockGuard.flagSecureEnabled) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
         }
     }
 

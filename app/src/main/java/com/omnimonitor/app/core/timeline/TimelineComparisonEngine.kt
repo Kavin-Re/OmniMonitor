@@ -33,7 +33,10 @@ object TimelineComparisonEngine {
             if (type.contains("NET", ignoreCase = true) || type.contains("WIFI", ignoreCase = true)) network++
             if (type.contains("HOTSPOT", ignoreCase = true)) hotspot++
             if (type.contains("NOTIF", ignoreCase = true)) notifications++
-            if (type.contains("SCREEN_ON", ignoreCase = true) || type.contains("UNLOCK", ignoreCase = true)) screenOns++
+            if ((type.equals("SCREEN", ignoreCase = true) && event.summary.contains("SCREEN_ON", ignoreCase = true)) ||
+                type.contains("SCREEN_ON", ignoreCase = true) ||
+                type.contains("UNLOCK", ignoreCase = true)
+            ) screenOns++
         }
         return WindowMetricsSummary(
             label = label,

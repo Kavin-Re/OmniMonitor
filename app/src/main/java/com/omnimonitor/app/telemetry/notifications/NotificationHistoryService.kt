@@ -43,12 +43,25 @@ object NotificationSnoozeRegistry {
 
 class NotificationHistoryService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prefs by lazy { DataPlanPreferences(applicationContext) }
     private val timelineRepo by lazy {
         TimelineRepository(
             applicationContext,
             AppDatabase.getInstance(applicationContext),
-            DataPlanPreferences(applicationContext)
+            prefs
         )
+    }
+
+    @Volatile
+    private var storeTitles: Boolean = false
+
+    override fun onCreate() {
+        super.onCreate()
+        serviceScope.launch {
+            prefs.settings.collect { settings ->
+                storeTitles = settings.storeNotificationTitles
+            }
+        }
     }
 
     override fun onListenerConnected() {
@@ -75,8 +88,9 @@ class NotificationHistoryService : NotificationListenerService() {
             runCatching { snoozeNotification(sbn.key, NotificationSnoozeRegistry.snoozeDurationMs) }
         }
         val extras = sbn.notification.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().take(120)
+        val allowText = storeTitles
+        val title = if (allowText) extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty() else ""
+        val text = if (allowText) extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().take(120) else ""
         NotificationHistoryStore.record(
             NotificationEvent(
                 id = sbn.id,
@@ -92,7 +106,7 @@ class NotificationHistoryService : NotificationListenerService() {
                 id = sbn.id,
                 packageName = sbn.packageName,
                 category = sbn.notification.category,
-                title = title.ifBlank { null },
+                title = if (allowText) title.ifBlank { null } else null,
                 timestampUtc = sbn.postTime
             )
         }
