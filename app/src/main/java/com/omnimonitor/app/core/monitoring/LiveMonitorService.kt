@@ -213,7 +213,7 @@ class LiveMonitorService : Service() {
             var lastRelayPollMs = 0L
             while (isActive) {
                 val safeMode = com.omnimonitor.app.core.resilience.SelfCrashGuard.safeModeActive
-                val net = if (safeMode) null else netTelemetry.sample()
+                val net = if (safeMode) null else netTelemetry.sampleSpeedOnly()
                 val batt = if (safeMode) null else batteryTelemetry.sample()
                 val summary = if (safeMode || net == null || batt == null) {
                     "Safe Mode active — Lockout Guard running"
@@ -227,7 +227,9 @@ class LiveMonitorService : Service() {
                         batt.powerWatts
                     )
                 }
-                nm.notify(NOTIF_ID, buildNotification(summary))
+                if (tickCount % 3L == 0L) {
+                    nm.notify(NOTIF_ID, buildNotification(summary))
+                }
 
                 if (!safeMode && net != null && batt != null && tickCount % 30 == 0) {
                     val radio = radioTelemetry.sample()

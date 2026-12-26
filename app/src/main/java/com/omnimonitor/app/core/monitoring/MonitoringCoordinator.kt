@@ -31,9 +31,11 @@ class MonitoringCoordinator(
     private val prefs: DataPlanPreferences,
     private val timelineRepo: TimelineRepository
 ) {
-    private var activeHotspotSessionId: Long? = null
-    private var lastHotspotState: Boolean? = null
-    private var notified80PercentCharge: Boolean = false
+    companion object {
+        @Volatile private var activeHotspotSessionId: Long? = null
+        @Volatile private var lastHotspotState: Boolean? = null
+        @Volatile private var notified80PercentCharge: Boolean = false
+    }
 
     fun sampleHotspotStateAndAccounting(): HotspotSnapshot {
         val apEnabled = readWifiApEnabled()

@@ -200,8 +200,46 @@ class LocalFirewallVpnService : VpnService() {
                 _state.update { s ->
                     s.copy(recentLogs = (listOf(log) + s.recentLogs).take(100))
                 }
+            } ?: parseIpv6Packet(buffer, len)?.let { log ->
+                if (log.isGamingDomainMatch || log.isTrackerMatch) {
+                    DnsNxdomainBuilder.buildIpv6NxdomainResponse(buffer, len)?.let { nx ->
+                        runCatching { output.write(nx) }
+                    }
+                }
+                _state.update { s ->
+                    s.copy(recentLogs = (listOf(log) + s.recentLogs).take(100))
+                }
             }
         }
+    }
+
+    private fun parseIpv6Packet(data: ByteArray, length: Int): FirewallPacketLog? {
+        if (length < 44) return null
+        val version = (data[0].toInt() ushr 4) and 0xF
+        if (version != 6) return null
+        val nextHdr = data[6].toInt() and 0xFF
+        val proto = when (nextHdr) {
+            6 -> "TCP"
+            17 -> "UDP"
+            else -> "IPv6-$nextHdr"
+        }
+        val destPort = if (nextHdr == 6 || nextHdr == 17) {
+            ByteBuffer.wrap(data, 42, 2).short.toInt() and 0xFFFF
+        } else 0
+        val dnsQuery = if (nextHdr == 17 && destPort == 53 && length > 60) {
+            parseDnsQname(data, 48, length)
+        } else null
+        return FirewallPacketLog(
+            timestampMs = System.currentTimeMillis(),
+            protocol = proto,
+            destIp = "IPv6",
+            destPort = destPort,
+            dnsQuery = dnsQuery,
+            isTrackerMatch = DnsBlocklist.isTrackerDomain(dnsQuery),
+            isGamingDomainMatch = _state.value.gamingDomainPackEnabled &&
+                dnsQuery != null &&
+                com.omnimonitor.app.feature.lockout.GamingDomainPack.matchesGamingDomain(dnsQuery) != null
+        )
     }
 
     private fun parseIpv4Packet(data: ByteArray, length: Int): FirewallPacketLog? {
@@ -257,7 +295,15 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     private fun stopFirewall() {
-        readerJob?.cancel()
+        val jobToJoin = readerJob
+        readerJob = null
+        wakePipeWrite?.let { w ->
+            runCatching { Os.write(w, byteArrayOf(1), 0, 1) }
+        }
+        jobToJoin?.cancel()
+        if (jobToJoin != null) {
+            runCatching { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(500L) { jobToJoin.join() } } }
+        }
         closePipe()
         tunInterface?.close()
         tunInterface = null

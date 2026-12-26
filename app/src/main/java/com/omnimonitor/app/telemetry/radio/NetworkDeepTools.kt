@@ -129,7 +129,9 @@ object NetworkDeepTools {
             (factory.createSocket(targetAddr, port) as SSLSocket).use { socket ->
                 socket.soTimeout = 4000
                 val params = socket.sslParameters
-                params.serverNames = listOf(SNIHostName(cleanHost))
+                if (!cleanHost.all { it.isDigit() || it == '.' || it == ':' }) {
+                    params.serverNames = listOf(SNIHostName(cleanHost))
+                }
                 socket.sslParameters = params
                 socket.startHandshake()
                 val session = socket.session

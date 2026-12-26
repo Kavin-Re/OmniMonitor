@@ -69,6 +69,8 @@ class TelemetryWorker(
                 }
                 com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.reconcileChangedPackages(ctx)
                 com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(ctx)
+                db.openHelper.writableDatabase.execSQL("DELETE FROM mesh_outbox WHERE sent = 1")
+                db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
                 val shouldKeepAlive = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
                     com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(ctx),
                     com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(ctx)

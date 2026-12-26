@@ -45,8 +45,12 @@ class NetworkTelemetry(private val context: Context) {
     private var lastRxBytes: Long = readCounters().first
     private var lastTxBytes: Long = readCounters().second
     private var lastSampleTimeMs: Long = SystemClock.elapsedRealtime()
+    @Volatile private var lastHeavyQueryMs: Long = 0L
+    @Volatile private var cachedWifi24h: Long = 0L
+    @Volatile private var cachedMobile24h: Long = 0L
+    @Volatile private var cachedTopApps: List<AppNetworkUsage> = emptyList()
 
-    fun sample(): NetworkSnapshot {
+    fun sampleSpeedOnly(): NetworkSnapshot {
         val nowMs = SystemClock.elapsedRealtime()
         val (currentRx, currentTx) = readCounters()
         val elapsedMs = (nowMs - lastSampleTimeMs).coerceAtLeast(1L)
@@ -58,14 +62,28 @@ class NetworkTelemetry(private val context: Context) {
         lastTxBytes = currentTx
         lastSampleTimeMs = nowMs
 
-        val hasPerm = PermissionChecker.hasUsageStatsPermission(context)
-        if (!hasPerm) {
-            return NetworkSnapshot(
-                rxBytesPerSec = rxSpeed,
-                txBytesPerSec = txSpeed,
-                hasUsagePermission = false
-            )
+        return NetworkSnapshot(
+            rxBytesPerSec = rxSpeed,
+            txBytesPerSec = txSpeed,
+            wifiBytes24h = cachedWifi24h,
+            mobileBytes24h = cachedMobile24h,
+            rollingAvgBytesPerHour = (cachedWifi24h + cachedMobile24h) / 24L,
+            topApps = cachedTopApps,
+            hasUsagePermission = PermissionChecker.hasUsageStatsPermission(context)
+        )
+    }
+
+    fun sample(): NetworkSnapshot {
+        val speedSnap = sampleSpeedOnly()
+        if (!speedSnap.hasUsagePermission) {
+            return speedSnap
         }
+
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastHeavyQueryMs < 45_000L && lastHeavyQueryMs > 0L) {
+            return speedSnap
+        }
+        lastHeavyQueryMs = nowMs
 
         val end = System.currentTimeMillis()
         val start = end - 24L * 60L * 60L * 1000L
@@ -76,9 +94,13 @@ class NetworkTelemetry(private val context: Context) {
         val mobileTotal = if (hasTelephony) queryBucketTotal(nsm, ConnectivityManager.TYPE_MOBILE, start, end) else 0L
         val topApps = queryTopApps(nsm, start, end, hasTelephony)
 
+        cachedWifi24h = wifiTotal
+        cachedMobile24h = mobileTotal
+        cachedTopApps = topApps
+
         return NetworkSnapshot(
-            rxBytesPerSec = rxSpeed,
-            txBytesPerSec = txSpeed,
+            rxBytesPerSec = speedSnap.rxBytesPerSec,
+            txBytesPerSec = speedSnap.txBytesPerSec,
             wifiBytes24h = wifiTotal,
             mobileBytes24h = mobileTotal,
             rollingAvgBytesPerHour = (wifiTotal + mobileTotal) / 24L,

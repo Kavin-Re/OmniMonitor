@@ -537,10 +537,22 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                 val ramPct = if (cpuRam.totalRamBytes > 0L) {
                     (cpuRam.usedRamBytes.toFloat() / cpuRam.totalRamBytes.toFloat()) * 100f
                 } else 0f
+                val caps = PermissionChecker.inspect(context)
+                val snapshotForEval = _uiState.value.copy(
+                    capabilities = caps,
+                    network = net,
+                    cpuRam = cpuRam,
+                    battery = battery,
+                    batteryAnalytics = battAnalytics,
+                    batteryHistoryLevels = battCurve,
+                    radio = radio,
+                    hotspot = hotspot
+                )
+                val report = IntelligenceEngine.evaluate(snapshotForEval)
 
                 _uiState.update {
-                    val updated = it.copy(
-                        capabilities = PermissionChecker.inspect(context),
+                    it.copy(
+                        capabilities = caps,
                         network = net,
                         cpuRam = cpuRam,
                         battery = battery,
@@ -549,10 +561,10 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                         networkSpeedHistoryKb = (it.networkSpeedHistoryKb + speedKb).takeLast(30),
                         ramUsageHistoryPercent = (it.ramUsageHistoryPercent + ramPct).takeLast(30),
                         radio = radio,
-                        hotspot = hotspot
+                        hotspot = hotspot,
+                        healthScore = report.healthScore,
+                        intelligenceInsights = report.insights
                     )
-                    val report = IntelligenceEngine.evaluate(updated)
-                    updated.copy(healthScore = report.healthScore, intelligenceInsights = report.insights)
                 }
                 delay(1500L)
             }

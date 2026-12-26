@@ -20,10 +20,10 @@ object DnsNxdomainBuilder {
         val dnsLen = length - dnsOffset
         if (dnsLen < 12) return null
 
-        // Locate end of Question section so any trailing EDNS0/OPT RRs are cleanly stripped.
         val qdCount = ((queryPacket[dnsOffset + 4].toInt() and 0xFF) shl 8) or (queryPacket[dnsOffset + 5].toInt() and 0xFF)
+        if (qdCount > 8) return null
         var pos = dnsOffset + 12
-        for (q in 0 until qdCount.coerceAtMost(8)) {
+        for (q in 0 until qdCount) {
             while (pos < length) {
                 val labelLen = queryPacket[pos].toInt() and 0xFF
                 if (labelLen == 0) {
@@ -31,15 +31,17 @@ object DnsNxdomainBuilder {
                     break
                 }
                 if ((labelLen and 0xC0) == 0xC0) {
+                    if (pos + 2 > length) return null
                     pos += 2
                     break
                 }
+                if (labelLen > 63 || pos + 1 + labelLen > length) return null
                 pos += 1 + labelLen
             }
             pos += 4 // QTYPE + QCLASS
             if (pos > length) return null
         }
-        val trimmedLen = if (qdCount > 0 && pos in (dnsOffset + 12)..length) pos else length
+        val trimmedLen = if (qdCount == 0) length else pos
 
         val response = queryPacket.copyOf(trimmedLen)
 
@@ -80,6 +82,61 @@ object DnsNxdomainBuilder {
         val ipChecksum = ipv4Checksum(response, ihl)
         ByteBuffer.wrap(response, 10, 2).putShort(ipChecksum.toShort())
 
+        return response
+    }
+
+    fun buildIpv6NxdomainResponse(queryPacket: ByteArray, length: Int): ByteArray? {
+        if (length < 60) return null
+        val version = (queryPacket[0].toInt() shr 4) and 0x0F
+        if (version != 6) return null
+        if ((queryPacket[6].toInt() and 0xFF) != 17) return null // Next Header = UDP
+        val ipHeaderLen = 40
+        val destPort = ((queryPacket[ipHeaderLen + 2].toInt() and 0xFF) shl 8) or (queryPacket[ipHeaderLen + 3].toInt() and 0xFF)
+        if (destPort != 53) return null
+
+        val dnsOffset = ipHeaderLen + 8
+        val dnsLen = length - dnsOffset
+        if (dnsLen < 12) return null
+
+        val qdCount = ((queryPacket[dnsOffset + 4].toInt() and 0xFF) shl 8) or (queryPacket[dnsOffset + 5].toInt() and 0xFF)
+        if (qdCount == 0 || qdCount > 8) return null
+        var pos = dnsOffset + 12
+        for (q in 0 until qdCount) {
+            while (pos < length) {
+                val labelLen = queryPacket[pos].toInt() and 0xFF
+                if (labelLen == 0) { pos += 1; break }
+                if ((labelLen and 0xC0) == 0xC0) { if (pos + 2 > length) return null; pos += 2; break }
+                if (labelLen > 63 || pos + 1 + labelLen > length) return null
+                pos += 1 + labelLen
+            }
+            pos += 4
+            if (pos > length) return null
+        }
+        val trimmedLen = pos
+        val response = queryPacket.copyOf(trimmedLen)
+
+        // Swap IPv6 src (8..23) and dst (24..39)
+        for (i in 0 until 16) {
+            val tmp = response[8 + i]
+            response[8 + i] = response[24 + i]
+            response[24 + i] = tmp
+        }
+        // Swap UDP ports
+        for (i in 0 until 2) {
+            val tmp = response[ipHeaderLen + i]
+            response[ipHeaderLen + i] = response[ipHeaderLen + 2 + i]
+            response[ipHeaderLen + 2 + i] = tmp
+        }
+        val udpLen = trimmedLen - ipHeaderLen
+        ByteBuffer.wrap(response, 4, 2).putShort(udpLen.toShort()) // IPv6 Payload Length
+        ByteBuffer.wrap(response, ipHeaderLen + 4, 2).putShort(udpLen.toShort())
+        response[ipHeaderLen + 6] = 0
+        response[ipHeaderLen + 7] = 0
+
+        val reqFlagsHi = response[dnsOffset + 2].toInt() and 0xFF
+        response[dnsOffset + 2] = (0x80 or (reqFlagsHi and 0x01)).toByte()
+        response[dnsOffset + 3] = 0x83.toByte()
+        for (i in 6 until 12) response[dnsOffset + i] = 0
         return response
     }
 

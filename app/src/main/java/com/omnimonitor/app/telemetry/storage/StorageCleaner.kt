@@ -43,9 +43,10 @@ object StorageCleaner {
             val children = dir.listFiles() ?: continue
             for (child in children) {
                 if (count >= maxFiles) break
-                if (StorageForensicsDepth.isProtectedPath(child.absolutePath)) continue
+                val isSymlink = runCatching { java.nio.file.Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)
+                if (isSymlink || StorageForensicsDepth.isProtectedPath(child.absolutePath)) continue
                 if (child.isDirectory) {
-                    if (child.name != "Android") stack.addLast(child)
+                    if (!child.name.equals("Android", ignoreCase = true)) stack.addLast(child)
                 } else if (child.isFile) {
                     count++
                     val len = child.length()

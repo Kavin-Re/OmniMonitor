@@ -63,7 +63,11 @@ object StorageForensicsDepth {
      * 2-stage duplicate finder: size bucket -> 64KB head+tail hash -> full SHA-256.
      */
     fun findDuplicates(files: List<File>): List<TwoStageDuplicateGroup> {
-        val bySize = files.filter { it.isFile && it.length() > 0L && !isProtectedPath(it.absolutePath) }
+        val bySize = files.filter { file ->
+            val isSym = runCatching { java.nio.file.Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+            !isSym && file.isFile && file.length() > 0L && !isProtectedPath(file.absolutePath)
+        }
+            .distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
             .groupBy { it.length() }
             .filterValues { it.size > 1 }
 

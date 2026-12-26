@@ -179,11 +179,23 @@ object ForensicsTools {
         out.write(0xD8)
         var pos = 2
         while (pos + 1 < jpegBytes.size) {
-            if (jpegBytes[pos] != 0xFF.toByte()) {
-                out.write(jpegBytes, pos, jpegBytes.size - pos)
-                break
+            // Skip 0xFF fill bytes per JPEG spec
+            while (pos < jpegBytes.size && jpegBytes[pos] != 0xFF.toByte()) {
+                out.write(jpegBytes[pos].toInt() and 0xFF)
+                pos++
             }
+            if (pos + 1 >= jpegBytes.size) break
+            while (pos + 1 < jpegBytes.size && jpegBytes[pos + 1] == 0xFF.toByte()) {
+                pos++
+            }
+            if (pos + 1 >= jpegBytes.size) break
             val marker = jpegBytes[pos + 1].toInt() and 0xFF
+            if (marker == 0x00 || marker in 0xD0..0xD7 || marker == 0x01) {
+                out.write(0xFF)
+                out.write(marker)
+                pos += 2
+                continue
+            }
             if (marker == 0xDA || marker == 0xD9) { // SOS or EOI
                 out.write(jpegBytes, pos, jpegBytes.size - pos)
                 break
@@ -208,7 +220,19 @@ object ForensicsTools {
 
     fun stripExifFromUri(context: Context, uri: Uri): File? {
         return try {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+            val maxBytes = 25 * 1024 * 1024
+            val bytes = context.contentResolver.openInputStream(uri)?.use { ins ->
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (total < maxBytes) {
+                    val r = ins.read(buf, 0, minOf(buf.size, maxBytes - total))
+                    if (r <= 0) break
+                    baos.write(buf, 0, r)
+                    total += r
+                }
+                baos.toByteArray()
+            } ?: return null
             val cleaned = stripJpegExifMetadata(bytes)
             val outFile = File(context.cacheDir, "stripped_${System.currentTimeMillis()}.jpg")
             outFile.writeBytes(cleaned)
@@ -234,7 +258,18 @@ object ForensicsTools {
                     val entry = entries.nextElement()
                     if (entry.name.endsWith(".so") && entry.name.contains("arm64-v8a")) {
                         total++
-                        val ok = zip.getInputStream(entry).use { isElf64Aligned16Kb(it.readBytes()) }
+                        // Bounded header read (64 KB) prevents zip-bomb OOM when parsing ELF headers.
+                        val headerBytes = zip.getInputStream(entry).use { ins ->
+                            val buf = ByteArray(65536)
+                            var off = 0
+                            while (off < buf.size) {
+                                val r = ins.read(buf, off, buf.size - off)
+                                if (r <= 0) break
+                                off += r
+                            }
+                            buf.copyOf(off)
+                        }
+                        val ok = isElf64Aligned16Kb(headerBytes)
                         if (ok) aligned++ else unaligned += entry.name.substringAfterLast('/')
                     }
                 }
@@ -253,14 +288,16 @@ object ForensicsTools {
         ) return false
 
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val ePhoff = buf.getLong(32).toInt()
+        val ePhoff = buf.getLong(32)
         val ePhentsize = buf.getShort(54).toInt() and 0xFFFF
         val ePhnum = buf.getShort(56).toInt() and 0xFFFF
+        if (ePhoff < 0L || ePhentsize < 56) return false
 
         var foundLoad = false
         for (i in 0 until ePhnum) {
-            val off = ePhoff + i * ePhentsize
-            if (off + 56 > bytes.size) break
+            val offLong = ePhoff + i.toLong() * ePhentsize.toLong()
+            if (offLong < 0L || offLong + 56L > bytes.size.toLong()) break
+            val off = offLong.toInt()
             val pType = buf.getInt(off)
             if (pType == 1) { // PT_LOAD
                 foundLoad = true

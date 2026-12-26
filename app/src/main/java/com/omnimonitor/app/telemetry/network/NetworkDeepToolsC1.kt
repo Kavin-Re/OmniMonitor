@@ -72,7 +72,7 @@ object NetworkDeepToolsC1 {
             }
         }
         runCatching {
-            cm.requestNetwork(req, cb)
+            cm.registerNetworkCallback(req, cb)
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         }
         runCatching { cm.unregisterNetworkCallback(cb) }
@@ -129,14 +129,20 @@ object NetworkDeepToolsC1 {
         if (addrs.any { isSsrfBlockedAddress(it) }) {
             return@withContext HttpInspectResult(allowed = false, error = "SSRF_PRIVATE_OR_METADATA_IP_BLOCKED")
         }
+        val validatedAddr = addrs.firstOrNull()
+            ?: return@withContext HttpInspectResult(allowed = false, error = "DNS_RESOLUTION_FAILED")
 
         val start = System.currentTimeMillis()
         return@withContext runCatching {
-            val conn = (parsed.openConnection() as HttpURLConnection).apply {
+            // Pin connection directly to validated IP to prevent DNS-rebinding TOCTOU.
+            val pinnedPort = if (parsed.port != -1) parsed.port else parsed.defaultPort
+            val pinnedUrl = URL(parsed.protocol, validatedAddr.hostAddress, pinnedPort, parsed.file)
+            val conn = (pinnedUrl.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 requestMethod = "HEAD"
+                setRequestProperty("Host", parsed.host)
             }
             val (code, ctype) = try {
                 conn.responseCode to conn.contentType

@@ -130,6 +130,12 @@
                 android:value="floating_1hz_telemetry_hud" />
         </service>
 
+        <!-- Isolated Sandbox for Untrusted APK/ELF/JPEG Forensics -->
+        <service
+            android:name=".telemetry.forensics.IsolatedForensicsService"
+            android:exported="false"
+            android:isolatedProcess="true" />
+
         <!-- Lockout Quick Settings Tile -->
         <service
             android:name=".feature.lockout.LockoutTileService"
