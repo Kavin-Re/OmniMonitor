@@ -1298,6 +1298,33 @@ fun LockoutRoute(
             // TAB 4: FAMILY (ADULT / CHILD 2-PHONE CONTROL & DEVICE OWNER)
             else -> {
                 item {
+                    var confirmChildSwitch by remember { mutableStateOf(false) }
+                    if (confirmChildSwitch) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { confirmChildSwitch = false },
+                            title = { Text("Switch to Two Phones (Personal)?") },
+                            text = {
+                                Text("This hides full telemetry tabs and activates Focus Guard limits. You will need your Primary Phone TOTP, Quick PIN, or Recovery Code to switch back.")
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    confirmChildSwitch = false
+                                    scope.launch {
+                                        deviceRole = DeviceRole.CHILD_MANAGED
+                                        ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
+                                        withContext(Dispatchers.IO) {
+                                            GameLockoutCoordinator.activateChildProtectionDefaults(context)
+                                        }
+                                        GameLockoutCoordinator.startEnforcementService(context)
+                                        statusMessage = "Device role set to Two Phones (Personal)."
+                                    }
+                                }) { Text("Confirm") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { confirmChildSwitch = false }) { Text("Cancel") }
+                            }
+                        )
+                    }
                     GroupedSection(title = "2-Phone Setup (Primary ↔ Personal)") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 DeviceRole.entries.forEach { role ->
@@ -1306,25 +1333,30 @@ fun LockoutRoute(
                                             selected = effectiveRole == role,
                                             onClick = {
                                                 scope.launch {
+                                                    if (role == DeviceRole.CHILD_MANAGED && deviceRole != DeviceRole.CHILD_MANAGED) {
+                                                        val hasUnlockPath = (totpConfig?.enabled == true) ||
+                                                            ParentCommandEngine.hasLocalParentPin(context) ||
+                                                            ParentCommandEngine.getPairedSecretBase32(context) != null
+                                                        if (!hasUnlockPath) {
+                                                            statusMessage = "Set up a Quick PIN, TOTP, or Primary Pairing before switching to Personal mode."
+                                                            return@launch
+                                                        }
+                                                        confirmChildSwitch = true
+                                                        return@launch
+                                                    }
                                                     val authOk = if (deviceRole == DeviceRole.CHILD_MANAGED && role != DeviceRole.CHILD_MANAGED) {
                                                         withContext(Dispatchers.IO) {
-                                                            TotpVerificationService.verifyAndPersist(
-                                                                dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+                                                            TotpVerificationService.verifyWithPinOrTotp(
+                                                                context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
                                                             ).authorized
                                                         }
                                                     } else true
                                                     if (ChildModePolicy.canSwitchRole(deviceRole, role, isOwner, authOk)) {
                                                         deviceRole = role
                                                         ParentCommandEngine.setRole(context, role)
-                                                        if (role == DeviceRole.CHILD_MANAGED) {
-                                                            withContext(Dispatchers.IO) {
-                                                                GameLockoutCoordinator.activateChildProtectionDefaults(context)
-                                                            }
-                                                            GameLockoutCoordinator.startEnforcementService(context)
-                                                        }
                                                         statusMessage = "Device role set to ${role.name}."
                                                     } else {
-                                                        statusMessage = "Changing mode requires Primary Phone code in Guard tab."
+                                                        statusMessage = "Changing mode requires Primary Phone code or Quick PIN in Guard tab."
                                                     }
                                                 }
                                             },

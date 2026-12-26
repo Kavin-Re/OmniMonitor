@@ -72,17 +72,13 @@ object TotpVerificationService {
         bootId: String = "runtime",
         secretUnwrapper: (TotpConfigEntity) -> ByteArray = { TotpEngine.unwrapSecretWithKeystore(it) }
     ): TotpChallengeOutcome {
-        val config = dao.getTotpConfig()
-        if (config == null || !config.enabled) {
-            return TotpChallengeOutcome(authorized = false, message = "TOTP not configured")
-        }
-
         val trimmed = candidate.trim()
         if (trimmed.isEmpty()) {
             return TotpChallengeOutcome(authorized = false, message = "Enter TOTP or recovery code")
         }
 
-        if (nowUtcMs < config.lockoutUntilUtc) {
+        val config = dao.getTotpConfig()
+        if (config != null && nowUtcMs < config.lockoutUntilUtc) {
             val waitSec = ((config.lockoutUntilUtc - nowUtcMs) / 1000L).coerceAtLeast(1L)
             return TotpChallengeOutcome(
                 authorized = false,
@@ -90,13 +86,15 @@ object TotpVerificationService {
             )
         }
 
-        // Check single-use 80-bit recovery codes first if input contains '-' or >8 chars
+        // Check single-use 80-bit recovery codes BEFORE TOTP config check so recovery works even if TOTP config is missing/corrupted.
         if ('-' in trimmed || trimmed.length > 8) {
             val unused = dao.getUnusedRecoveryCodes()
             val matched = unused.firstOrNull { TotpEngine.matchesRecoveryCode(trimmed, it) }
             if (matched != null) {
                 dao.markRecoveryCodeUsed(matched.id, nowUtcMs)
-                dao.upsertTotpConfig(config.copy(failedAttempts = 0, lockoutUntilUtc = 0L, updatedAtUtc = nowUtcMs))
+                if (config != null) {
+                    dao.upsertTotpConfig(config.copy(failedAttempts = 0, lockoutUntilUtc = 0L, updatedAtUtc = nowUtcMs))
+                }
                 dao.insertLockEvent(
                     LockEventEntity(
                         timestampUtc = nowUtcMs,
@@ -112,6 +110,10 @@ object TotpVerificationService {
                 )
                 return TotpChallengeOutcome(authorized = true, usedRecoveryCode = true, message = "Recovery code accepted")
             }
+        }
+
+        if (config == null || !config.enabled) {
+            return TotpChallengeOutcome(authorized = false, message = "TOTP not configured")
         }
 
         val secret = runCatching { secretUnwrapper(config) }.getOrNull()

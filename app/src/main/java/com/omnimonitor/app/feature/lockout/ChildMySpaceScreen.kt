@@ -205,13 +205,29 @@ fun ChildMySpaceScreen(
                     if (parentDoorError != null) {
                         Text(parentDoorError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
+                    val hasAnyAuthConfigured = remember(showParentDoor) {
+                        ParentCommandEngine.hasLocalParentPin(context) ||
+                            ParentCommandEngine.getPairedSecretBase32(context) != null
+                    }
+                    if (!hasAnyAuthConfigured && !DeviceOwnerEnforcer.isDeviceOwner(context)) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                ParentCommandEngine.setRole(context, DeviceRole.STANDALONE)
+                                showParentDoor = false
+                                onParentUnlocked()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Reset to Just Me (No PIN/TOTP Configured)") }
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     scope.launch {
                         val outcome = withContext(Dispatchers.IO) {
-                            TotpVerificationService.verifyAndPersist(
+                            TotpVerificationService.verifyWithPinOrTotp(
+                                context,
                                 dao,
                                 parentTotpInput,
                                 TrustedTimeClock.now().trustedUtcMs,

@@ -88,4 +88,15 @@ class TotpVerificationServiceTest {
         assertTrue(recOk.usedRecoveryCode)
         assertEquals(0, dao.getUnusedRecoveryCodes().size)
     }
+
+    @Test
+    fun recoveryCodeWorks_evenWhenTotpConfigIsNull() = runBlocking {
+        val dao = InMemoryTotpDao(null)
+        val nowMs = 1_700_000_000_000L
+        val (plain, entities) = TotpEngine.generateRecoveryCodes(1, nowMs)
+        dao.insertRecoveryCodes(listOf(entities[0].copy(id = 99L)))
+        val res = TotpVerificationService.verifyAndPersist(dao, plain[0], nowMs + 1000L, 100L)
+        assertTrue(res.authorized)
+        assertTrue(res.usedRecoveryCode)
+    }
 }

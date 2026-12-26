@@ -237,7 +237,14 @@ object GameLockoutCoordinator {
         }.getOrDefault(packageName)
     }
 
+    @Volatile private var lastTimerLabel: String? = null
+    @Volatile private var lastTimerInGrace: Boolean = false
+    @Volatile private var lastTimerEndMs: Long = 0L
+
     fun cancelLiveCountdownNotification(context: Context?) {
+        lastTimerLabel = null
+        lastTimerInGrace = false
+        lastTimerEndMs = 0L
         if (context == null) return
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -255,6 +262,13 @@ object GameLockoutCoordinator {
     ) {
         if (context == null || nm == null || remainingMs <= 0L) {
             cancelLiveCountdownNotification(context)
+            return
+        }
+        val expectedEndMs = System.currentTimeMillis() + remainingMs
+        if (appLabel == lastTimerLabel &&
+            inSaveGrace == lastTimerInGrace &&
+            kotlin.math.abs(expectedEndMs - lastTimerEndMs) < 5_000L
+        ) {
             return
         }
         val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -280,8 +294,9 @@ object GameLockoutCoordinator {
             .setContentText(if (inSaveGrace) "Wrapping up soon" else "Daily budget countdown")
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
-            .setWhen(System.currentTimeMillis() + remainingMs)
+            .setWhen(expectedEndMs)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicNotif)
@@ -308,7 +323,11 @@ object GameLockoutCoordinator {
             )
             builder.addAction(0, "Ask +15m", askIntent)
         }
-        runCatching { nm.notify(LIVE_TIMER_NOTIF_ID, builder.build()) }
+        runCatching { nm.notify(LIVE_TIMER_NOTIF_ID, builder.build()) }.onSuccess {
+            lastTimerLabel = appLabel
+            lastTimerInGrace = inSaveGrace
+            lastTimerEndMs = expectedEndMs
+        }
     }
 
     /**
@@ -580,7 +599,8 @@ object GameLockoutCoordinator {
             var effectiveVisiblePackages = visiblePackages
             // Handle per-device Count-Only targets (e.g. YouTube tracked in SessionTimeline without closing/locking).
             val countOnlyActive = effectiveVisiblePackages.filter { pkg ->
-                pkg in members && isCountOnlyTarget(context, pkg)
+                (pkg in members || (sharedModeActive && pkg.startsWith("webgame:"))) &&
+                    isCountOnlyTarget(context, pkg)
             }
             if (countOnlyActive.isNotEmpty()) {
                 if (isInteractive && !isKeyguardLocked && deltaMs > 0L) {
