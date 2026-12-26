@@ -476,6 +476,13 @@ fun ToolsTabScreen(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 HubActionRow(
+                    title = "Devices & Fleet",
+                    subtitle = "Paired phones, remote budgets, Guest Visits & OTA",
+                    icon = Icons.Outlined.PhoneAndroid,
+                    onClick = { onOpenRoute("devices") }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HubActionRow(
                     title = "Diagnostics & Active Tools Hub",
                     subtitle = "Hardware Self-Test, 1Hz HUD, Net C1, Snapshots, APK Export & Hygiene",
                     icon = Icons.Outlined.Speed,

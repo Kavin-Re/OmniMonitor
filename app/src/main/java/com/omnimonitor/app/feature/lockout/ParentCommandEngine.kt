@@ -192,6 +192,35 @@ object ParentCommandEngine {
         edit.apply()
     }
 
+    fun setPeerSecretBase32(context: Context, peerId: String, secretBase32: String?) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (secretBase32.isNullOrBlank()) {
+            prefs.edit().remove("peer_secret_$peerId").apply()
+        } else {
+            prefs.edit().putString("peer_secret_$peerId", secretBase32.trim().uppercase()).apply()
+        }
+    }
+
+    fun getPeerSecretBase32(context: Context, peerId: String): String? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getString("peer_secret_$peerId", null) ?: getPairedSecretBase32(context)
+    }
+
+    fun nextParentSequenceForPeer(context: Context, peerId: String): Long {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = "peer_seq_$peerId"
+        val next = maxOf(prefs.getLong(key, 0L), prefs.getLong("parent_seq", 0L)) + 1L
+        prefs.edit().putLong(key, next).putLong("parent_seq", next).apply()
+        return next
+    }
+
+    fun removePeerSecrets(context: Context, peerId: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("peer_secret_$peerId")
+            .remove("peer_seq_$peerId")
+            .apply()
+    }
+
     fun signCommand(
         secretBytes: ByteArray,
         type: ParentCommandType,

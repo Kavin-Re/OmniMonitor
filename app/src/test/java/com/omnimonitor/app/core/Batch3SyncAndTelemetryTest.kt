@@ -39,7 +39,7 @@ class Batch3SyncAndTelemetryTest {
     @Test
     fun webCompanionServer_handlesBindExceptionGracefully() {
         ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { occupied ->
-            val server = WebCompanionServer { OmniUiState() }
+            val server = WebCompanionServer(stateProvider = { OmniUiState() })
             val state = server.start(port = occupied.localPort)
             assertFalse(state.isRunning)
         }

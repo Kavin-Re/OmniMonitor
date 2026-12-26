@@ -943,3 +943,10 @@ PENDING DEVICE VERIFY:
 - Upgraded `WebCompanionServer` `/api/events` to persistent 2s SSE streaming, added opt-in Tailscale `100.64.0.0/10` binding (`findTailscaleIpv4`), and required `X-Omni-Auth` (`OMNI1:`/TOTP) on `POST /api/lockout/*`.
 - Added `OtaUpdateManager` (SHA-256 + `GET_SIGNING_CERTIFICATES` + `longVersionCode > current` verification, silent `PackageInstaller.Session` for Device Owner, `ACTION_INSTALL_PACKAGE` fallback) and `BootReceiver` `MY_PACKAGE_REPLACED` cleanup + `OTA_SUCCEEDED` event.
 - Added `BatchDRemoteAndOtaTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 134. Unified Devices & Fleet Hub (`DevicesScreen`)
+- Extended `MeshDao` (`getAllPeers`, `getPeer`, `renamePeer`, `deletePeer`, `updatePeerSync`) and `ParentCommandEngine` (per-peer `setPeerSecretBase32` / `getPeerSecretBase32` / `nextParentSequenceForPeer` / `removePeerSecrets` with legacy fallback).
+- Updated `QrPairingAndCommandHandler` so `OMNI_PAIR1` upserts `DeviceMeshPeerEntity` and `OMNI_STAT1` updates `lastSeenUtc`, `lastSyncedCycleKey`, and status in `device_mesh_peers`.
+- Built `DevicesScreen.kt` (`"This Phone (Controller)"`, paired peer cards with rename/remove, `"+ Pair New Device"` QR, `"Configure"` panel with Role selector, `Count YouTube Only`, 1-tap Guest Visit presets, Daily Budget slider, `Grant +15m` / `Lock Now` / `Unlock All`, `Push OTA Update`, `Release Device Owner`, plus Relay/Wi-Fi/BLE dispatch and fallback QR / `omnimonitor://sync` share link).
+- Wired `"devices"` route in `MainActivity.kt`, `"Devices & Fleet"` in `ToolsTabScreen` (`DashboardScreen.kt`), `"Open Devices & Fleet Hub"` in `LockoutScreen.kt`, and `GET /api/devices` in `WebCompanionServer.kt` + `OmniViewModel.kt`.
+- Added `DevicesHubTest.kt` and verified `./gradlew testDebugUnitTest assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

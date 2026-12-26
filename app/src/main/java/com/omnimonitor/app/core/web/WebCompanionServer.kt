@@ -24,7 +24,8 @@ data class WebCompanionState(
 )
 
 class WebCompanionServer(
-    private val stateProvider: () -> OmniUiState
+    private val stateProvider: () -> OmniUiState,
+    private val peersProvider: () -> List<com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity> = { emptyList() }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
@@ -130,8 +131,9 @@ class WebCompanionServer(
             val body = when (path) {
                 "/api/status" -> buildStatusJson(ui)
                 "/api/timeline" -> buildTimelineJson(ui)
+                "/api/devices" -> buildDevicesJson(peersProvider())
                 else -> JSONObject().apply {
-                    put("endpoints", JSONArray(listOf("/", "/api/status", "/api/timeline", "/api/events")))
+                    put("endpoints", JSONArray(listOf("/", "/api/status", "/api/timeline", "/api/devices", "/api/events")))
                 }.toString(2)
             }
             writeResponse(sock, "200 OK", body)
@@ -211,6 +213,14 @@ class WebCompanionServer(
     }
 
     companion object {
+        fun buildDevicesJson(peers: List<com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity>): String {
+            fun esc(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
+            val items = peers.joinToString(",\n") { p ->
+                """    {"peerId":"${esc(p.peerId)}","displayName":"${esc(p.displayName)}","role":"${esc(p.role)}","lastSeenUtc":${p.lastSeenUtc},"lastSyncedCycleKey":"${esc(p.lastSyncedCycleKey ?: "")}","status":"${esc(p.status)}"}"""
+            }
+            return "{\n  \"count\": ${peers.size},\n  \"devices\": [\n$items\n  ]\n}"
+        }
+
         fun generate256BitToken(): String {
             val bytes = ByteArray(32)
             SecureRandom().nextBytes(bytes)

@@ -280,7 +280,7 @@ fun OmniMonitorApp(
                 navController.navigate(target) { launchSingleTop = true }
             }
             "lockout", "timeline", "radio", "settings", "hotspot", "dataplan",
-            "diagnostics", "wizard", "firewall", "privacy", "battery",
+            "diagnostics", "wizard", "firewall", "privacy", "battery", "devices",
             "cpuram", "storage", "screentime", "notifications", "logs",
             "sensors", "hardware", "bluetooth", "gnss" -> {
                 navController.navigate(route) { launchSingleTop = true }
@@ -419,6 +419,7 @@ fun OmniMonitorApp(
         "hotspot" -> "Hotspot & Tethering"
         "dataplan" -> "Data Plans"
         "forensics" -> "Privacy & Forensics"
+        "devices" -> "Devices & Fleet"
         "settings" -> "Settings & Diagnostics"
         else -> activeCategory?.title ?: "OmniMonitor"
     }
@@ -630,8 +631,12 @@ fun OmniMonitorApp(
                 LockoutRoute(
                     usageAccessGranted = uiState.apiDiagnostics.any {
                         it.name.contains("Usage", ignoreCase = true) && it.state == CapabilityState.AVAILABLE
-                    }
+                    },
+                    onOpenDevices = { navController.navigate("devices") }
                 )
+            }
+            composable("devices") {
+                com.omnimonitor.app.feature.lockout.DevicesScreen()
             }
             composable("tools_hub") {
                 com.omnimonitor.app.core.diagnostics.DiagnosticsHubScreen(

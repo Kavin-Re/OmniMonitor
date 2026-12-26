@@ -78,7 +78,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun LockoutRoute(
     usageAccessGranted: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenDevices: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1326,6 +1327,10 @@ fun LockoutRoute(
                         )
                     }
                     GroupedSection(title = "2-Phone Setup (Primary ↔ Personal)") {
+                            OutlinedButton(
+                                onClick = onOpenDevices,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Open Devices & Fleet Hub") }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 DeviceRole.entries.forEach { role ->
                                     if (!isOwner || role == DeviceRole.CHILD_MANAGED) {

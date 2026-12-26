@@ -50,8 +50,23 @@ object QrPairingAndCommandHandler {
             ParentCommandEngine.setPairId(context, offer.pairId)
             ParentCommandEngine.setPeerCertFingerprint(context, offer.certFingerprintSha256)
             ParentCommandEngine.setPairedSecretBase32(context, offer.secretBase32)
+            ParentCommandEngine.setPeerSecretBase32(context, offer.pairId, offer.secretBase32)
             ParentCommandEngine.setLastAcceptedChildSequence(context, 0L)
             ParentCommandEngine.setLastAcceptedRequestSequence(context, 0L)
+            runCatching {
+                val meshDao = com.omnimonitor.app.core.database.AppDatabase.getInstance(context).meshDao()
+                meshDao.upsertPeer(
+                    com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity(
+                        peerId = offer.pairId,
+                        displayName = "Paired Phone (${offer.pairId.take(6)})",
+                        role = DeviceRole.CHILD_MANAGED.name,
+                        fingerprint = offer.certFingerprintSha256 ?: "",
+                        lastSeenUtc = nowUtcMs,
+                        lastSyncedCycleKey = null,
+                        status = "Paired"
+                    )
+                )
+            }
             // Zero-friction: also initialize Keystore-wrapped TOTP config + recovery codes if not already configured
             if (dao.getTotpConfig() == null) {
                 val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
@@ -123,6 +138,28 @@ object QrPairingAndCommandHandler {
             val stat = ParentCommandEngine.verifyChildStatus(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid status receipt.")
             ParentCommandEngine.saveLastChildStatus(context, stat)
+            runCatching {
+                val meshDao = com.omnimonitor.app.core.database.AppDatabase.getInstance(context).meshDao()
+                val pairId = ParentCommandEngine.getPairId(context)
+                val lockLabel = if (stat.isLocked) "LOCKED" else "OPEN"
+                val statusText = "${stat.usedMinutes}m / ${stat.budgetMinutes}m ($lockLabel)"
+                val cycleKey = java.time.LocalDate.now().toString()
+                if (meshDao.getPeer(pairId) != null) {
+                    meshDao.updatePeerSync(pairId, nowUtcMs, cycleKey, statusText)
+                } else {
+                    meshDao.upsertPeer(
+                        com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity(
+                            peerId = pairId,
+                            displayName = "Paired Phone (${pairId.take(6)})",
+                            role = DeviceRole.CHILD_MANAGED.name,
+                            fingerprint = ParentCommandEngine.getPeerCertFingerprint(context) ?: "",
+                            lastSeenUtc = nowUtcMs,
+                            lastSyncedCycleKey = cycleKey,
+                            status = statusText
+                        )
+                    )
+                }
+            }
             return QrFamilyOutcome.CommandApplied("Paired usage updated: ${stat.usedMinutes}m / ${stat.budgetMinutes}m.")
         }
 

@@ -146,7 +146,14 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     private val monitorRuntime = MonitorRuntime(context)
     private val telemetryIngestion = TelemetryIngestion(context, db)
     private val packageInventoryRepo = PackageInventoryRepository(context)
-    private val webCompanionServer = WebCompanionServer { _uiState.value }
+    private val webCompanionServer = WebCompanionServer(
+        stateProvider = { _uiState.value },
+        peersProvider = {
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                runCatching { db.meshDao().getAllPeers() }.getOrDefault(emptyList())
+            }
+        }
+    )
 
     private val networkTelemetry = NetworkTelemetry(context)
     private val screenTimeTelemetry = ScreenTimeTelemetry(context)
