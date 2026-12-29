@@ -36,11 +36,16 @@ data class ActiveAudioCaptureInfo(
  */
 object CallTappingDetector {
     private val SENSITIVE_CALL_SOURCES = setOf(
+        MediaRecorder.AudioSource.DEFAULT,
         MediaRecorder.AudioSource.MIC,
         MediaRecorder.AudioSource.VOICE_UPLINK,
         MediaRecorder.AudioSource.VOICE_DOWNLINK,
         MediaRecorder.AudioSource.VOICE_CALL,
-        MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        MediaRecorder.AudioSource.CAMCORDER,
+        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        MediaRecorder.AudioSource.UNPROCESSED,
+        MediaRecorder.AudioSource.VOICE_PERFORMANCE
     )
 
     fun scan(context: Context): List<CallTappingFinding> {

@@ -17,6 +17,7 @@ import com.omnimonitor.app.core.shizuku.ShizukuShellExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -165,6 +166,8 @@ class SensorSurveillanceMonitor(private val context: Context) {
         registered = false
         runCatching { cameraManager?.unregisterAvailabilityCallback(cameraCallback) }
         runCatching { audioManager?.unregisterAudioRecordingCallback(audioCallback) }
+        ioScope.coroutineContext.cancelChildren()
+        recentMicSessions.clear()
     }
 
     fun refreshShizukuAttribution(): ShizukuAttributionSnapshot {

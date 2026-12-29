@@ -51,7 +51,7 @@ class SentinelScanWorker(
                     )
                 )
             }
-            val cutoff = System.currentTimeMillis() - 14L * 24 * 60 * 60_000L
+            val cutoff = System.currentTimeMillis() - 30L * 24 * 60 * 60_000L
             eventDao.pruneOlderThan(cutoff)
         }
         return Result.success()
@@ -61,7 +61,12 @@ class SentinelScanWorker(
         private const val WORK_NAME = "atis_periodic_scan"
 
         fun schedule(context: Context) {
-            val req = PeriodicWorkRequestBuilder<SentinelScanWorker>(15, TimeUnit.MINUTES).build()
+            val constraints = androidx.work.Constraints.Builder()
+                .setRequiresBatteryNotLow(true)
+                .build()
+            val req = PeriodicWorkRequestBuilder<SentinelScanWorker>(60, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,

@@ -345,7 +345,7 @@ class SentinelMonitorService : Service() {
             if (enabled) {
                 ContextCompat.startForegroundService(context, svc)
             } else {
-                context.startService(svc.apply { action = ACTION_STOP })
+                context.stopService(svc)
             }
         }
 
