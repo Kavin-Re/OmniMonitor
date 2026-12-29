@@ -192,16 +192,25 @@ object CausalityAndPersistenceAuditor {
             }
         }
 
-        // 5c. HTTP Proxy / Private DNS check
-        runCatching { cm?.defaultProxy }.getOrNull()?.let { proxy ->
-            if (!proxy.host.isNullOrBlank()) {
-                risks += PersistenceRiskItem(
-                    category = "HTTP_PROXY",
-                    subject = "${proxy.host}:${proxy.port}",
-                    detail = "System HTTP proxy configured (${proxy.host}:${proxy.port})",
-                    severity = SurveillanceSeverity.WARNING
-                )
-            }
+        // 5c. HTTP Proxy / JVM proxy property check
+        val defaultProxy = runCatching { cm?.defaultProxy }.getOrNull()
+        val sysProxyHost = System.getProperty("http.proxyHost")?.takeIf { it.isNotBlank() }
+            ?: System.getProperty("https.proxyHost")?.takeIf { it.isNotBlank() }
+        val sysProxyPort = System.getProperty("http.proxyPort") ?: System.getProperty("https.proxyPort") ?: "?"
+        if (defaultProxy != null && !defaultProxy.host.isNullOrBlank()) {
+            risks += PersistenceRiskItem(
+                category = "HTTP_PROXY",
+                subject = "${defaultProxy.host}:${defaultProxy.port}",
+                detail = "System HTTP proxy configured (${defaultProxy.host}:${defaultProxy.port})",
+                severity = SurveillanceSeverity.WARNING
+            )
+        } else if (sysProxyHost != null) {
+            risks += PersistenceRiskItem(
+                category = "HTTP_PROXY",
+                subject = "$sysProxyHost:$sysProxyPort",
+                detail = "Process HTTP/HTTPS proxy property set ($sysProxyHost:$sysProxyPort)",
+                severity = SurveillanceSeverity.WARNING
+            )
         }
 
         // 6. Causality correlation: UsageEvents wakeup -> sensor activation -> post-session TX burst
