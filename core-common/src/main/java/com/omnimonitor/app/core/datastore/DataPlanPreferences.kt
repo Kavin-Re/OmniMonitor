@@ -1,8 +1,10 @@
 package com.omnimonitor.app.core.datastore
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -21,7 +23,10 @@ enum class AppExperienceMode(val key: String, val label: String) {
     }
 }
 
-private val Context.dataStore by preferencesDataStore(name = "omnimonitor_prefs")
+private val Context.dataStore by preferencesDataStore(
+    name = "omnimonitor_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 data class DataPlanSettings(
     val mobileQuotaMb: Long = 10_240L, // 10 GB default
