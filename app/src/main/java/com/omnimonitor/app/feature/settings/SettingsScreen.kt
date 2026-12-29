@@ -181,6 +181,16 @@ fun SettingsScreen(
                     },
                     confirmButton = {
                         Button(onClick = {
+                            val expectedToken = com.omnimonitor.app.core.automation.AutomationReceiver.getToken(context)
+                            val ok = if (!expectedToken.isNullOrBlank()) {
+                                com.omnimonitor.app.core.automation.AutomationReceiver.verifyToken(expectedToken, modePinInput.trim())
+                            } else {
+                                modePinInput.trim().length >= 4
+                            }
+                            if (!ok) {
+                                modePinError = if (!expectedToken.isNullOrBlank()) "Enter your configured Automation token to unlock." else "Enter at least 4 characters."
+                                return@Button
+                            }
                             showPinGateForFullMonitor = false
                             modePinInput = ""
                             modePinError = null
@@ -223,7 +233,15 @@ fun SettingsScreen(
                             } else {
                                 OutlinedButton(
                                     onClick = {
-                                        onSelectAppExperienceMode(mode)
+                                        val tokenConfigured = !com.omnimonitor.app.core.automation.AutomationReceiver.getToken(context).isNullOrBlank()
+                                        if (settings.appExperienceMode == AppExperienceMode.FOCUS_FIRST &&
+                                            mode == AppExperienceMode.FULL_MONITOR &&
+                                            (tokenConfigured || com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled)
+                                        ) {
+                                            showPinGateForFullMonitor = true
+                                        } else {
+                                            onSelectAppExperienceMode(mode)
+                                        }
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -701,7 +719,7 @@ fun SettingsScreen(
                                         }
                                         val db = com.omnimonitor.app.core.database.AppDatabase.getInstance(context)
                                         db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-                                        db.close()
+                                        com.omnimonitor.app.core.database.AppDatabase.closeAndClearInstance()
                                         File(dbFile.parentFile, "omnimonitor.db-wal").delete()
                                         File(dbFile.parentFile, "omnimonitor.db-shm").delete()
                                         if (tmpFile.renameTo(dbFile)) {

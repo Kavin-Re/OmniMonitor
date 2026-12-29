@@ -166,7 +166,8 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             }
         },
         omniAuthValidator = { header ->
-            header.length >= 4 && !com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled
+            val configured = com.omnimonitor.app.core.automation.AutomationReceiver.getToken(context)
+            com.omnimonitor.app.core.automation.AutomationReceiver.verifyToken(configured, header)
         }
     )
 
@@ -329,12 +330,12 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleWebCompanion(allowLan: Boolean) {
+    fun toggleWebCompanion(allowTailscale: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             val next = if (_uiState.value.webCompanion.isRunning) {
                 webCompanionServer.stop()
             } else {
-                webCompanionServer.start(allowLan = allowLan)
+                webCompanionServer.start(allowTailscale = allowTailscale)
             }
             _uiState.update { it.copy(webCompanion = next) }
         }
