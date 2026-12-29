@@ -82,7 +82,7 @@ object AtisQueryEngine {
             PresetQuestion.MIC_CAMERA_WHY -> {
                 val av = events.filter { it.eventType == "MICROPHONE" || it.eventType == "CAMERA" }
                 if (av.isEmpty()) {
-                    "No microphone or camera opens have been recorded yet.\n\nTip: Turn on the 24/7 Background Monitor on the Status tab so ATIS catches mic/camera opens even when closed."
+                    "No microphone or camera opens have been recorded yet.\n\nKeep in mind: Turn on the 24/7 Background Watchdog on the Checkup tab so ATIS catches mic/camera opens even when closed."
                 } else {
                     buildString {
                         appendLine("Recent mic/camera activity (${av.size} recorded):")

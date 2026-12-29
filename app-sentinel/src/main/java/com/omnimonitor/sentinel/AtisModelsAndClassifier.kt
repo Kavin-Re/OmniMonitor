@@ -85,18 +85,18 @@ object AtisContextCorrelator {
     ): AtisEvidenceItem {
         val pkg = event.attributedPackage
         val (classification, limitation) = when {
-            !event.screenInteractive -> {
-                AtisClassification.UNEXPLAINED to
-                    "Observed while screen was OFF. Requires user verification; not proof of covert recording."
-            }
             isCallActive && (event.sensorType == "MICROPHONE" || event.sensorType == "CAMERA") -> {
                 if (pkg == null && !shizukuAvailable) {
                     AtisClassification.EXPECTED_CONSISTENT to
-                        "Matches active call context; unattributed because Shizuku/AppOps is unavailable."
+                        "Matches active call context; Android hides other apps' names without Shizuku."
                 } else {
                     AtisClassification.EXPECTED_CONSISTENT to
                         "Consistent with active call context (${pkg ?: "system"})."
                 }
+            }
+            !event.screenInteractive -> {
+                AtisClassification.UNEXPLAINED to
+                    "Observed while screen was OFF. Requires user verification; not proof of covert recording."
             }
             pkg == null -> {
                 AtisClassification.INSUFFICIENT_EVIDENCE to
@@ -261,7 +261,7 @@ data class AtisHeroSummary(
                     isSetupIncomplete = missing.isNotEmpty(),
                     isAlert = true
                 )
-                !hasUsageStats || !hasPhoneState -> AtisHeroSummary(
+                !hasUsageStats || !hasPhoneState || !hasLocation -> AtisHeroSummary(
                     headline = "Setup Needed (Limited Checks)",
                     pillText = "Setup",
                     isSetupIncomplete = true,

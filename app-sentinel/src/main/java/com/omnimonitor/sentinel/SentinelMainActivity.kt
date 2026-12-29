@@ -206,17 +206,33 @@ fun SentinelHomeScreen() {
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     val tmp = File(context.cacheDir, "atis_restore_${System.currentTimeMillis()}.db")
-                    context.contentResolver.openInputStream(uri)?.use { inp ->
-                        FileOutputStream(tmp).use { out ->
-                            EncryptedBackupEngine.decryptChunked(inp, out, backupPass.toCharArray())
+                    try {
+                        context.contentResolver.openInputStream(uri)?.use { inp ->
+                            FileOutputStream(tmp).use { out ->
+                                EncryptedBackupEngine.decryptChunked(inp, out, backupPass.toCharArray())
+                            }
+                        } ?: error("Could not open backup file")
+                        val hdr = tmp.inputStream().use { ins -> ByteArray(16).also { buf -> ins.read(buf) } }
+                        if (!EncryptedBackupEngine.hasValidSqliteHeader(hdr)) {
+                            error("Decrypted file is not a valid SQLite database")
                         }
-                    } ?: error("Could not open backup file")
-                    val dbFile = context.getDatabasePath("omnisentinel_atis.db")
-                    sentinelDb.close()
-                    File(dbFile.path + "-wal").delete()
-                    File(dbFile.path + "-shm").delete()
-                    tmp.copyTo(dbFile, overwrite = true)
-                    tmp.delete()
+                        val integrityOk = android.database.sqlite.SQLiteDatabase.openDatabase(
+                            tmp.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+                        ).use { sq ->
+                            sq.rawQuery("PRAGMA integrity_check", null).use { c ->
+                                c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
+                            }
+                        }
+                        if (!integrityOk) error("SQLite integrity_check failed")
+                        SentinelMonitorService.setEnabled(context, false)
+                        val dbFile = context.getDatabasePath("omnisentinel_atis.db")
+                        SentinelDatabase.closeAndClearInstance()
+                        File(dbFile.path + "-wal").delete()
+                        File(dbFile.path + "-shm").delete()
+                        tmp.copyTo(dbFile, overwrite = true)
+                    } finally {
+                        tmp.delete()
+                    }
                 }.onSuccess {
                     withContext(Dispatchers.Main) {
                         exportStatus = "Backup restored — reopen ATIS to reload restored records."
@@ -287,7 +303,7 @@ fun SentinelHomeScreen() {
                 val elf = ForensicsTools.scanOwnApk16KbAlignment(context)
                 val isoCount = priv.count { it.isolatedServiceCount > 0 }
 
-                calls.forEach { f ->
+                calls.filter { it.severity != SurveillanceSeverity.INFO }.forEach { f ->
                     val ev = AtisContextCorrelator.classifyCallFinding(f)
                     eventDao.insert(
                         AtisEventEntity(
@@ -471,7 +487,8 @@ fun SentinelHomeScreen() {
                                             OutlinedButton(onClick = {
                                                 val reqs = mutableListOf(
                                                     Manifest.permission.READ_PHONE_STATE,
-                                                    Manifest.permission.ACCESS_FINE_LOCATION
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.ACCESS_COARSE_LOCATION
                                                 )
                                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                                     reqs += Manifest.permission.POST_NOTIFICATIONS
@@ -913,7 +930,8 @@ fun SentinelHomeScreen() {
                                     OutlinedButton(onClick = {
                                         val reqs = mutableListOf(
                                             Manifest.permission.READ_PHONE_STATE,
-                                            Manifest.permission.ACCESS_FINE_LOCATION
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
                                         )
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                             reqs += Manifest.permission.POST_NOTIFICATIONS
@@ -931,7 +949,7 @@ fun SentinelHomeScreen() {
                             GroupedSection(title = "Blocked & Logged Connections (${firewallState.recentLogs.size})") {
                                 if (firewallState.recentLogs.isEmpty()) {
                                     Text(
-                                        if (firewallState.isActive) "Waiting for network activity..." else "Turn on the Tracker & Spyware DNS Sinkhole on the Status tab to inspect connections.",
+                                        if (firewallState.isActive) "Waiting for network activity..." else "Turn on the Tracker & Spyware DNS Sinkhole on the Checkup tab to inspect connections.",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 } else {
