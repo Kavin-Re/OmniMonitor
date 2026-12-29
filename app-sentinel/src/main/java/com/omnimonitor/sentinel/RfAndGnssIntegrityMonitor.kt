@@ -158,24 +158,23 @@ object RfAndGnssIntegrityMonitor {
 
         val netType = runCatching { tm.dataNetworkType }.getOrDefault(TelephonyManager.NETWORK_TYPE_UNKNOWN)
         val gen = networkGenLabel(netType)
-        val currentCellKey = if (hasLoc) {
-            runCatching {
-                tm.allCellInfo.firstOrNull { it.isRegistered }?.let { info ->
-                    when (info) {
-                        is CellInfoNr -> (info.cellIdentity as? CellIdentityNr)?.let { "NR:${it.nci}:${it.pci}" }
-                        is CellInfoLte -> (info.cellIdentity as? CellIdentityLte)?.let { "LTE:${it.ci}:${it.pci}" }
-                        is CellInfoGsm -> (info.cellIdentity as? CellIdentityGsm)?.let { "GSM:${it.cid}:${it.lac}" }
-                        else -> null
-                    }
-                }
-            }.getOrNull()
-        } else null
+        val allCells = if (hasLoc) runCatching { tm.allCellInfo.orEmpty() }.getOrDefault(emptyList()) else emptyList()
+        val neighborCount = if (hasLoc && allCells.isNotEmpty()) allCells.count { !it.isRegistered } else null
+        val currentCellKey = allCells.firstOrNull { it.isRegistered }?.let { info ->
+            when (info) {
+                is CellInfoNr -> (info.cellIdentity as? CellIdentityNr)?.let { "NR:${it.nci}:${it.pci}" }
+                is CellInfoLte -> (info.cellIdentity as? CellIdentityLte)?.let { "LTE:${it.ci}:${it.pci}" }
+                is CellInfoGsm -> (info.cellIdentity as? CellIdentityGsm)?.let { "GSM:${it.cid}:${it.lac}" }
+                else -> null
+            }
+        }
 
         val result = evaluateCellTransition(
             previousGen = lastGeneration,
             currentGen = gen,
             previousCellKey = lastCellKey,
-            currentCellKey = currentCellKey
+            currentCellKey = currentCellKey,
+            neighborCount = neighborCount
         )
         lastGeneration = gen
         if (currentCellKey != null) lastCellKey = currentCellKey
@@ -190,17 +189,19 @@ object RfAndGnssIntegrityMonitor {
         previousGen: String?,
         currentGen: String,
         previousCellKey: String?,
-        currentCellKey: String?
+        currentCellKey: String?,
+        neighborCount: Int? = null
     ): RfIntegrityResult {
         val downgradedTo2G = (previousGen == "5G" || previousGen == "4G LTE") && currentGen == "2G"
         val cellJump = previousCellKey != null && currentCellKey != null &&
             previousCellKey.substringBefore(":") == currentCellKey.substringBefore(":") &&
             previousCellKey != currentCellKey &&
             currentGen == "2G"
+        val isolated2gTower = currentGen == "2G" && neighborCount == 0
 
         val severity = when {
             downgradedTo2G || cellJump -> SurveillanceSeverity.CRITICAL
-            currentGen == "2G" -> SurveillanceSeverity.WARNING
+            currentGen == "2G" || isolated2gTower -> SurveillanceSeverity.WARNING
             else -> SurveillanceSeverity.INFO
         }
         val summary = buildString {
@@ -208,6 +209,7 @@ object RfAndGnssIntegrityMonitor {
             if (currentCellKey != null) append(" ($currentCellKey)")
             if (downgradedTo2G) append(" • ALERT: $previousGen -> 2G downgrade (IMSI-catcher signature)")
             if (cellJump) append(" • ALERT: Unexpected 2G CellIdentity jump")
+            if (isolated2gTower) append(" • ALERT: 0 neighbor cells visible (isolated 2G tower)")
         }
         return RfIntegrityResult(currentGen, downgradedTo2G, cellJump, summary, severity)
     }

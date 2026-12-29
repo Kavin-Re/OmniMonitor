@@ -63,5 +63,15 @@ class SentinelDetectorsTest {
         )
         assertTrue(jumped.cellIdentityJump)
         assertEquals(SurveillanceSeverity.CRITICAL, jumped.severity)
+
+        val isolated = RfAndGnssIntegrityMonitor.evaluateCellTransition(
+            previousGen = "2G",
+            currentGen = "2G",
+            previousCellKey = "GSM:100:1",
+            currentCellKey = "GSM:100:1",
+            neighborCount = 0
+        )
+        assertEquals(SurveillanceSeverity.WARNING, isolated.severity)
+        assertTrue(isolated.cellSummary.contains("0 neighbor cells"))
     }
 }

@@ -54,7 +54,16 @@ object CausalityAndPersistenceAuditor {
         val risks = mutableListOf<PersistenceRiskItem>()
         val pm = context.packageManager
 
-        // 1. Sideloaded & debuggable non-system apps
+        val sensitivePerms = setOf(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.CAMERA,
+            android.Manifest.permission.READ_SMS,
+            android.Manifest.permission.RECEIVE_SMS,
+            android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.READ_CALL_LOG
+        )
+
+        // 1. Sideloaded, debuggable, and hidden-icon surveillance non-system apps
         val installed = runCatching { pm.getInstalledApplications(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
         installed.forEach { app ->
             val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
@@ -73,7 +82,11 @@ object CausalityAndPersistenceAuditor {
             }
 
             val installer = getInstallerPackage(pm, app.packageName)
-            if (installer == null || installer == "com.android.packageinstaller" || installer == "com.google.android.packageinstaller" || installer == "com.samsung.android.packageinstaller") {
+            val isSideloaded = installer == null ||
+                installer == "com.android.packageinstaller" ||
+                installer == "com.google.android.packageinstaller" ||
+                installer == "com.samsung.android.packageinstaller"
+            if (isSideloaded) {
                 val sourceLabel = AppIdentityInspector.humanInstallerLabel(installer)
                 risks += PersistenceRiskItem(
                     category = "SIDELOADED_APP",
@@ -82,6 +95,27 @@ object CausalityAndPersistenceAuditor {
                     severity = SurveillanceSeverity.INFO,
                     appLabel = appLabel
                 )
+            }
+
+            val hasLauncher = runCatching { pm.getLaunchIntentForPackage(app.packageName) != null }.getOrDefault(true)
+            if (!hasLauncher) {
+                val pkgInfo = runCatching { pm.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS) }.getOrNull()
+                val reqPerms = pkgInfo?.requestedPermissions ?: emptyArray()
+                val reqFlags = pkgInfo?.requestedPermissionsFlags ?: IntArray(0)
+                val grantedSensitive = reqPerms.indices.mapNotNull { i ->
+                    val perm = reqPerms[i]
+                    val granted = i < reqFlags.size && (reqFlags[i] and android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+                    if (granted && perm in sensitivePerms) perm.substringAfterLast('.') else null
+                }
+                if (grantedSensitive.isNotEmpty()) {
+                    risks += PersistenceRiskItem(
+                        category = "HIDDEN_ICON_SURVEILLANCE",
+                        subject = app.packageName,
+                        detail = "$appLabel has no launcher icon and holds ${grantedSensitive.joinToString(", ")}",
+                        severity = if (isSideloaded) SurveillanceSeverity.CRITICAL else SurveillanceSeverity.WARNING,
+                        appLabel = appLabel
+                    )
+                }
             }
         }
 
