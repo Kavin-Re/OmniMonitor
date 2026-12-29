@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -495,6 +496,74 @@ fun SentinelHomeScreen() {
                                 }
                             }
                             item {
+                                val screenOffAlerts = classifiedLive.count { it.classification == AtisClassification.UNEXPLAINED } +
+                                    persistedEvents.count { it.classification == AtisClassification.UNEXPLAINED.label && (it.eventType == "MICROPHONE" || it.eventType == "CAMERA") }
+                                val callAlerts = callFindings.count { it.severity == SurveillanceSeverity.CRITICAL }
+                                val userCaCount = auditReport?.risks?.count { it.category == "USER_CA_CERT" } ?: 0
+                                val appRiskCount = auditReport?.risks?.count { it.severity != SurveillanceSeverity.INFO } ?: 0
+                                val tamperCount = integritySnap?.tamperSignals?.size ?: 0
+                                val unlockedBoot = keyAttest?.deviceLockedFromTee == false
+
+                                GroupedSection(title = "Security Checkup (Tap a Row to Inspect)") {
+                                    CheckupRow(
+                                        title = "Mic & Camera",
+                                        subtitle = if (screenOffAlerts > 0) "$screenOffAlerts screen-off alert(s)" else "No screen-off opens",
+                                        pillText = if (screenOffAlerts > 0) "Check" else "Clear",
+                                        tone = if (screenOffAlerts > 0) StatusTone.CRITICAL else StatusTone.GOOD,
+                                        icon = if (screenOffAlerts > 0) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                        onClick = { selectedTab = 1 }
+                                    )
+                                    CheckupRow(
+                                        title = "Calls & Accessibility",
+                                        subtitle = if (callAlerts > 0) "$callAlerts capture/helper during call" else "No call-tapping signals",
+                                        pillText = if (callAlerts > 0) "Check" else "Clear",
+                                        tone = if (callAlerts > 0) StatusTone.CRITICAL else StatusTone.GOOD,
+                                        icon = if (callAlerts > 0) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                        onClick = { selectedTab = 1 }
+                                    )
+                                    val rfTone = when {
+                                        rfResult?.severity == SurveillanceSeverity.CRITICAL || liveGnss?.severity == SurveillanceSeverity.CRITICAL -> StatusTone.CRITICAL
+                                        !capStatus.hasPhoneState || !capStatus.hasLocation -> StatusTone.WARNING
+                                        else -> StatusTone.GOOD
+                                    }
+                                    val rfPill = when {
+                                        rfTone == StatusTone.CRITICAL -> "Check"
+                                        !capStatus.hasPhoneState || !capStatus.hasLocation -> "Setup"
+                                        else -> rfResult?.networkGeneration ?: "OK"
+                                    }
+                                    CheckupRow(
+                                        title = "Cell Tower & GPS",
+                                        subtitle = if (!capStatus.hasPhoneState || !capStatus.hasLocation) "Needs Phone & Location permission" else (rfResult?.cellSummary ?: "Checking..."),
+                                        pillText = rfPill,
+                                        tone = rfTone,
+                                        icon = if (rfTone == StatusTone.GOOD) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                                        onClick = { selectedTab = 3 }
+                                    )
+                                    val appTone = when {
+                                        userCaCount > 0 -> StatusTone.CRITICAL
+                                        appRiskCount > 0 -> StatusTone.WARNING
+                                        else -> StatusTone.GOOD
+                                    }
+                                    CheckupRow(
+                                        title = "Apps & Certificates",
+                                        subtitle = if (userCaCount > 0) "$userCaCount custom CA cert(s) • $appRiskCount priority item(s)" else "$privacySummary",
+                                        pillText = if (userCaCount > 0) "Check" else if (appRiskCount > 0) "Review" else "OK",
+                                        tone = appTone,
+                                        icon = if (appTone == StatusTone.GOOD) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                                        onClick = { selectedTab = 3 }
+                                    )
+                                    val sysBad = tamperCount > 0 || unlockedBoot
+                                    CheckupRow(
+                                        title = "System & Boot Integrity",
+                                        subtitle = if (sysBad) "Tamper or unlocked bootloader flagged" else "Verified Boot • No root or Frida hooks",
+                                        pillText = if (sysBad) "Check" else "OK",
+                                        tone = if (sysBad) StatusTone.CRITICAL else StatusTone.GOOD,
+                                        icon = if (sysBad) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                        onClick = { selectedTab = 4 }
+                                    )
+                                }
+                            }
+                            item {
                                 GroupedSection(title = "24/7 Watchdog & Local DNS Filter") {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -545,48 +614,54 @@ fun SentinelHomeScreen() {
                                 }
                             }
                             item {
-                                GroupedSection(title = "Phone Security & Sensor Visibility") {
-                                    integritySnap?.let { s ->
-                                        KeyValueRow("Device", "${s.manufacturer} ${s.model}")
-                                        KeyValueRow("OS / Patch", "${s.androidVersion} • ${s.securityPatch}")
-                                        KeyValueRow("Verified Boot", keyAttest?.verifiedBootFromTee ?: s.verifiedBootState)
-                                        keyAttest?.deviceLockedFromTee?.let { locked ->
-                                            KeyValueRow("Bootloader Lock (TEE)", if (locked) "Locked" else "UNLOCKED")
+                                var showDetailsAndLimits by remember { mutableStateOf(false) }
+                                val isSamsung = integritySnap?.isSamsungDevice == true
+                                GroupedSection(title = "Device Details & How ATIS Works") {
+                                    TextButton(onClick = { showDetailsAndLimits = !showDetailsAndLimits }) {
+                                        Text(
+                                            if (showDetailsAndLimits) "Hide hardware indicators, green dot & OS limits ▴"
+                                            else "Show hardware indicators, green dot & OS limits ▾"
+                                        )
+                                    }
+                                    if (showDetailsAndLimits) {
+                                        integritySnap?.let { s ->
+                                            KeyValueRow("Device", "${s.manufacturer} ${s.model}")
+                                            KeyValueRow("OS / Patch", "${s.androidVersion} • ${s.securityPatch}")
+                                            KeyValueRow("Verified Boot", keyAttest?.verifiedBootFromTee ?: s.verifiedBootState)
+                                            keyAttest?.deviceLockedFromTee?.let { locked ->
+                                                KeyValueRow("Bootloader Lock (TEE)", if (locked) "Locked" else "UNLOCKED")
+                                            }
+                                            KeyValueRow(
+                                                "Root & Hook Check",
+                                                if (s.tamperSignals.isEmpty()) "No su, Frida, or LSPosed hooks detected"
+                                                else s.tamperSignals.joinToString("; ")
+                                            )
+                                            KeyValueRow("USB Debugging", if (s.usbDebuggingEnabled) "Enabled (Turn off when not coding)" else "Off")
                                         }
                                         KeyValueRow(
-                                            "Root & Hook Check",
-                                            if (s.tamperSignals.isEmpty()) "No su, Frida, or LSPosed hooks detected"
-                                            else s.tamperSignals.joinToString("; ")
+                                            "Hardware Key Check",
+                                            if (keyAttest?.insideSecureHardware == true) "Hardware-backed security chip active" else "Software-only or unavailable"
                                         )
-                                        KeyValueRow("USB Debugging", if (s.usbDebuggingEnabled) "Enabled (Turn off when not coding)" else "Off")
-                                    }
-                                    KeyValueRow(
-                                        "Hardware Key Check",
-                                        if (keyAttest?.insideSecureHardware == true) "Hardware-backed security chip active" else "Software-only or unavailable"
-                                    )
-                                    KeyValueRow("Permissions Audit", privacySummary)
-                                    KeyValueRow(
-                                        "App Attribution (Shizuku)",
-                                        if (shizukuAttr.shizukuAvailable) "Connected (app names visible)" else "Off (Android hides app names)"
-                                    )
-                                }
-                            }
-                            item {
-                                val isSamsung = integritySnap?.isSamsungDevice == true
-                                GroupedSection(
-                                    title = if (isSamsung) "Why Samsung's Green Dot Differs from ATIS"
-                                    else "Why Android's Green Dot Differs from ATIS"
-                                ) {
-                                    Text(
-                                        "Android's green privacy dot shows when a mic or camera is open right now, and Quick Settings only keeps a short recent list. ATIS logs timestamps locally 24/7, flags screen-off opens, and checks call-tapping, certificates, and GPS/cell signals together.",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                            }
-                            item {
-                                GroupedSection(title = "What Android Cannot Verify (Honest Limits)") {
-                                    AtisContextCorrelator.ANDROID_LIMITATIONS.forEach { lim ->
-                                        Text("• $lim", style = MaterialTheme.typography.bodySmall)
+                                        KeyValueRow(
+                                            "App Attribution (Shizuku)",
+                                            if (shizukuAttr.shizukuAvailable) "Connected (app names visible)" else "Off (Android hides app names)"
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            if (isSamsung) "Why Samsung's Green Dot Differs from ATIS"
+                                            else "Why Android's Green Dot Differs from ATIS",
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        Text(
+                                            "Android's green privacy dot shows when a mic or camera is open right now, and Quick Settings only keeps a short recent list. ATIS logs timestamps locally 24/7, flags screen-off opens, and checks call-tapping, certificates, and GPS/cell signals together.",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Text("What Android Cannot Verify", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                        AtisContextCorrelator.ANDROID_LIMITATIONS.forEach { lim ->
+                                            Text("• $lim", style = MaterialTheme.typography.bodySmall)
+                                        }
                                     }
                                 }
                             }
@@ -1048,6 +1123,31 @@ fun SentinelHomeScreen() {
         }
     }
 }
+}
+
+@Composable
+private fun CheckupRow(
+    title: String,
+    subtitle: String,
+    pillText: String,
+    tone: StatusTone,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        StatusPill(text = pillText, tone = tone, icon = icon, contentDescription = "$title: $pillText")
+    }
 }
 
 @Composable
