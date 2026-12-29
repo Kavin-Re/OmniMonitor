@@ -3,6 +3,7 @@ package com.omnimonitor.sentinel
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -166,6 +167,7 @@ fun SentinelHomeScreen() {
 
     var historyQuery by remember { mutableStateOf("") }
     var appQuery by remember { mutableStateOf("") }
+    var appFilter by remember { mutableStateOf("All") }
     var exportStatus by remember { mutableStateOf<String?>(null) }
     var backupPass by remember { mutableStateOf("") }
     var showVpnConflictDialog by remember { mutableStateOf(false) }
@@ -945,15 +947,40 @@ fun SentinelHomeScreen() {
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                Spacer(Modifier.height(6.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf("All", "Mic / Cam", "Location", "Sideloaded", "Special Access").forEach { mode ->
+                                        FilterChip(
+                                            selected = appFilter == mode,
+                                            onClick = { appFilter = mode },
+                                            label = { Text(mode) }
+                                        )
+                                    }
+                                }
                             }
                         }
                         val filteredApps = appIdentities.filter { a ->
                             val installerHuman = AppIdentityInspector.humanInstallerLabel(a.installerPackage)
-                            appQuery.isBlank() ||
+                            val matchesQuery = appQuery.isBlank() ||
                                 a.packageName.contains(appQuery, ignoreCase = true) ||
                                 a.appLabel.contains(appQuery, ignoreCase = true) ||
                                 installerHuman.contains(appQuery, ignoreCase = true) ||
                                 (a.installerPackage?.contains(appQuery, ignoreCase = true) == true)
+                            val isSideloaded = a.installerPackage == null ||
+                                a.installerPackage == "com.android.packageinstaller" ||
+                                a.installerPackage == "com.google.android.packageinstaller" ||
+                                a.installerPackage == "com.samsung.android.packageinstaller"
+                            val matchesFilter = when (appFilter) {
+                                "Mic / Cam" -> "CAMERA" in a.grantedSensitivePermissions || "RECORD_AUDIO" in a.grantedSensitivePermissions
+                                "Location" -> "ACCESS_FINE_LOCATION" in a.grantedSensitivePermissions || "ACCESS_COARSE_LOCATION" in a.grantedSensitivePermissions
+                                "Sideloaded" -> isSideloaded
+                                "Special Access" -> a.specialAccessGrants.isNotEmpty()
+                                else -> true
+                            }
+                            matchesQuery && matchesFilter
                         }
                         items(filteredApps.take(40), key = { it.packageName }) { app ->
                             AtisThreeLayerCard(
@@ -971,7 +998,18 @@ fun SentinelHomeScreen() {
                                     "Installer ID: ${app.installerPackage ?: "none"}",
                                     "Signer SHA-256: ${app.signingCertSha256?.take(23) ?: "Unavailable"}",
                                     app.specialAccessGrants.takeIf { it.isNotEmpty() }?.let { "Special Access: ${it.joinToString()}" }
-                                )
+                                ),
+                                actionLabel = "App Info / Revoke",
+                                onAction = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", app.packageName, null)
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
                             )
                         }
                         if (filteredApps.size > 40) {
@@ -1157,7 +1195,9 @@ private fun AtisThreeLayerCard(
     pillTone: StatusTone,
     pillIcon: androidx.compose.ui.graphics.vector.ImageVector?,
     contextSummary: String,
-    technicalProof: List<String>
+    technicalProof: List<String>,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
 ) {
     var showProof by remember { mutableStateOf(false) }
     GroupedSection(title = headline) {
@@ -1178,9 +1218,22 @@ private fun AtisThreeLayerCard(
                 contentDescription = "Status: $pillText"
             )
         }
-        if (technicalProof.isNotEmpty()) {
-            TextButton(onClick = { showProof = !showProof }) {
-                Text(if (showProof) "Hide technical proof ▴" else "Show technical proof ▾")
+        if (technicalProof.isNotEmpty() || (actionLabel != null && onAction != null)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (technicalProof.isNotEmpty()) {
+                    TextButton(onClick = { showProof = !showProof }) {
+                        Text(if (showProof) "Hide technical proof ▴" else "Show technical proof ▾")
+                    }
+                }
+                if (actionLabel != null && onAction != null) {
+                    TextButton(onClick = onAction) {
+                        Text(actionLabel)
+                    }
+                }
             }
             if (showProof) {
                 technicalProof.forEach { line ->
