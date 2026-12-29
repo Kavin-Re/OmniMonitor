@@ -1203,6 +1203,46 @@ object GameLockoutCoordinator {
      * and tracks currently resumed packages so Split-Screen / Multi-Window games cannot hide behind
      * another focused pane.
      */
+    internal data class UsageTransition(
+        val packageName: String,
+        val className: String,
+        val eventType: Int,
+        val timestampMs: Long
+    )
+
+    internal fun resolveActivePackagesFromTransitions(
+        transitions: List<UsageTransition>,
+        interactiveWindowPackages: Set<String> = emptySet()
+    ): Pair<String?, Set<String>> {
+        var latestPkg: String? = null
+        var latestTs = 0L
+        val activeClassesByPkg = mutableMapOf<String, MutableSet<String>>()
+        for (t in transitions) {
+            when (t.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    activeClassesByPkg.getOrPut(t.packageName) { mutableSetOf() }.add(t.className)
+                    if (t.timestampMs >= latestTs) {
+                        latestTs = t.timestampMs
+                        latestPkg = t.packageName
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val set = activeClassesByPkg[t.packageName]
+                    if (set != null) {
+                        set.remove(t.className)
+                        if (set.isEmpty()) activeClassesByPkg.remove(t.packageName)
+                    }
+                }
+            }
+        }
+        val activeSet = linkedSetOf<String>()
+        activeSet.addAll(activeClassesByPkg.keys)
+        if (latestPkg != null) activeSet.add(latestPkg)
+        activeSet.addAll(interactiveWindowPackages)
+        return latestPkg to activeSet.toSet()
+    }
+
     private fun queryVisiblePackages(context: Context, nowUtc: Long): Pair<String?, Set<String>> {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null to emptySet()
         val wallNow = System.currentTimeMillis()
@@ -1211,29 +1251,23 @@ object GameLockoutCoordinator {
         return runCatching {
             val events = usm.queryEvents(queryStart, queryEnd)
             val event = UsageEvents.Event()
-            var latestPkg: String? = null
-            var latestTs = 0L
-            val activeSet = linkedSetOf<String>()
+            val transitions = mutableListOf<UsageTransition>()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val pkg = event.packageName ?: continue
-                when (event.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        activeSet.add(pkg)
-                        if (event.timeStamp >= latestTs) {
-                            latestTs = event.timeStamp
-                            latestPkg = pkg
-                        }
-                    }
-                    UsageEvents.Event.ACTIVITY_PAUSED,
-                    UsageEvents.Event.ACTIVITY_STOPPED -> {
-                        activeSet.remove(pkg)
-                    }
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                    event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
+                ) {
+                    transitions += UsageTransition(
+                        packageName = pkg,
+                        className = event.className ?: "",
+                        eventType = event.eventType,
+                        timestampMs = event.timeStamp
+                    )
                 }
             }
-            if (latestPkg != null) activeSet.add(latestPkg)
-            activeSet.addAll(UrlBarGamingWatcher.interactiveWindowPackages)
-            latestPkg to activeSet.toSet()
+            resolveActivePackagesFromTransitions(transitions, UrlBarGamingWatcher.interactiveWindowPackages)
         }.getOrDefault(null to emptySet())
     }
 }

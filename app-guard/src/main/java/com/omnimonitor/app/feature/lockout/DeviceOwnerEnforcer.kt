@@ -82,6 +82,9 @@ object DeviceOwnerEnforcer {
         val admin = ComponentName(context, OmniDeviceAdminReceiver::class.java)
         return runCatching {
             dpm.setUninstallBlocked(admin, context.packageName, true)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                dpm.setUserControlDisabledPackages(admin, listOf(context.packageName))
+            }
             dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             if (tier == DeviceOwnerTier.FULL_KIOSK_CHILD) {
                 dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
@@ -112,6 +115,9 @@ object DeviceOwnerEnforcer {
         val admin = ComponentName(context, OmniDeviceAdminReceiver::class.java)
         return runCatching {
             dpm.setUninstallBlocked(admin, context.packageName, false)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                dpm.setUserControlDisabledPackages(admin, emptyList())
+            }
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET)

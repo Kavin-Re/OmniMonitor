@@ -96,4 +96,22 @@ class Batch5GuardTest {
             )
         )
     }
+
+    @Test
+    fun resolveActivePackages_keepsPackageActiveWhenOlderActivityPausesAndIncludesSplitScreen() {
+        val transitions = listOf(
+            GameLockoutCoordinator.UsageTransition("com.google.android.youtube", "HomeActivity", android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, 1_000L),
+            GameLockoutCoordinator.UsageTransition("com.google.android.youtube", "PlayerActivity", android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, 2_000L),
+            GameLockoutCoordinator.UsageTransition("com.google.android.youtube", "HomeActivity", android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED, 2_100L),
+            GameLockoutCoordinator.UsageTransition("com.android.calculator2", "CalcActivity", android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, 3_000L)
+        )
+        val (latest, active) = GameLockoutCoordinator.resolveActivePackagesFromTransitions(
+            transitions = transitions,
+            interactiveWindowPackages = setOf("com.android.settings")
+        )
+        assertEquals("com.android.calculator2", latest)
+        assertTrue("com.google.android.youtube" in active)
+        assertTrue("com.android.calculator2" in active)
+        assertTrue("com.android.settings" in active)
+    }
 }

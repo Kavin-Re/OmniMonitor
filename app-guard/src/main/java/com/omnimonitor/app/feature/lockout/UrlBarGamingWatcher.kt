@@ -120,7 +120,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             "com.sec.android.app.launcher",
             "com.samsung.android.lool"
         )
-        if (pkg in watchedSystemPkgs &&
+        val watchedVisible = (UrlBarGamingWatcher.interactiveWindowPackages + pkg).filter { it in watchedSystemPkgs }
+        if (watchedVisible.isNotEmpty() &&
             (isChildDevice || GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty())
         ) {
             val sb = StringBuilder(event.text.joinToString(" "))
@@ -128,14 +129,16 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             runCatching {
                 windows?.forEach { win ->
                     win?.root?.let { winRoot ->
-                        if (winRoot.packageName?.toString() == pkg || winRoot.packageName == null) {
+                        val winPkg = winRoot.packageName?.toString()
+                        if (winPkg == null || winPkg in watchedVisible) {
                             collectWindowText(winRoot, sb, depth = 0, limit = 60)
                         }
                     }
                 }
             }
             val text = sb.toString()
-            if (ChildModePolicy.isSensitiveSettingsPage(pkg, text)) {
+            val matchedPkg = watchedVisible.firstOrNull { ChildModePolicy.isSensitiveSettingsPage(it, text) }
+            if (matchedPkg != null) {
                 val now = System.currentTimeMillis()
                 if (now - lastTamperLogMs > 60_000L) {
                     lastTamperLogMs = now
@@ -148,7 +151,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                                     elapsedRealtimeMs = android.os.SystemClock.elapsedRealtime(),
                                     bootId = "runtime",
                                     ruleId = null,
-                                    packageName = pkg,
+                                    packageName = matchedPkg,
                                     userSerial = 0,
                                     eventType = "TAMPER_ATTEMPT_DETECTED",
                                     detail = "Sensitive Settings opened: ${text.take(80)}",
@@ -163,7 +166,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                         flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
                             android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
                             android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, pkg)
+                        putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, matchedPkg)
                         putExtra(LockedAppActivity.EXTRA_REASON, "System settings protected by Parent")
                     }
                     runCatching { startActivity(intent) }
