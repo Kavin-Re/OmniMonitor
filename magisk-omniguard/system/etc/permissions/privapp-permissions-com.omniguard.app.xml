@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <permissions>
+    <privapp-permissions package="com.omniguard.shared">
+        <permission name="android.permission.PACKAGE_USAGE_STATS" />
+        <permission name="android.permission.WRITE_SECURE_SETTINGS" />
+        <permission name="android.permission.INTERACT_ACROSS_USERS" />
+    </privapp-permissions>
     <privapp-permissions package="com.omniguard.app">
         <permission name="android.permission.PACKAGE_USAGE_STATS" />
         <permission name="android.permission.WRITE_SECURE_SETTINGS" />

@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">OmniGuard</string>
     <string name="url_watcher_description">Monitors browser URL bar and system settings screens to enforce focus limits and guard against unauthorized bypass.</string>
 </resources>

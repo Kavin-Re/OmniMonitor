@@ -95,7 +95,12 @@ fun LockoutRoute(
     val liveServiceRunning by GuardMonitorService.isRunning.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Overview", "Games", "Rules", "Guard", "Family")
+    val sharedOnly = com.omniguard.app.BuildConfig.SHARED_PHONE_ONLY
+    val tabs = if (sharedOnly) {
+        listOf("Overview", "Apps", "Rules", "Guard")
+    } else {
+        listOf("Overview", "Games", "Rules", "Guard", "Family")
+    }
     var readinessExpanded by remember { mutableStateOf(false) }
     var deviceRole by remember { mutableStateOf(ParentCommandEngine.getRole(context)) }
     var pairedSecretInput by remember { mutableStateOf(ParentCommandEngine.getPairedSecretBase32(context).orEmpty()) }

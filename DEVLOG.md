@@ -998,3 +998,8 @@ PENDING DEVICE VERIFY:
 - Added Magisk/KernelSU systemless priv-app module template (`magisk-omniguard/`: `module.prop`, `service.sh`, `privapp-permissions-com.omniguard.app.xml`, `build_magisk_zip.sh`) installing `OmniGuard` into `/system/priv-app/OmniGuard/` so it is non-uninstallable on rooted phones.
 - Added `ACTION_SCREEN_OFF` receiver in `GuardMonitorService` for `SharedAppSessionManager.onScreenOff`, and a 1-tap **Shared Phone Setup** onboarding screen in `GuardMainActivity`.
 - Added `RootAndSharedPhoneTest` and verified `./gradlew :app-guard:testDebugUnitTest :app-guard:assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 142. `:app-guard` `sharedPhone` vs `family` Product Flavors
+- Added `flavorDimensions += "mode"` with `sharedPhone` (`applicationId = "com.omniguard.shared"`, `BuildConfig.SHARED_PHONE_ONLY = true`, `"OmniGuard Shared"`) and `family` (`applicationId = "com.omniguard.app"`, `BuildConfig.SHARED_PHONE_ONLY = false`, `"OmniGuard"`) in `app-guard/build.gradle.kts`.
+- Updated `LockoutScreen` (4-tab Shared Phone UI hiding the `Family` tab) and `GuardMainActivity` (never forces `ChildMySpaceScreen` in `sharedPhone`), plus `magisk-omniguard/build_magisk_zip.sh` and `service.sh` to package/bootstrap `com.omniguard.shared`.
+- Verified `./gradlew :app-guard:assembleSharedPhoneDebug :app-guard:assembleFamilyDebug :app-guard:testSharedPhoneDebugUnitTest :app-guard:testFamilyDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).

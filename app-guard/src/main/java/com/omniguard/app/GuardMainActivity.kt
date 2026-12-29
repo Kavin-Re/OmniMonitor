@@ -73,7 +73,7 @@ class GuardMainActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
             var isChildRestricted by remember {
                 mutableStateOf(
-                    ChildModePolicy.isChildRestricted(
+                    !BuildConfig.SHARED_PHONE_ONLY && ChildModePolicy.isChildRestricted(
                         ParentCommandEngine.getRole(this),
                         DeviceOwnerEnforcer.isDeviceOwner(this)
                     )

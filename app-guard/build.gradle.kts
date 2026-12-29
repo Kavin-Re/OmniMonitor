@@ -17,6 +17,23 @@ android {
         versionName = "0.3.0-guard"
     }
 
+    flavorDimensions += "mode"
+    productFlavors {
+        create("sharedPhone") {
+            dimension = "mode"
+            applicationId = "com.omniguard.shared"
+            versionNameSuffix = "-shared"
+            buildConfigField("boolean", "SHARED_PHONE_ONLY", "true")
+            resValue("string", "app_name", "OmniGuard Shared")
+        }
+        create("family") {
+            dimension = "mode"
+            applicationId = "com.omniguard.app"
+            buildConfigField("boolean", "SHARED_PHONE_ONLY", "false")
+            resValue("string", "app_name", "OmniGuard")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -28,6 +45,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
