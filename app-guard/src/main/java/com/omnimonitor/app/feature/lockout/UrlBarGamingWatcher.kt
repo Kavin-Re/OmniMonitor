@@ -47,8 +47,15 @@ object UrlBarGamingWatcher {
         val matched = GamingDomainPack.matchesGamingDomain(text.toString(), customDomains)
             ?: SharedAppSessionManager.matchesSharedWebDomain(text.toString())
         if (matched == null) {
-            if (_lastMatch.value?.browserPackage == browserPackage) {
-                _lastMatch.value = null
+            val prev = _lastMatch.value
+            if (prev?.browserPackage == browserPackage) {
+                val trimmed = text.toString().trim()
+                val looksLikeNavigatedUrl = !trimmed.contains(' ') &&
+                    (trimmed.contains('.') || trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true))
+                val graceExpired = elapsedMs - prev.observedAtElapsedMs > 15_000L
+                if (looksLikeNavigatedUrl || graceExpired) {
+                    _lastMatch.value = null
+                }
             }
             return null
         }
@@ -169,7 +176,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             UrlBarGamingWatcher.shouldInterceptPackage(
                 pkg,
                 GameLockoutCoordinator.currentlyLockedPackages,
-                GameLockoutCoordinator.drillModeEnabled
+                GameLockoutCoordinator.drillModeEnabled,
+                selfPackage = applicationContext.packageName
             )
         ) {
             val intent = android.content.Intent(this, LockedAppActivity::class.java).apply {

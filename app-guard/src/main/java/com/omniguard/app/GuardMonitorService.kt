@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.feature.lockout.BleP2pSyncManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
 import com.omnimonitor.app.feature.lockout.WifiP2pSyncManager
@@ -79,6 +80,8 @@ class GuardMonitorService : Service() {
             }
             ACTION_FLUSH_P2P -> {
                 serviceScope.launch {
+                    WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
+                    runCatching { BleP2pSyncManager(applicationContext).startSyncSession(lowLatency = true) }
                     GameLockoutCoordinator.tickEnforcement(applicationContext)
                 }
             }

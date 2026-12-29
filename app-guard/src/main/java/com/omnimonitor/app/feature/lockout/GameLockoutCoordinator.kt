@@ -530,6 +530,7 @@ object GameLockoutCoordinator {
         lastTickElapsedMs = nowElapsed
 
         val nowUtc = resolveTrustedNowAndPersistAnchor(context, nowElapsed)
+        runCatching { GuestVisitManager.isGuestVisitActive(context, dao, nowUtc, nowElapsed) }
         val pmPower = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager

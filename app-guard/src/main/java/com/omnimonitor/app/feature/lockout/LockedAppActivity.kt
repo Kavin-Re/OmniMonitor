@@ -266,6 +266,25 @@ class LockedAppActivity : ComponentActivity() {
                                 var selectedDuration by remember { mutableStateOf(AdultSessionDuration.UNTIL_CLOSE) }
                                 var chooserError by remember { mutableStateOf<String?>(null) }
 
+                                OutlinedTextField(
+                                    value = adultPin,
+                                    onValueChange = { adultPin = it.take(20) },
+                                    label = { Text("Quick PIN, TOTP, or Recovery Code") },
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (chooserError != null) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = chooserError!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = sem.critical
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+
                                 if (!sharedZeroBudget && sharedRemainingMin > 0) {
                                     Button(
                                         onClick = {
@@ -395,23 +414,6 @@ class LockedAppActivity : ComponentActivity() {
                                             ) { Text(dur.label) }
                                         }
                                     }
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = adultPin,
-                                    onValueChange = { adultPin = it.take(20) },
-                                    label = { Text("Quick PIN, TOTP, or Recovery Code") },
-                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (chooserError != null) {
-                                    Text(
-                                        text = chooserError!!,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = sem.critical
-                                    )
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 Row(

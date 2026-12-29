@@ -120,7 +120,7 @@ class BleP2pSyncManager(private val context: Context) {
     private var scanCallback: ScanCallback? = null
     private var activeGatt: BluetoothGatt? = null
     private val seenAddresses = mutableSetOf<String>()
-    private val serverAssembler = BleChunkAssembler()
+    private val serverAssemblers = java.util.concurrent.ConcurrentHashMap<String, BleChunkAssembler>()
     private val clientAssembler = BleChunkAssembler()
     private val serverReplyQueues = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<ByteArray>>()
     private val stopRunnable = Runnable { stopSync() }
@@ -178,8 +178,10 @@ class BleP2pSyncManager(private val context: Context) {
                     value: ByteArray?
                 ) {
                     if (characteristic.uuid == CHAR_TX_UUID && value != null) {
-                        val merged = serverAssembler.offer(value)
+                        val assembler = serverAssemblers.getOrPut(device.address) { BleChunkAssembler() }
+                        val merged = assembler.offer(value)
                         if (merged != null) {
+                            serverAssemblers.remove(device.address)
                             val nowUtc = TrustedTimeClock.now().trustedUtcMs
                             val env = P2pSyncProtocol.decodeAuthenticated(String(merged, Charsets.UTF_8), secretBytes, nowUtc)
                             if (env != null && env.pairId == pairId) {
@@ -205,8 +207,9 @@ class BleP2pSyncManager(private val context: Context) {
                 ) {
                     if (characteristic.uuid == CHAR_RX_UUID) {
                         val q = serverReplyQueues[device.address]
-                        val nextChunk = if (q == null || q.isEmpty()) ByteArray(0) else q.removeFirst()
-                        if (q != null && q.isEmpty()) {
+                        val wasNonEmpty = q != null && q.isNotEmpty()
+                        val nextChunk = if (wasNonEmpty) q!!.removeFirst() else ByteArray(0)
+                        if (wasNonEmpty && q!!.isEmpty()) {
                             P2pSyncQueue.clear(context)
                             serverReplyQueues.remove(device.address)
                         }
@@ -286,8 +289,10 @@ class BleP2pSyncManager(private val context: Context) {
                 }
 
                 override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-                    if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) {
-                        negotiatedPayloadSize = (mtu - 5).coerceIn(18, 480)
+                    negotiatedPayloadSize = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) {
+                        (mtu - 5).coerceIn(18, 480)
+                    } else {
+                        18
                     }
                     gatt.discoverServices()
                 }
@@ -335,7 +340,9 @@ class BleP2pSyncManager(private val context: Context) {
                         P2pSyncProtocol.decodeAuthenticated(String(merged, Charsets.UTF_8), secretBytes, nowUtc)?.let { env ->
                             if (env.pairId == pairId) {
                                 processTokens(env.tokens, onStatus)
-                                P2pSyncQueue.clear(context)
+                                if (chunks.isNotEmpty()) {
+                                    P2pSyncQueue.clear(context)
+                                }
                             }
                         }
                     }
@@ -380,7 +387,7 @@ class BleP2pSyncManager(private val context: Context) {
         activeGatt = null
         runCatching { gattServer?.close() }
         gattServer = null
-        serverAssembler.reset()
+        serverAssemblers.clear()
         clientAssembler.reset()
         serverReplyQueues.clear()
     }
