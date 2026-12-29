@@ -43,6 +43,9 @@ object UrlBarGamingWatcher {
     @Volatile
     var interactiveWindowPackages: Set<String> = emptySet()
 
+    @Volatile
+    var blockYoutubeShortsEnabled: Boolean = false
+
     fun inspectUrlText(
         browserPackage: String,
         text: CharSequence?,
@@ -105,6 +108,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private var lastTamperLogMs: Long = 0L
     private var lastInterceptedPkg: String? = null
     private var lastInterceptedAtMs: Long = 0L
+    private var lastShortsBackAtMs: Long = 0L
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
@@ -207,6 +211,24 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             }
             runCatching { startActivity(intent) }
             return
+        }
+
+        if (UrlBarGamingWatcher.blockYoutubeShortsEnabled && pkg == "com.google.android.youtube") {
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (nowMs - lastShortsBackAtMs >= 1200L) {
+                val root = rootInActiveWindow
+                if (root != null) {
+                    val isShorts = runCatching {
+                        root.findAccessibilityNodeInfosByViewId("com.google.android.youtube:id/shorts_player_view").isNotEmpty() ||
+                            root.findAccessibilityNodeInfosByViewId("com.google.android.youtube:id/reel_player_page_container").isNotEmpty()
+                    }.getOrDefault(false)
+                    if (isShorts) {
+                        lastShortsBackAtMs = nowMs
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        return
+                    }
+                }
+            }
         }
 
         val activeBrowser = if (pkg in UrlBarGamingWatcher.BROWSER_PACKAGES) {

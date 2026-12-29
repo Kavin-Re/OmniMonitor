@@ -92,6 +92,9 @@ object DeviceOwnerEnforcer {
                 dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
                 dpm.addUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
                 dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
+                if (android.os.Build.VERSION.SDK_INT >= 35) {
+                    runCatching { dpm.addUserRestriction(admin, "no_add_private_profile") }
+                }
             }
             setTier(context, tier)
             true
@@ -124,6 +127,9 @@ object DeviceOwnerEnforcer {
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
+            if (android.os.Build.VERSION.SDK_INT >= 35) {
+                runCatching { dpm.clearUserRestriction(admin, "no_add_private_profile") }
+            }
             if (clearDeviceOwner) {
                 @Suppress("DEPRECATION")
                 dpm.clearDeviceOwnerApp(context.packageName)
