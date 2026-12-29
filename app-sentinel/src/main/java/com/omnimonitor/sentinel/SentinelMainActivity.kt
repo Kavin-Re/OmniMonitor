@@ -1094,6 +1094,22 @@ fun SentinelHomeScreen() {
                                             StatusPill(rShort, rTone, icon = rIcon, contentDescription = "Severity: $rShort")
                                         }
                                         Text(r.detail, style = MaterialTheme.typography.bodySmall)
+                                        val fixIntent: Pair<String, Intent>? = when (r.category) {
+                                            "USER_CA_CERT" -> "Open Security / Certs" to Intent(Settings.ACTION_SECURITY_SETTINGS)
+                                            "NETWORK_IME" -> "Open Keyboard Settings" to Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
+                                            "HTTP_PROXY" -> "Open Wi-Fi Settings" to Intent(Settings.ACTION_WIFI_SETTINGS)
+                                            else -> if (r.subject.contains(".")) {
+                                                "App Info" to Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.fromParts("package", r.subject, null)
+                                                )
+                                            } else null
+                                        }
+                                        fixIntent?.let { (lbl, act) ->
+                                            TextButton(
+                                                onClick = { runCatching { context.startActivity(act.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+                                            ) { Text(lbl) }
+                                        }
                                         Spacer(Modifier.height(6.dp))
                                     }
                                 }
@@ -1119,14 +1135,27 @@ fun SentinelHomeScreen() {
                             }
                         }
                         item {
-                            ForensicsLabSections(
-                                cameraStatus = shizukuAttr.cameraClients.firstOrNull() ?: "Monitoring",
-                                micStatus = shizukuAttr.audioClients.firstOrNull() ?: "Monitoring",
-                                deepSleep = deepSleep,
-                                exitReasons = exitReasons,
-                                elfReport = elfReport,
-                                isolatedAppsCount = isolatedAppsCount
-                            )
+                            var showForensicsTools by remember { mutableStateOf(false) }
+                            GroupedSection(title = "Privacy Hygiene & Forensics Tools") {
+                                Text(
+                                    "Strip tracking tags from links, remove GPS/EXIF from photos, and inspect system sleep & app exits.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(onClick = { showForensicsTools = !showForensicsTools }) {
+                                    Text(if (showForensicsTools) "Hide Forensics & Hygiene Tools ▴" else "Open Forensics & Hygiene Tools ▾")
+                                }
+                                if (showForensicsTools) {
+                                    ForensicsLabSections(
+                                        cameraStatus = shizukuAttr.cameraClients.firstOrNull() ?: "Monitoring",
+                                        micStatus = shizukuAttr.audioClients.firstOrNull() ?: "Monitoring",
+                                        deepSleep = deepSleep,
+                                        exitReasons = exitReasons,
+                                        elfReport = elfReport,
+                                        isolatedAppsCount = isolatedAppsCount
+                                    )
+                                }
+                            }
                         }
                     }
                 }
