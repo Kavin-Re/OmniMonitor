@@ -1,5 +1,6 @@
 package com.omnimonitor.sentinel
 
+import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
@@ -13,6 +14,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import java.security.KeyStore
@@ -136,6 +138,38 @@ object CausalityAndPersistenceAuditor {
             )
         }
 
+        // 5b. Third-party Input Methods (Keyboards) with INTERNET permission
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        runCatching { imm?.enabledInputMethodList.orEmpty() }.getOrDefault(emptyList()).forEach { imi ->
+            val pkg = imi.packageName
+            val isSys = runCatching {
+                (pm.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            }.getOrDefault(false)
+            val hasNet = pm.checkPermission(Manifest.permission.INTERNET, pkg) == PackageManager.PERMISSION_GRANTED
+            if (!isSys && hasNet) {
+                val label = runCatching { imi.loadLabel(pm).toString() }.getOrDefault(pkg)
+                risks += PersistenceRiskItem(
+                    category = "NETWORK_IME",
+                    subject = pkg,
+                    detail = "Third-party keyboard ($label) has INTERNET access",
+                    severity = SurveillanceSeverity.WARNING,
+                    appLabel = label
+                )
+            }
+        }
+
+        // 5c. HTTP Proxy / Private DNS check
+        runCatching { cm?.defaultProxy }.getOrNull()?.let { proxy ->
+            if (!proxy.host.isNullOrBlank()) {
+                risks += PersistenceRiskItem(
+                    category = "HTTP_PROXY",
+                    subject = "${proxy.host}:${proxy.port}",
+                    detail = "System HTTP proxy configured (${proxy.host}:${proxy.port})",
+                    severity = SurveillanceSeverity.WARNING
+                )
+            }
+        }
+
         // 6. Causality correlation: UsageEvents wakeup -> sensor activation -> post-session TX burst
         val bursts = correlatePostSensorTxBursts(context, recentSensorEvents, nowMs)
 
@@ -156,13 +190,21 @@ object CausalityAndPersistenceAuditor {
         val nsm = context.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager ?: return emptyList()
 
         val recentForegroundPkgs = mutableSetOf<String>()
+        val recentEventsByPkg = mutableListOf<Pair<String, Long>>()
         runCatching {
             val events = usm.queryEvents(nowMs - 15 * 60_000L, nowMs)
             val ev = UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(ev)
-                if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED && !ev.packageName.isNullOrBlank()) {
-                    recentForegroundPkgs += ev.packageName
+                if (!ev.packageName.isNullOrBlank()) {
+                    if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                        recentForegroundPkgs += ev.packageName
+                    }
+                    if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && ev.eventType == UsageEvents.Event.FOREGROUND_SERVICE_START)
+                    ) {
+                        recentEventsByPkg += ev.packageName to ev.timeStamp
+                    }
                 }
             }
         }
@@ -170,16 +212,28 @@ object CausalityAndPersistenceAuditor {
         val results = mutableListOf<CausalityBurst>()
         val windowStart = nowMs - 10 * 60_000L
         sensorEvents.take(10).forEach { se ->
-            val pkg = se.attributedPackage ?: return@forEach
-            val uid = runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull() ?: return@forEach
-            val txBytes = queryUidTxBytes(nsm, uid, se.timestampMs.coerceAtLeast(windowStart), nowMs)
-            if (txBytes >= 64 * 1024L) {
-                results += CausalityBurst(
-                    packageName = pkg,
-                    sensorTimestampMs = se.timestampMs,
-                    postSessionTxBytes = txBytes,
-                    detail = "${se.sensorType} followed by ${txBytes / 1024} KB TX (fg=${pkg in recentForegroundPkgs})"
-                )
+            val candidatePkgs = if (se.attributedPackage != null) {
+                listOf(se.attributedPackage)
+            } else {
+                // Shizuku-free fallback: apps waking up within ±60s of an unattributed sensor event
+                recentEventsByPkg
+                    .filter { (pkg, ts) -> pkg != context.packageName && kotlin.math.abs(ts - se.timestampMs) <= 60_000L }
+                    .map { it.first }
+                    .distinct()
+                    .take(3)
+            }
+            candidatePkgs.forEach { pkg ->
+                val uid = runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull() ?: return@forEach
+                val txBytes = queryUidTxBytes(nsm, uid, se.timestampMs.coerceAtLeast(windowStart), nowMs)
+                if (txBytes >= 64 * 1024L) {
+                    val mode = if (se.attributedPackage != null) "attributed" else "co-occurring"
+                    results += CausalityBurst(
+                        packageName = pkg,
+                        sensorTimestampMs = se.timestampMs,
+                        postSessionTxBytes = txBytes,
+                        detail = "${se.sensorType} ($mode) followed by ${txBytes / 1024} KB TX (fg=${pkg in recentForegroundPkgs})"
+                    )
+                }
             }
         }
         return results

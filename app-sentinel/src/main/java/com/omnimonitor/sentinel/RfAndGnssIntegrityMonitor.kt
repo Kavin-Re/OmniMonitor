@@ -97,6 +97,28 @@ object GnssSpoofDetector {
         )
     }
 
+    /**
+     * Checks satellite elevation vs C/N0 flatness. Real sky satellites at low elevation (<25 deg)
+     * have noticeably different C/N0 than zenith (>55 deg); a single-antenna spoofer produces flat C/N0.
+     */
+    fun analyzeGnssStatus(elevationsDeg: List<Float>, cn0List: List<Float>): GnssIntegrityResult {
+        val pairs = elevationsDeg.zip(cn0List).filter { it.second > 0f }
+        if (pairs.size < 6) {
+            return GnssIntegrityResult(false, false, false, "Waiting for 6+ satellites", SurveillanceSeverity.INFO)
+        }
+        val hasLow = pairs.any { it.first < 25f }
+        val hasHigh = pairs.any { it.first > 55f }
+        val spread = (pairs.maxOf { it.second } - pairs.minOf { it.second }).toDouble()
+        val flat = hasLow && hasHigh && spread < 2.0
+        return GnssIntegrityResult(
+            isMockLocation = false,
+            agcCn0Anomaly = flat,
+            clockJumpAnomaly = false,
+            summary = if (flat) "Flat C/N0 across low & high satellite elevations (spoof signature)" else "Satellite elevation/power spread normal",
+            severity = if (flat) SurveillanceSeverity.WARNING else SurveillanceSeverity.INFO
+        )
+    }
+
     fun analyzeEvent(event: GnssMeasurementsEvent, previousClockDiscontinuity: Int?): Pair<GnssIntegrityResult, Int> {
         val cn0s = event.measurements.map { it.cn0DbHz }
         val agcs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

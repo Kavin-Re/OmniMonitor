@@ -551,6 +551,19 @@ fun SentinelHomeScreen() {
                     }
 
                     1 -> {
+                        val trackerHits = firewallState.recentLogs.filter { it.isTrackerMatch }.take(8)
+                        if (trackerHits.isNotEmpty()) {
+                            item {
+                                GroupedSection(title = "Blocked Tracker / Spyware DNS (${trackerHits.size})") {
+                                    trackerHits.forEach { hit ->
+                                        Text(
+                                            "${hit.dnsQuery ?: hit.destIp} (${hit.protocol}:${hit.destPort})",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         item {
                             GroupedSection(title = "Call-Tapping & Accessibility Context") {
                                 if (callFindings.isEmpty()) {

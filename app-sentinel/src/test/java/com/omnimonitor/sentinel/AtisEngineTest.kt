@@ -146,4 +146,50 @@ class AtisEngineTest {
         )
         assertTrue(safetyAns.contains("0 unexplained alerts"))
     }
+
+    @Test
+    fun gnssAndRfAndCallTappingDetectorsFlagRealAnomalies() {
+        val spoofed = GnssSpoofDetector.analyzeGnssStatus(
+            elevationsDeg = listOf(10f, 15f, 20f, 60f, 70f, 80f),
+            cn0List = listOf(40.0f, 40.5f, 40.2f, 40.8f, 40.4f, 40.1f)
+        )
+        assertEquals(SurveillanceSeverity.WARNING, spoofed.severity)
+        assertTrue(spoofed.agcCn0Anomaly)
+
+        val normal = GnssSpoofDetector.analyzeGnssStatus(
+            elevationsDeg = listOf(10f, 20f, 35f, 60f, 75f, 85f),
+            cn0List = listOf(22f, 26f, 31f, 38f, 42f, 44f)
+        )
+        assertEquals(SurveillanceSeverity.INFO, normal.severity)
+
+        val downgrade = RfAndGnssIntegrityMonitor.evaluateCellTransition("5G", "2G", "NR:1:2", "GSM:3:4")
+        assertTrue(downgrade.downgradedTo2G)
+        assertEquals(SurveillanceSeverity.CRITICAL, downgrade.severity)
+
+        val callFindings = CallTappingDetector.evaluate(
+            isCallActive = true,
+            defaultDialerPackage = "com.google.android.dialer",
+            activeCaptures = listOf(ActiveAudioCaptureInfo(1, "com.spy.recorder")),
+            nonSystemAccessibilityPackages = emptyList()
+        )
+        assertEquals(1, callFindings.size)
+        assertEquals(SurveillanceSeverity.CRITICAL, callFindings.first().severity)
+    }
+
+    @Test
+    fun keyAttestationParserExtractsTeeRootOfTrust() {
+        // Synthetic ASN.1 KeyDescription with Software(6)=empty, Tee(7)=[704]->SEQUENCE{OCTET(""), BOOL(true), ENUM(0)}
+        val rotSeq = byteArrayOf(0x30, 0x08, 0x04, 0x00, 0x01, 0x01, 0xFF.toByte(), 0x0A, 0x01, 0x00)
+        // [704] constructed tag = BF 85 40
+        val tag704 = byteArrayOf(0xBF.toByte(), 0x85.toByte(), 0x40, rotSeq.size.toByte()) + rotSeq
+        val teeAuth = byteArrayOf(0x30, tag704.size.toByte()) + tag704
+        val emptyAuth = byteArrayOf(0x30, 0x00)
+        val int0 = byteArrayOf(0x02, 0x01, 0x00)
+        val oct0 = byteArrayOf(0x04, 0x00)
+        // Indices 0..5 + 6(soft) + 7(tee)
+        val body = int0 + int0 + int0 + int0 + oct0 + oct0 + emptyAuth + teeAuth
+        val keyDesc = byteArrayOf(0x30, body.size.toByte()) + body
+        val parsed = RfAndGnssIntegrityMonitor.parseKeyAttestationRootOfTrust(keyDesc)
+        assertEquals("Verified (Green)" to true, parsed)
+    }
 }
