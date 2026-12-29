@@ -44,6 +44,7 @@ data class FirewallState(
     val isActive: Boolean = false,
     val blockedPackages: Set<String> = emptySet(),
     val gamingDomainPackEnabled: Boolean = false,
+    val dnsSinkholeMode: Boolean = false,
     val recentLogs: List<FirewallPacketLog> = emptyList()
 )
 
@@ -131,7 +132,8 @@ class LocalFirewallVpnService : VpnService() {
         tunInterface = null
         // Self-exclude OmniMonitor so our own sync/UI traffic never enters the blackhole TUN.
         val blocked = _state.value.blockedPackages - packageName
-        if (blocked.isEmpty()) {
+        val dnsOnly = blocked.isEmpty() && _state.value.dnsSinkholeMode
+        if (blocked.isEmpty() && !dnsOnly) {
             _state.update { it.copy(isActive = false) }
             stopSelf()
             return
@@ -140,14 +142,20 @@ class LocalFirewallVpnService : VpnService() {
         val builder = Builder()
             .setSession("OmniMonitor Firewall")
             .addAddress("10.0.0.2", 32)
-            .addRoute("0.0.0.0", 0)
             .addAddress("fd00:1::2", 128)
-            .addRoute("::", 0)
 
-        blocked.forEach { pkg ->
-            try {
-                builder.addAllowedApplication(pkg)
-            } catch (_: Exception) {
+        if (dnsOnly) {
+            builder.addDnsServer("10.0.0.1")
+            builder.addRoute("10.0.0.1", 32)
+            runCatching { builder.addDisallowedApplication(packageName) }
+        } else {
+            builder.addRoute("0.0.0.0", 0)
+            builder.addRoute("::", 0)
+            blocked.forEach { pkg ->
+                try {
+                    builder.addAllowedApplication(pkg)
+                } catch (_: Exception) {
+                }
             }
         }
 
@@ -196,6 +204,10 @@ class LocalFirewallVpnService : VpnService() {
                     DnsNxdomainBuilder.buildNxdomainResponse(buffer, len)?.let { nx ->
                         runCatching { output.write(nx) }
                     }
+                } else if (_state.value.dnsSinkholeMode && log.protocol == "UDP" && log.destPort == 53) {
+                    forwardIpv4DnsQuery(buffer, len)?.let { resp ->
+                        runCatching { output.write(resp) }
+                    }
                 }
                 _state.update { s ->
                     s.copy(recentLogs = (listOf(log) + s.recentLogs).take(100))
@@ -211,6 +223,56 @@ class LocalFirewallVpnService : VpnService() {
                 }
             }
         }
+    }
+
+    private fun forwardIpv4DnsQuery(packet: ByteArray, length: Int): ByteArray? {
+        if (length < 28) return null
+        val ihl = (packet[0].toInt() and 0xF) * 4
+        if (ihl < 20 || length <= ihl + 8) return null
+        val dnsPayload = packet.copyOfRange(ihl + 8, length)
+        return runCatching {
+            java.net.DatagramSocket().use { sock ->
+                protect(sock)
+                sock.soTimeout = 1500
+                val upstream = java.net.InetAddress.getByName("8.8.8.8")
+                sock.send(java.net.DatagramPacket(dnsPayload, dnsPayload.size, upstream, 53))
+                val recvBuf = ByteArray(1500)
+                val recvPkt = java.net.DatagramPacket(recvBuf, recvBuf.size)
+                sock.receive(recvPkt)
+                val respDns = recvBuf.copyOf(recvPkt.length)
+                buildIpv4UdpResponse(packet, ihl, respDns)
+            }
+        }.getOrNull()
+    }
+
+    private fun buildIpv4UdpResponse(req: ByteArray, ihl: Int, dnsPayload: ByteArray): ByteArray {
+        val totalLen = 20 + 8 + dnsPayload.size
+        val out = ByteArray(totalLen)
+        out[0] = 0x45
+        out[1] = 0
+        out[2] = ((totalLen ushr 8) and 0xFF).toByte()
+        out[3] = (totalLen and 0xFF).toByte()
+        out[6] = 0x40
+        out[8] = 64
+        out[9] = 17
+        System.arraycopy(req, 16, out, 12, 4) // swap src/dst IP
+        System.arraycopy(req, 12, out, 16, 4)
+        var sum = 0
+        for (i in 0 until 20 step 2) {
+            if (i == 10) continue
+            sum += ((out[i].toInt() and 0xFF) shl 8) or (out[i + 1].toInt() and 0xFF)
+        }
+        while ((sum ushr 16) != 0) sum = (sum and 0xFFFF) + (sum ushr 16)
+        val csum = sum.inv() and 0xFFFF
+        out[10] = ((csum ushr 8) and 0xFF).toByte()
+        out[11] = (csum and 0xFF).toByte()
+        out[20] = req[ihl + 2]; out[21] = req[ihl + 3] // swap src/dst ports
+        out[22] = req[ihl]; out[23] = req[ihl + 1]
+        val udpLen = 8 + dnsPayload.size
+        out[24] = ((udpLen ushr 8) and 0xFF).toByte()
+        out[25] = (udpLen and 0xFF).toByte()
+        System.arraycopy(dnsPayload, 0, out, 28, dnsPayload.size)
+        return out
     }
 
     private fun parseIpv6Packet(data: ByteArray, length: Int): FirewallPacketLog? {
@@ -332,6 +394,10 @@ class LocalFirewallVpnService : VpnService() {
 
         fun setGamingDomainPackEnabled(enabled: Boolean) {
             _state.update { it.copy(gamingDomainPackEnabled = enabled) }
+        }
+
+        fun setDnsSinkholeMode(enabled: Boolean) {
+            _state.update { it.copy(dnsSinkholeMode = enabled) }
         }
     }
 }

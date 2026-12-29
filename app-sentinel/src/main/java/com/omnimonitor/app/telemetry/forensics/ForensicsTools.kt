@@ -130,18 +130,21 @@ object ForensicsTools {
     fun stripTrackingParams(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return ""
-        return try {
-            val uri = URI(trimmed)
-            val query = uri.rawQuery ?: return trimmed
-            val kept = query.split("&").filter { pair ->
+        val fragIdx = trimmed.indexOf('#')
+        val withoutFrag = if (fragIdx >= 0) trimmed.substring(0, fragIdx) else trimmed
+        val fragment = if (fragIdx >= 0) trimmed.substring(fragIdx) else ""
+        val qIdx = withoutFrag.indexOf('?')
+        if (qIdx < 0) return trimmed
+        val base = withoutFrag.substring(0, qIdx)
+        val rawQuery = withoutFrag.substring(qIdx + 1)
+        if (rawQuery.isEmpty()) return "$base$fragment"
+        val kept = rawQuery.split("&").filter { pair ->
+            pair.isNotEmpty() && run {
                 val key = pair.substringBefore("=").lowercase(Locale.US)
                 !key.startsWith("utm_") && key !in trackingParams
             }
-            val newQuery = if (kept.isEmpty()) null else kept.joinToString("&")
-            URI(uri.scheme, uri.authority, uri.path, newQuery, uri.fragment).toString()
-        } catch (_: Exception) {
-            trimmed
         }
+        return if (kept.isEmpty()) "$base$fragment" else "$base?${kept.joinToString("&")}$fragment"
     }
 
     /**
@@ -212,7 +215,8 @@ object ForensicsTools {
                 baos.toByteArray()
             } ?: return null
             val cleaned = stripJpegExifMetadata(bytes)
-            val outFile = File(context.cacheDir, "stripped_${System.currentTimeMillis()}.jpg")
+            val dir = File(context.cacheDir, "atis_reports").apply { mkdirs() }
+            val outFile = File(dir, "stripped_${System.currentTimeMillis()}.jpg")
             outFile.writeBytes(cleaned)
             outFile
         } catch (_: Exception) {

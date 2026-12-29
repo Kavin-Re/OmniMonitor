@@ -248,6 +248,7 @@ fun SentinelHomeScreen() {
 
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
+            LocalFirewallVpnService.setDnsSinkholeMode(true)
             context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
         }
     }
@@ -1215,7 +1216,10 @@ fun SentinelHomeScreen() {
                             showVpnConflictDialog = false
                             val prep = VpnService.prepare(context)
                             if (prep != null) vpnLauncher.launch(prep)
-                            else context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
+                            else {
+                                LocalFirewallVpnService.setDnsSinkholeMode(true)
+                                context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
+                            }
                         }
                     ) { Text("Turn On Filter") }
                 },

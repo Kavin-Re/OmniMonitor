@@ -7,10 +7,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
 import android.location.GnssMeasurementsEvent
 import android.location.Location
 import android.location.LocationListener
@@ -49,15 +52,61 @@ class SentinelMonitorService : Service() {
     private var collectorJob: Job? = null
     private var maintenanceJob: Job? = null
     private var locationManager: LocationManager? = null
+    private var displayManager: DisplayManager? = null
     private var telephonyCallback: Any? = null
     private var lastClockDiscontinuity: Int? = null
     private var lastGnssSampleMs: Long = 0L
     private val lastAlertByType = ConcurrentHashMap<String, Long>()
 
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                scope.launch {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                    val micLive = runCatching { am?.activeRecordingConfigurations?.isNotEmpty() == true }.getOrDefault(false)
+                    if (micLive) {
+                        postSecurityAlert(
+                            "SCREEN_OFF_SENSOR",
+                            "Microphone active while screen off",
+                            "AudioManager reports active recording immediately after screen-off."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {
+            val disp = displayManager?.getDisplay(displayId) ?: return
+            if (disp.flags and android.view.Display.FLAG_PRESENTATION != 0 ||
+                disp.name.contains("virtual", ignoreCase = true) ||
+                disp.name.contains("cast", ignoreCase = true) ||
+                disp.name.contains("record", ignoreCase = true)
+            ) {
+                scope.launch {
+                    SentinelDatabase.getInstance(applicationContext).atisEventDao().insert(
+                        AtisEventEntity(
+                            timestampMs = System.currentTimeMillis(),
+                            eventType = "VIRTUAL_DISPLAY",
+                            packageName = null,
+                            classification = AtisClassification.UNUSUAL.label,
+                            evidenceSource = "DisplayManager",
+                            detail = "Virtual or external display added: ${disp.name} (id=$displayId)",
+                            limitations = "Screen casting, wireless display, or screen recording creates a virtual display."
+                        )
+                    )
+                }
+            }
+        }
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {}
+    }
+
     private val gnssCallback = object : GnssMeasurementsEvent.Callback() {
         override fun onGnssMeasurementsReceived(eventArgs: GnssMeasurementsEvent) {
             val now = System.currentTimeMillis()
-            if (now - lastGnssSampleMs < 15_000L) return
+            if (now - lastGnssSampleMs < 60_000L) return
             lastGnssSampleMs = now
             val (res, newDisc) = GnssSpoofDetector.analyzeEvent(eventArgs, lastClockDiscontinuity)
             lastClockDiscontinuity = newDisc
@@ -181,8 +230,18 @@ class SentinelMonitorService : Service() {
             locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             runCatching {
                 locationManager?.registerGnssMeasurementsCallback(gnssCallback, android.os.Handler(Looper.getMainLooper()))
-                locationManager?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 30_000L, 50f, locationListener, Looper.getMainLooper())
+                locationManager?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 120_000L, 100f, locationListener, Looper.getMainLooper())
             }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            displayManager?.registerDisplayListener(displayListener, android.os.Handler(Looper.getMainLooper()))
         }
     }
 
@@ -198,6 +257,8 @@ class SentinelMonitorService : Service() {
         _isRunning.value = false
         collectorJob?.cancel()
         maintenanceJob?.cancel()
+        runCatching { unregisterReceiver(screenOffReceiver) }
+        runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         runCatching { sensorMonitor.stop() }
         runCatching { locationManager?.unregisterGnssMeasurementsCallback(gnssCallback) }
         runCatching { locationManager?.removeUpdates(locationListener) }

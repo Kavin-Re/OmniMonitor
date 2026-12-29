@@ -1,7 +1,14 @@
 package com.omnimonitor.app.feature.forensics
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -71,14 +78,20 @@ fun ForensicsLabSections(
     isolatedAppsCount: Int
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var urlInput by remember { mutableStateOf("") }
     var cleanedUrl by remember { mutableStateOf("") }
     var exifStatus by remember { mutableStateOf<String?>(null) }
+    var strippedFile by remember { mutableStateOf<File?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            val out = ForensicsTools.stripExifFromUri(context, uri)
-            exifStatus = if (out != null) "Stripped EXIF → ${out.name} (${out.length()} B)" else "Failed to strip EXIF"
+            exifStatus = "Stripping EXIF..."
+            scope.launch {
+                val out = withContext(Dispatchers.IO) { ForensicsTools.stripExifFromUri(context, uri) }
+                strippedFile = out
+                exifStatus = if (out != null) "Stripped EXIF → ${out.name} (${out.length()} B)" else "Failed to strip EXIF"
+            }
         }
     }
 
@@ -129,6 +142,27 @@ fun ForensicsLabSections(
                 }
                 exifStatus?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                strippedFile?.let { outFile ->
+                    Button(
+                        onClick = {
+                            runCatching {
+                                val shareUri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    outFile
+                                )
+                                val share = Intent(Intent.ACTION_SEND).apply {
+                                    type = "image/jpeg"
+                                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(share, "Share Clean Image"))
+                            }
+                        }
+                    ) {
+                        Text("Share / Save Clean Image")
+                    }
                 }
             }
         }
