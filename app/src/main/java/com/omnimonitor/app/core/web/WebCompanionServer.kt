@@ -33,6 +33,7 @@ class WebCompanionServer(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var clientScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
+    private val activeClients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
     private var acceptJob: Job? = null
 
     fun start(
@@ -67,6 +68,8 @@ class WebCompanionServer(
     fun stop(): WebCompanionState {
         acceptJob?.cancel()
         clientScope.coroutineContext.cancelChildren()
+        activeClients.forEach { runCatching { it.close() } }
+        activeClients.clear()
         try {
             serverSocket?.close()
         } catch (_: Exception) {
@@ -76,7 +79,9 @@ class WebCompanionServer(
     }
 
     private suspend fun handleClient(client: Socket, expectedToken: String, boundPort: Int, boundHost: String) {
-        client.use { sock ->
+        activeClients.add(client)
+        try {
+            client.use { sock ->
             sock.soTimeout = 3000
             val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
             val requestLine = reader.readLine()?.take(2048) ?: return
@@ -151,6 +156,9 @@ class WebCompanionServer(
                 }.toString(2)
             }
             writeResponse(sock, "200 OK", body)
+            }
+        } finally {
+            activeClients.remove(client)
         }
     }
 

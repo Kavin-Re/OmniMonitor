@@ -49,8 +49,13 @@ class StorageTelemetry(private val context: Context) {
     fun collectFast(): StorageSnapshot {
         val dataDir = Environment.getDataDirectory()
         val stat = StatFs(dataDir.path)
-        val total = stat.totalBytes
-        val free = stat.availableBytes
+        val ssm = context.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
+        val total = runCatching {
+            ssm?.getTotalBytes(StorageManager.UUID_DEFAULT)?.takeIf { it > 0L }
+        }.getOrNull() ?: stat.totalBytes
+        val free = runCatching {
+            ssm?.getFreeBytes(StorageManager.UUID_DEFAULT)?.takeIf { it >= 0L }
+        }.getOrNull() ?: stat.availableBytes
         val used = (total - free).coerceAtLeast(0L)
 
         val root = Environment.getExternalStorageDirectory()
