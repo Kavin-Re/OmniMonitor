@@ -128,3 +128,80 @@ object AtisContextCorrelator {
         )
     }
 }
+
+data class AtisBaselineSummary(
+    val total7d: Int,
+    val unexplained7d: Int,
+    val unusual7d: Int,
+    val total14d: Int,
+    val summaryText: String
+) {
+    companion object {
+        fun fromCounts(total7d: Int, unexplained7d: Int, unusual7d: Int, total14d: Int): AtisBaselineSummary {
+            val avgPerDay = if (total14d > 0) total14d / 14.0 else 0.0
+            val text = when {
+                total14d == 0 -> "Building your personal 7/14-day baseline — keep ATIS open or run periodic scans."
+                unexplained7d > 0 -> "Last 7 days: $total7d events ($unexplained7d need review, $unusual7d unusual). 14-day average: ${"%.1f".format(java.util.Locale.US, avgPerDay)}/day."
+                else -> "Last 7 days: $total7d events, 0 unexplained alerts. 14-day average: ${"%.1f".format(java.util.Locale.US, avgPerDay)}/day."
+            }
+            return AtisBaselineSummary(total7d, unexplained7d, unusual7d, total14d, text)
+        }
+    }
+}
+
+data class AtisQaPrompt(
+    val id: String,
+    val question: String
+)
+
+object AtisGroundedQaEngine {
+    val PROMPTS = listOf(
+        AtisQaPrompt("green_dot", "Why did the green dot show up?"),
+        AtisQaPrompt("screen_off", "Was my mic used while screen was off?"),
+        AtisQaPrompt("is_safe", "Is my phone safe?"),
+        AtisQaPrompt("no_pkg", "Why can't ATIS name every app?")
+    )
+
+    fun answer(
+        promptId: String,
+        unexplainedCount: Int,
+        screenOffMicCount: Int,
+        latestAttributedApp: String?,
+        shizukuAvailable: Boolean,
+        hasGnssWarning: Boolean,
+        hasRfWarning: Boolean
+    ): String = when (promptId) {
+        "green_dot" -> buildString {
+            append("Android shows the green dot whenever an app or system service (like camera, Face Unlock, voice typing, or a call) opens the mic or camera. ")
+            if (latestAttributedApp != null) {
+                append("Most recently attributed app: $latestAttributedApp.")
+            } else if (!shizukuAvailable) {
+                append("Because Shizuku is off, Android hides which exact app triggered it — check the Live tab timestamp against what you had open.")
+            } else {
+                append("Check the Live or History tab to match the timestamp against what you were using.")
+            }
+        }
+        "screen_off" -> if (screenOffMicCount > 0) {
+            "Yes — ATIS recorded $screenOffMicCount microphone activation(s) while the screen was off. Tap the Live or History tab to inspect the timestamp and source."
+        } else {
+            "No screen-off microphone activations have been recorded in the current history. Keep in mind ATIS only sees events while running."
+        }
+        "is_safe" -> buildString {
+            append("No unprivileged app can prove 100% safety, because advanced spyware can hide below Android's app layer. ")
+            if (unexplainedCount == 0 && !hasGnssWarning && !hasRfWarning) {
+                append("Right now, ATIS sees 0 unexplained alerts, 0 GPS spoof flags, and 0 2G downgrade flags in the signals Android exposes.")
+            } else {
+                append("Right now, ATIS flagged $unexplainedCount item(s) to review" +
+                    (if (hasGnssWarning) ", plus a GPS signal check" else "") +
+                    (if (hasRfWarning) ", plus a cellular 2G/tower check" else "") +
+                    ".")
+            }
+        }
+        "no_pkg" -> if (shizukuAvailable) {
+            "Shizuku is connected, so ATIS can read system audio/camera attribution when Android exposes it. Some system services or brief hardware opens still omit a package name."
+        } else {
+            "For privacy isolation, standard Android apps are blocked from seeing which *other* app opened the microphone or camera. Connecting Shizuku lets ATIS read Android's system attribution logs locally."
+        }
+        else -> "Select one of the grounded questions above to inspect your current ATIS state."
+    }
+}

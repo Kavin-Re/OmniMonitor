@@ -1,9 +1,15 @@
 package com.omnimonitor.sentinel
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.GnssMeasurementsEvent
+import android.location.LocationManager
 import android.net.VpnService
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -11,6 +17,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +39,7 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -129,6 +138,50 @@ fun SentinelHomeScreen() {
     var pendingExportMarkdown by remember { mutableStateOf<String?>(null) }
     var pendingExportSha by remember { mutableStateOf<String?>(null) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var showVpnConflictDialog by remember { mutableStateOf(false) }
+    var selectedQaId by remember { mutableStateOf<String?>("green_dot") }
+    var gnssResult by remember { mutableStateOf<GnssIntegrityResult?>(null) }
+    var baselineSummary by remember { mutableStateOf(AtisBaselineSummary.fromCounts(0, 0, 0, 0)) }
+    var hasLocationPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        hasLocationPermission = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        scope.launch {
+            val rf = withContext(Dispatchers.IO) { RfAndGnssIntegrityMonitor.inspectCellAndDowngrade(context) }
+            rfResult = rf
+        }
+    }
+
+    DisposableEffect(hasLocationPermission) {
+        if (!hasLocationPermission) {
+            onDispose { }
+        } else {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            var prevClockDisc: Int? = null
+            val gnssCallback = object : GnssMeasurementsEvent.Callback() {
+                override fun onGnssMeasurementsReceived(eventArgs: GnssMeasurementsEvent) {
+                    val (res, nextDisc) = GnssSpoofDetector.analyzeEvent(eventArgs, prevClockDisc)
+                    prevClockDisc = nextDisc
+                    gnssResult = res
+                }
+            }
+            val registered = runCatching {
+                lm?.registerGnssMeasurementsCallback(context.mainExecutor, gnssCallback) ?: false
+            }.getOrDefault(false)
+            onDispose {
+                if (registered) {
+                    runCatching { lm?.unregisterGnssMeasurementsCallback(gnssCallback) }
+                }
+            }
+        }
+    }
 
     val saveReportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/markdown")
@@ -215,6 +268,15 @@ fun SentinelHomeScreen() {
             )
         }
 
+        val now = System.currentTimeMillis()
+        val sevenDaysAgo = now - 7L * 24L * 60L * 60L * 1000L
+        val fourteenDaysAgo = now - 14L * 24L * 60L * 60L * 1000L
+        val total7d = eventDao.countSince(sevenDaysAgo)
+        val unexp7d = eventDao.countByClassificationSince(sevenDaysAgo, AtisClassification.UNEXPLAINED.label)
+        val unus7d = eventDao.countByClassificationSince(sevenDaysAgo, AtisClassification.UNUSUAL.label)
+        val total14d = eventDao.countSince(fourteenDaysAgo)
+        val baseline = AtisBaselineSummary.fromCounts(total7d, unexp7d, unus7d, total14d)
+
         withContext(Dispatchers.Main) {
             callFindings = calls
             auditReport = audit
@@ -223,6 +285,7 @@ fun SentinelHomeScreen() {
             integritySnap = sysInt
             hardeningItems = guide
             appIdentities = apps
+            baselineSummary = baseline
             val dangerousCount = priv.sumOf { it.dangerousPermissions.size }
             privacySummary = "$dangerousCount sensitive permission grants across ${priv.size} apps"
             deepSleep = ds
@@ -302,10 +365,54 @@ fun SentinelHomeScreen() {
                             HeroMetricCard(
                                 title = "ATIS EVIDENCE SUMMARY",
                                 value = if (unexplainedCount == 0) "No Unexplained Alerts" else "$unexplainedCount Needs Review",
-                                subtitle = "User CAs: ${auditReport?.risks?.count { it.category == "USER_CA_CERT" } ?: 0} • Call checks: ${callFindings.size} • RF: ${rfResult?.networkGeneration ?: "..."}",
+                                subtitle = "${baselineSummary.summaryText}\nUser CAs: ${auditReport?.risks?.count { it.category == "USER_CA_CERT" } ?: 0} • Call checks: ${callFindings.size} • RF: ${rfResult?.networkGeneration ?: "..."}",
                                 pillText = if (unexplainedCount == 0) "Partial Visibility" else "Review Evidence",
                                 pillTone = postureTone
                             )
+                        }
+                        item {
+                            @OptIn(ExperimentalLayoutApi::class)
+                            GroupedSection(title = "Ask ATIS (Grounded in Your Phone's Data)") {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    AtisGroundedQaEngine.PROMPTS.forEach { prompt ->
+                                        FilterChip(
+                                            selected = selectedQaId == prompt.id,
+                                            onClick = { selectedQaId = prompt.id },
+                                            label = { Text(prompt.question) }
+                                        )
+                                    }
+                                }
+                                selectedQaId?.let { qId ->
+                                    Spacer(Modifier.height(6.dp))
+                                    val screenOffMics = persistedEvents.count {
+                                        it.eventType == "MICROPHONE" && it.detail.contains("SCREEN OFF", ignoreCase = true)
+                                    }
+                                    val latestApp = persistedEvents.firstOrNull { !it.packageName.isNullOrBlank() }?.packageName
+                                    Text(
+                                        text = AtisGroundedQaEngine.answer(
+                                            promptId = qId,
+                                            unexplainedCount = unexplainedCount,
+                                            screenOffMicCount = screenOffMics,
+                                            latestAttributedApp = latestApp,
+                                            shizukuAvailable = shizukuAttr.shizukuAvailable,
+                                            hasGnssWarning = gnssResult?.severity == SurveillanceSeverity.WARNING || gnssResult?.severity == SurveillanceSeverity.CRITICAL,
+                                            hasRfWarning = rfResult?.severity == SurveillanceSeverity.WARNING || rfResult?.severity == SurveillanceSeverity.CRITICAL
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            GroupedSection(title = "Why Samsung's Green Dot Differs from ATIS") {
+                                Text(
+                                    "Samsung's green dot is a live OS indicator when mic/camera is active right now, and Quick Panel only keeps a short recent list. ATIS logs timestamps locally while open, flags screen-off opens, and checks call-tapping, certificates, and GPS/cell signals together.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         }
                         item {
                             GroupedSection(title = "What Android Cannot Verify (Honest Limits)") {
@@ -348,9 +455,7 @@ fun SentinelHomeScreen() {
                                         checked = firewallState.isActive,
                                         onCheckedChange = { enable ->
                                             if (enable) {
-                                                val prep = VpnService.prepare(context)
-                                                if (prep != null) vpnLauncher.launch(prep)
-                                                else context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
+                                                showVpnConflictDialog = true
                                             } else {
                                                 context.startService(
                                                     Intent(context, LocalFirewallVpnService::class.java).apply {
@@ -525,6 +630,27 @@ fun SentinelHomeScreen() {
                                     KeyValueRow("CellIdentity Jump", if (rf.cellIdentityJump) "DETECTED" else "None")
                                     Text(rf.cellSummary, style = MaterialTheme.typography.bodySmall)
                                 }
+                                Spacer(Modifier.height(6.dp))
+                                if (!hasLocationPermission || rfResult?.networkGeneration == "Permission Needed") {
+                                    OutlinedButton(
+                                        onClick = {
+                                            permissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.READ_PHONE_STATE
+                                                )
+                                            )
+                                        }
+                                    ) {
+                                        Text("Enable Location & Phone Check")
+                                    }
+                                }
+                                if (hasLocationPermission) {
+                                    KeyValueRow(
+                                        "Live GPS Spoof Check",
+                                        gnssResult?.summary ?: "Listening for satellite measurements..."
+                                    )
+                                }
                             }
                         }
                         item {
@@ -680,6 +806,28 @@ fun SentinelHomeScreen() {
                 },
                 dismissButton = {
                     TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+        if (showVpnConflictDialog) {
+            AlertDialog(
+                onDismissRequest = { showVpnConflictDialog = false },
+                title = { Text("Use Android's 1 VPN slot?") },
+                text = {
+                    Text("Android allows only one active VPN at a time. Turning on ATIS Local DNS Filter will pause or disconnect any other VPN (such as Tailscale, ProtonVPN, or AdGuard) until you turn this off.")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showVpnConflictDialog = false
+                            val prep = VpnService.prepare(context)
+                            if (prep != null) vpnLauncher.launch(prep)
+                            else context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
+                        }
+                    ) { Text("Turn On Filter") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showVpnConflictDialog = false }) { Text("Cancel") }
                 }
             )
         }

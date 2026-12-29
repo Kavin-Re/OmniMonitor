@@ -47,6 +47,12 @@ interface AtisEventDao {
 
     @Query("DELETE FROM atis_events")
     suspend fun clearAll()
+
+    @Query("SELECT COUNT(*) FROM atis_events WHERE timestampMs >= :sinceMs")
+    suspend fun countSince(sinceMs: Long): Int
+
+    @Query("SELECT COUNT(*) FROM atis_events WHERE timestampMs >= :sinceMs AND classification = :classification")
+    suspend fun countByClassificationSince(sinceMs: Long, classification: String): Int
 }
 
 @Database(
