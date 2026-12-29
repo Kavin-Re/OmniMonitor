@@ -66,7 +66,9 @@ enum class StatusTone { GOOD, WARNING, CRITICAL, INFO, MUTED }
 fun StatusPill(
     text: String,
     tone: StatusTone = StatusTone.INFO,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    contentDescription: String? = null
 ) {
     val sem = LocalOmniSemanticColors.current
     val (bg, fg) = when (tone) {
@@ -76,20 +78,38 @@ fun StatusPill(
         StatusTone.INFO -> sem.infoContainer to sem.info
         StatusTone.MUTED -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val pillModifier = if (contentDescription != null) {
+        modifier.semantics(mergeDescendants = true) { this.contentDescription = contentDescription }
+    } else {
+        modifier
+    }
     Surface(
-        modifier = modifier,
+        modifier = pillModifier,
         shape = RoundedCornerShape(50),
         color = bg
     ) {
-        Text(
-            text = text,
-            color = fg,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = text,
+                color = fg,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

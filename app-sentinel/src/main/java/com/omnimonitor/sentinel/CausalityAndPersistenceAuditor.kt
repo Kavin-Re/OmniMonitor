@@ -20,7 +20,8 @@ data class PersistenceRiskItem(
     val category: String,
     val subject: String,
     val detail: String,
-    val severity: SurveillanceSeverity
+    val severity: SurveillanceSeverity,
+    val appLabel: String? = null
 )
 
 data class CausalityBurst(
@@ -56,23 +57,27 @@ object CausalityAndPersistenceAuditor {
             val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             if (isSystem || app.packageName == context.packageName) return@forEach
 
+            val appLabel = runCatching { pm.getApplicationLabel(app).toString() }.getOrDefault(app.packageName)
             val isDebuggable = (app.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
             if (isDebuggable) {
                 risks += PersistenceRiskItem(
                     category = "DEBUGGABLE_APP",
                     subject = app.packageName,
-                    detail = "Non-system app has FLAG_DEBUGGABLE enabled",
-                    severity = SurveillanceSeverity.WARNING
+                    detail = "$appLabel has debug mode (FLAG_DEBUGGABLE) turned on",
+                    severity = SurveillanceSeverity.WARNING,
+                    appLabel = appLabel
                 )
             }
 
             val installer = getInstallerPackage(pm, app.packageName)
-            if (installer == null || installer == "com.android.packageinstaller" || installer == "com.google.android.packageinstaller") {
+            if (installer == null || installer == "com.android.packageinstaller" || installer == "com.google.android.packageinstaller" || installer == "com.samsung.android.packageinstaller") {
+                val sourceLabel = AppIdentityInspector.humanInstallerLabel(installer)
                 risks += PersistenceRiskItem(
                     category = "SIDELOADED_APP",
                     subject = app.packageName,
-                    detail = "Installed outside managed store (installer=${installer ?: "unknown/adb"})",
-                    severity = SurveillanceSeverity.INFO
+                    detail = "Installed outside Play/Galaxy Store ($sourceLabel)",
+                    severity = SurveillanceSeverity.INFO,
+                    appLabel = appLabel
                 )
             }
         }

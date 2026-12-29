@@ -23,6 +23,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -310,18 +315,24 @@ fun SentinelHomeScreen() {
                             }
                         }
                         item {
-                            GroupedSection(title = "Accessible Platform & Hardware Indicators") {
+                            GroupedSection(title = "Phone Security & Sensor Visibility") {
                                 integritySnap?.let { s ->
                                     KeyValueRow("Device", "${s.manufacturer} ${s.model}")
                                     KeyValueRow("OS / Patch", "${s.androidVersion} • ${s.securityPatch}")
                                     KeyValueRow("Verified Boot", s.verifiedBootState)
-                                    KeyValueRow("USB Debugging", if (s.usbDebuggingEnabled) "Enabled" else "Off")
+                                    KeyValueRow("USB Debugging", if (s.usbDebuggingEnabled) "Enabled (Turn off when not coding)" else "Off")
                                 }
-                                KeyValueRow("KeyAttestation", keyAttest?.detail ?: "Checking...")
+                                val keyStatusText = keyAttest?.let { ka ->
+                                    when {
+                                        ka.insideSecureHardware -> "Hardware-backed security chip active"
+                                        else -> "Software-only or unavailable"
+                                    }
+                                } ?: "Checking..."
+                                KeyValueRow("Hardware Key Check", keyStatusText)
                                 KeyValueRow("Permissions Audit", privacySummary)
                                 KeyValueRow(
-                                    "Shizuku Attribution",
-                                    if (shizukuAttr.shizukuAvailable) "Connected (dumpsys enabled)" else "Unavailable (callback-only)"
+                                    "Deep App Attribution (Shizuku)",
+                                    if (shizukuAttr.shizukuAvailable) "Connected — can see which app used mic/camera" else "Off — Android hides other apps' names"
                                 )
                             }
                         }
@@ -375,23 +386,25 @@ fun SentinelHomeScreen() {
                             }
                         }
                         items(classifiedLive) { item ->
-                            val tone = when (item.classification) {
-                                AtisClassification.EXPECTED_CONSISTENT -> StatusTone.GOOD
-                                AtisClassification.UNUSUAL -> StatusTone.WARNING
-                                AtisClassification.UNEXPLAINED -> StatusTone.CRITICAL
-                                AtisClassification.INSUFFICIENT_EVIDENCE -> StatusTone.MUTED
+                            val (tone, icon) = when (item.classification) {
+                                AtisClassification.EXPECTED_CONSISTENT -> StatusTone.GOOD to Icons.Rounded.CheckCircle
+                                AtisClassification.UNUSUAL -> StatusTone.WARNING to Icons.Rounded.Warning
+                                AtisClassification.UNEXPLAINED -> StatusTone.CRITICAL to Icons.Rounded.ErrorOutline
+                                AtisClassification.INSUFFICIENT_EVIDENCE -> StatusTone.MUTED to Icons.Rounded.HelpOutline
                             }
-                            GroupedSection(title = "${item.eventType} • ${item.classification.label}") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(item.detail, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                    StatusPill(item.classification.name, tone)
-                                }
-                                Text("Source: ${item.evidenceSource}", style = MaterialTheme.typography.labelSmall)
-                                Text("Limits: ${item.limitations}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            AtisThreeLayerCard(
+                                headline = item.plainHeadline,
+                                pillText = item.classification.shortPillLabel,
+                                pillTone = tone,
+                                pillIcon = icon,
+                                contextSummary = item.detail,
+                                technicalProof = listOf(
+                                    "Classification: ${item.classification.label}",
+                                    "App: ${item.packageName ?: "Hidden by Android"}",
+                                    "Source: ${item.evidenceSource}",
+                                    "Limit: ${item.limitations}"
+                                )
+                            )
                         }
                     }
 
@@ -479,11 +492,27 @@ fun SentinelHomeScreen() {
                                 ev.classification.contains(historyQuery, ignoreCase = true)
                         }
                         items(filteredHistory, key = { it.id }) { ev ->
-                            GroupedSection(title = "${ev.eventType} • ${ev.classification}") {
-                                Text(ev.detail, style = MaterialTheme.typography.bodySmall)
-                                Text("Source: ${ev.evidenceSource} • Pkg: ${ev.packageName ?: "unattributed"}", style = MaterialTheme.typography.labelSmall)
-                                Text("Limits: ${ev.limitations}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val (tone, icon, shortLabel) = when (ev.classification) {
+                                AtisClassification.EXPECTED_CONSISTENT.label -> Triple(StatusTone.GOOD, Icons.Rounded.CheckCircle, AtisClassification.EXPECTED_CONSISTENT.shortPillLabel)
+                                AtisClassification.UNUSUAL.label -> Triple(StatusTone.WARNING, Icons.Rounded.Warning, AtisClassification.UNUSUAL.shortPillLabel)
+                                AtisClassification.UNEXPLAINED.label -> Triple(StatusTone.CRITICAL, Icons.Rounded.ErrorOutline, AtisClassification.UNEXPLAINED.shortPillLabel)
+                                else -> Triple(StatusTone.MUTED, Icons.Rounded.HelpOutline, AtisClassification.INSUFFICIENT_EVIDENCE.shortPillLabel)
                             }
+                            val mappedClass = AtisClassification.entries.firstOrNull { it.label == ev.classification }
+                                ?: AtisClassification.INSUFFICIENT_EVIDENCE
+                            AtisThreeLayerCard(
+                                headline = AtisContextCorrelator.humanEventTitle(ev.eventType, mappedClass),
+                                pillText = shortLabel,
+                                pillTone = tone,
+                                pillIcon = icon,
+                                contextSummary = ev.detail,
+                                technicalProof = listOf(
+                                    "Classification: ${ev.classification}",
+                                    "App: ${ev.packageName ?: "Hidden by Android"}",
+                                    "Source: ${ev.evidenceSource}",
+                                    "Limit: ${ev.limitations}"
+                                )
+                            )
                         }
                     }
 
@@ -501,38 +530,50 @@ fun SentinelHomeScreen() {
                         item {
                             GroupedSection(title = "App Identity Verification (${appIdentities.size} user apps)") {
                                 Text(
-                                    "Note: A valid signature or familiar package identity is useful evidence, not proof that an app is harmless.",
+                                    "A familiar app name or valid signature helps confirm identity, but does not prove an app is harmless.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                AppIdentityInspector.secureFolderIsolationNote(integritySnap?.isSamsungDevice == true)?.let { note ->
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
                                 Spacer(Modifier.height(6.dp))
                                 OutlinedTextField(
                                     value = appQuery,
                                     onValueChange = { appQuery = it },
-                                    label = { Text("Search package, label, or installer") },
+                                    label = { Text("Search app name, package, or store") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
                         val filteredApps = appIdentities.filter { a ->
+                            val installerHuman = AppIdentityInspector.humanInstallerLabel(a.installerPackage)
                             appQuery.isBlank() ||
                                 a.packageName.contains(appQuery, ignoreCase = true) ||
                                 a.appLabel.contains(appQuery, ignoreCase = true) ||
+                                installerHuman.contains(appQuery, ignoreCase = true) ||
                                 (a.installerPackage?.contains(appQuery, ignoreCase = true) == true)
                         }
                         items(filteredApps.take(40), key = { it.packageName }) { app ->
-                            GroupedSection(title = "${app.appLabel} (v${app.versionName})") {
-                                KeyValueRow("Package", app.packageName)
-                                KeyValueRow("Installer", app.installerPackage ?: "Unknown / Sideloaded")
-                                KeyValueRow("Signer SHA-256", app.signingCertSha256?.take(23) ?: "Unavailable")
-                                if (app.grantedSensitivePermissions.isNotEmpty()) {
-                                    Text("Sensitive: ${app.grantedSensitivePermissions.joinToString()}", style = MaterialTheme.typography.bodySmall)
-                                }
-                                if (app.specialAccessGrants.isNotEmpty()) {
-                                    Text("Special Access: ${app.specialAccessGrants.joinToString()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                }
-                            }
+                            AtisThreeLayerCard(
+                                headline = "${app.appLabel} (v${app.versionName})",
+                                pillText = AppIdentityInspector.humanInstallerLabel(app.installerPackage),
+                                pillTone = if (app.installerPackage == "com.android.vending" || app.installerPackage == "com.sec.android.app.samsungapps") StatusTone.GOOD else StatusTone.INFO,
+                                pillIcon = null,
+                                contextSummary = if (app.grantedSensitivePermissions.isEmpty()) {
+                                    "No sensitive mic/camera/location permissions granted."
+                                } else {
+                                    "Permissions: ${app.grantedSensitivePermissions.joinToString()}"
+                                },
+                                technicalProof = listOfNotNull(
+                                    "Package: ${app.packageName}",
+                                    "Installer ID: ${app.installerPackage ?: "none"}",
+                                    "Signer SHA-256: ${app.signingCertSha256?.take(23) ?: "Unavailable"}",
+                                    app.specialAccessGrants.takeIf { it.isNotEmpty() }?.let { "Special Access: ${it.joinToString()}" }
+                                )
+                            )
                         }
                     }
 
@@ -552,15 +593,55 @@ fun SentinelHomeScreen() {
                             }
                         }
                         item {
-                            GroupedSection(title = "Persistence Vectors (${auditReport?.risks?.size ?: 0})") {
-                                val risks = auditReport?.risks.orEmpty()
-                                if (risks.isEmpty()) {
-                                    Text("No persistence risks flagged in accessible APIs.")
+                            val allRisks = auditReport?.risks.orEmpty()
+                            val highPriority = allRisks.filter { it.severity != SurveillanceSeverity.INFO }
+                            val infoItems = allRisks.filter { it.severity == SurveillanceSeverity.INFO }
+                            var showInfoItems by remember { mutableStateOf(false) }
+
+                            GroupedSection(title = "Apps That Can Run Deeply (${highPriority.size} priority)") {
+                                if (highPriority.isEmpty()) {
+                                    Text("No high-priority Device Admin, debuggable, or custom-certificate risks found.")
                                 } else {
-                                    risks.take(25).forEach { r ->
-                                        Text("[${r.severity}] ${r.category}: ${r.subject}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                    highPriority.take(25).forEach { r ->
+                                        val (rTone, rIcon, rShort) = if (r.severity == SurveillanceSeverity.CRITICAL) {
+                                            Triple(StatusTone.CRITICAL, Icons.Rounded.ErrorOutline, "Check")
+                                        } else {
+                                            Triple(StatusTone.WARNING, Icons.Rounded.Warning, "Review")
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                r.appLabel ?: r.subject,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            StatusPill(rShort, rTone, icon = rIcon, contentDescription = "Severity: $rShort")
+                                        }
                                         Text(r.detail, style = MaterialTheme.typography.bodySmall)
-                                        Spacer(Modifier.height(4.dp))
+                                        Spacer(Modifier.height(6.dp))
+                                    }
+                                }
+                                if (infoItems.isNotEmpty()) {
+                                    TextButton(onClick = { showInfoItems = !showInfoItems }) {
+                                        Text(
+                                            if (showInfoItems) "Hide store-less / background apps (${infoItems.size}) ▴"
+                                            else "Show store-less / background apps (${infoItems.size}) ▾"
+                                        )
+                                    }
+                                    if (showInfoItems) {
+                                        infoItems.take(25).forEach { r ->
+                                            Text(
+                                                "${r.appLabel ?: r.subject} • ${r.category}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(r.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Spacer(Modifier.height(4.dp))
+                                        }
                                     }
                                 }
                             }
@@ -601,6 +682,51 @@ fun SentinelHomeScreen() {
                     TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun AtisThreeLayerCard(
+    headline: String,
+    pillText: String,
+    pillTone: StatusTone,
+    pillIcon: androidx.compose.ui.graphics.vector.ImageVector?,
+    contextSummary: String,
+    technicalProof: List<String>
+) {
+    var showProof by remember { mutableStateOf(false) }
+    GroupedSection(title = headline) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = contextSummary,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            StatusPill(
+                text = pillText,
+                tone = pillTone,
+                icon = pillIcon,
+                contentDescription = "Status: $pillText"
+            )
+        }
+        if (technicalProof.isNotEmpty()) {
+            TextButton(onClick = { showProof = !showProof }) {
+                Text(if (showProof) "Hide technical proof ▴" else "Show technical proof ▾")
+            }
+            if (showProof) {
+                technicalProof.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
     }
 }

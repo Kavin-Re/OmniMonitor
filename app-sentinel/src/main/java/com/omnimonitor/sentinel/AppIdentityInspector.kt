@@ -68,6 +68,26 @@ object AppIdentityInspector {
         }.sortedByDescending { it.grantedSensitivePermissions.size + it.specialAccessGrants.size }
     }
 
+    fun humanInstallerLabel(installerPackage: String?): String = when (installerPackage) {
+        "com.android.vending" -> "Google Play Store"
+        "com.sec.android.app.samsungapps" -> "Samsung Galaxy Store"
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller",
+        "com.samsung.android.packageinstaller" -> "Manual APK / Browser install"
+        "com.android.shell" -> "ADB / Computer install"
+        "com.fdroid.fdroid", "org.fdroid.fdroid" -> "F-Droid"
+        "com.amazon.venezia" -> "Amazon Appstore"
+        null, "" -> "Pre-installed or unknown source"
+        else -> installerPackage
+    }
+
+    fun secureFolderIsolationNote(isSamsungDevice: Boolean): String? =
+        if (isSamsungDevice) {
+            "Samsung Secure Folder / Work Profile apps live in a separate Android user space and are not listed here."
+        } else {
+            "Work Profile or Private Space apps live in a separate Android user space and are not listed here."
+        }
+
     private fun resolveInstaller(pm: PackageManager, pkg: String): String? = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             pm.getInstallSourceInfo(pkg).installingPackageName

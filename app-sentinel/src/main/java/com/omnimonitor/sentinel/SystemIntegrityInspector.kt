@@ -50,7 +50,14 @@ object SystemIntegrityInspector {
             a11y?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)?.size ?: 0
         }.getOrDefault(0)
 
-        val vbState = readSystemProp("ro.boot.verifiedbootstate") ?: "Unavailable to unprivileged app"
+        val vbRaw = readSystemProp("ro.boot.verifiedbootstate")
+        val vbState = when (vbRaw?.lowercase()) {
+            "green" -> "Verified (Locked bootloader)"
+            "yellow" -> "Custom key (Self-signed boot)"
+            "orange" -> "Unlocked bootloader"
+            "red" -> "Integrity warning"
+            else -> "Hidden by Android (Normal on non-rooted phones)"
+        }
         val mfg = Build.MANUFACTURER ?: "Unknown"
 
         return SystemIntegritySnapshot(
@@ -74,7 +81,7 @@ object SystemIntegrityInspector {
             list += HardeningGuideItem(
                 id = "auto_blocker",
                 title = "Samsung Auto Blocker",
-                guidance = "Enable Auto Blocker in Settings -> Security and privacy -> Auto Blocker; review Maximum restrictions before enabling.",
+                guidance = "Blocks unknown APK installs and USB commands. Note: 'Maximum restrictions' also disables 2G networks and blocks shared albums/links in Samsung apps — review before turning on Maximum.",
                 settingsAction = Settings.ACTION_SECURITY_SETTINGS
             )
         }

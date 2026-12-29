@@ -4,11 +4,11 @@ package com.omnimonitor.sentinel
  * ATIS Section 3.4 investigative classifications.
  * Never represents an anomaly or classification as proof of compromise or cleanliness.
  */
-enum class AtisClassification(val label: String) {
-    EXPECTED_CONSISTENT("Expected / Consistent"),
-    UNUSUAL("Unusual"),
-    UNEXPLAINED("Unexplained"),
-    INSUFFICIENT_EVIDENCE("Insufficient Evidence")
+enum class AtisClassification(val label: String, val shortPillLabel: String) {
+    EXPECTED_CONSISTENT("Expected / Consistent", "Consistent"),
+    UNUSUAL("Unusual", "Unusual"),
+    UNEXPLAINED("Unexplained", "Check"),
+    INSUFFICIENT_EVIDENCE("Insufficient Evidence", "OS Limit")
 }
 
 data class AtisEvidenceItem(
@@ -18,17 +18,40 @@ data class AtisEvidenceItem(
     val classification: AtisClassification,
     val evidenceSource: String,
     val detail: String,
-    val limitations: String
+    val limitations: String,
+    val plainHeadline: String = detail
 )
 
 object AtisContextCorrelator {
     val ANDROID_LIMITATIONS = listOf(
-        "Android privacy indicators and AppOps are not an independent, complete audit channel.",
-        "CameraManager reports camera availability, not which physical lens another app selected.",
-        "Without Shizuku/AppOps, AudioRecordingCallback does not identify the recording package.",
-        "Third-party VoIP call state may not be exposed to TelephonyManager.",
-        "A clean scan or valid app signature does not prove absence of compromise."
+        "Android's green privacy dot only shows a recent event, not a permanent history or proof of safety.",
+        "Camera checks see when a lens opens, not which specific lens another app used.",
+        "Without Shizuku enabled, Android hides which app opened the microphone.",
+        "WhatsApp/Signal/Telegram calls may not appear as standard phone calls to Android.",
+        "No unprivileged app can prove a phone is 100% clean — ATIS checks for observable clues."
     )
+
+    fun humanEventTitle(eventType: String, classification: AtisClassification): String = when (eventType) {
+        "CAMERA" -> when (classification) {
+            AtisClassification.UNEXPLAINED -> "Camera opened while screen was off"
+            AtisClassification.UNUSUAL -> "Camera opened outside active app"
+            AtisClassification.EXPECTED_CONSISTENT -> "Camera used normally"
+            AtisClassification.INSUFFICIENT_EVIDENCE -> "Camera opened (app hidden by Android)"
+        }
+        "MICROPHONE" -> when (classification) {
+            AtisClassification.UNEXPLAINED -> "Microphone used while screen was off"
+            AtisClassification.UNUSUAL -> "Microphone used by another app"
+            AtisClassification.EXPECTED_CONSISTENT -> "Microphone used during call/app"
+            AtisClassification.INSUFFICIENT_EVIDENCE -> "Microphone active (app hidden by Android)"
+        }
+        "SCREEN_CAPTURE" -> "Screen recording / casting active"
+        "CALL_CONTEXT" -> when (classification) {
+            AtisClassification.UNEXPLAINED -> "Unusual mic or helper active during call"
+            AtisClassification.UNUSUAL -> "Call-related activity needs a quick look"
+            else -> "Call state checked"
+        }
+        else -> eventType
+    }
 
     fun classifySensorEvent(
         event: SensorActivationEvent,
@@ -82,7 +105,8 @@ object AtisContextCorrelator {
             classification = classification,
             evidenceSource = source,
             detail = event.detail,
-            limitations = limitation
+            limitations = limitation,
+            plainHeadline = humanEventTitle(event.sensorType, classification)
         )
     }
 
@@ -99,7 +123,8 @@ object AtisContextCorrelator {
             classification = classification,
             evidenceSource = "TelephonyManager / AudioManager / AccessibilityManager",
             detail = finding.detail,
-            limitations = "Indicates concurrent audio/accessibility state; does not prove conversation recording."
+            limitations = "Shows another audio or helper service was active during a call; verify if you started it.",
+            plainHeadline = humanEventTitle("CALL_CONTEXT", classification)
         )
     }
 }
