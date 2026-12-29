@@ -27,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -63,6 +64,7 @@ import com.omnimonitor.app.ui.theme.OmniMonitorTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class SentinelMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,6 +89,9 @@ fun SentinelHomeScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sensorMonitor = remember { SensorSurveillanceMonitor(context.applicationContext) }
+    val sentinelDb = remember { SentinelDatabase.getInstance(context.applicationContext) }
+    val eventDao = remember { sentinelDb.atisEventDao() }
+
     DisposableEffect(sensorMonitor) {
         sensorMonitor.start()
         onDispose { sensorMonitor.stop() }
@@ -95,20 +100,53 @@ fun SentinelHomeScreen() {
     val sensorEvents by sensorMonitor.events.collectAsState()
     val shizukuAttr by sensorMonitor.attribution.collectAsState()
     val firewallState by LocalFirewallVpnService.state.collectAsState()
+    val persistedEvents by eventDao.observeRecent(200).collectAsState(initial = emptyList())
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Overview", "Call & Mic", "RF & GNSS", "Persistence")
+    val tabs = listOf("Status", "Live", "History", "Apps & RF", "Harden")
 
     var callFindings by remember { mutableStateOf<List<CallTappingFinding>>(emptyList()) }
     var auditReport by remember { mutableStateOf<PersistenceAuditReport?>(null) }
     var rfResult by remember { mutableStateOf<RfIntegrityResult?>(null) }
     var keyAttest by remember { mutableStateOf<KeyAttestationStatus?>(null) }
+    var integritySnap by remember { mutableStateOf<SystemIntegritySnapshot?>(null) }
+    var hardeningItems by remember { mutableStateOf<List<HardeningGuideItem>>(emptyList()) }
+    var appIdentities by remember { mutableStateOf<List<AppIdentityRecord>>(emptyList()) }
     var privacySummary by remember { mutableStateOf("Tap Scan to audit permissions") }
     var deepSleep by remember { mutableStateOf(DeepSleepSnapshot(0L, 0L, 0L, 0f)) }
+
+    var historyQuery by remember { mutableStateOf("") }
+    var appQuery by remember { mutableStateOf("") }
+    var exportStatus by remember { mutableStateOf<String?>(null) }
 
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
             context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
+        }
+    }
+
+    // Persist newly observed sensor events with ATIS classification & limitations
+    LaunchedEffect(sensorEvents.size) {
+        val latest = sensorEvents.firstOrNull() ?: return@LaunchedEffect
+        val callActive = CallTappingDetector.scan(context).any { it.severity == SurveillanceSeverity.CRITICAL }
+        val classified = AtisContextCorrelator.classifySensorEvent(
+            event = latest,
+            isCallActive = callActive,
+            foregroundPackage = null,
+            shizukuAvailable = shizukuAttr.shizukuAvailable
+        )
+        withContext(Dispatchers.IO) {
+            eventDao.insert(
+                AtisEventEntity(
+                    timestampMs = classified.timestampMs,
+                    eventType = classified.eventType,
+                    packageName = classified.packageName,
+                    classification = classified.classification.label,
+                    evidenceSource = classified.evidenceSource,
+                    detail = classified.detail,
+                    limitations = classified.limitations
+                )
+            )
         }
     }
 
@@ -118,15 +156,37 @@ fun SentinelHomeScreen() {
         val audit = CausalityAndPersistenceAuditor.runAudit(context, sensorMonitor.events.value)
         val rf = RfAndGnssIntegrityMonitor.inspectCellAndDowngrade(context)
         val ka = RfAndGnssIntegrityMonitor.checkHardwareKeyAttestation()
+        val sysInt = SystemIntegrityInspector.inspect(context)
+        val guide = SystemIntegrityInspector.buildHardeningChecklist(sysInt)
+        val apps = AppIdentityInspector.inspectInstalledApps(context, includeSystemApps = false)
         val priv = PrivacyAuditor(context).auditInstalledApps()
         val ds = ForensicsTools.computeDeepSleep()
+
+        calls.forEach { f ->
+            val ev = AtisContextCorrelator.classifyCallFinding(f)
+            eventDao.insert(
+                AtisEventEntity(
+                    timestampMs = ev.timestampMs,
+                    eventType = ev.eventType,
+                    packageName = ev.packageName,
+                    classification = ev.classification.label,
+                    evidenceSource = ev.evidenceSource,
+                    detail = ev.detail,
+                    limitations = ev.limitations
+                )
+            )
+        }
+
         withContext(Dispatchers.Main) {
             callFindings = calls
             auditReport = audit
             rfResult = rf
             keyAttest = ka
+            integritySnap = sysInt
+            hardeningItems = guide
+            appIdentities = apps
             val dangerousCount = priv.sumOf { it.dangerousPermissions.size }
-            privacySummary = "$dangerousCount dangerous permission grants across ${priv.size} apps"
+            privacySummary = "$dangerousCount sensitive permission grants across ${priv.size} apps"
             deepSleep = ds
             @Suppress("UNUSED_VARIABLE")
             val ignored = attr
@@ -135,15 +195,27 @@ fun SentinelHomeScreen() {
 
     LaunchedEffect(Unit) { runFullScan() }
 
-    val criticalCount = sensorEvents.count { it.severity == SurveillanceSeverity.CRITICAL } +
+    val classifiedLive = remember(sensorEvents, callFindings, shizukuAttr) {
+        val isCallActive = callFindings.any { it.severity == SurveillanceSeverity.CRITICAL }
+        sensorEvents.map { ev ->
+            AtisContextCorrelator.classifySensorEvent(
+                event = ev,
+                isCallActive = isCallActive,
+                foregroundPackage = null,
+                shizukuAvailable = shizukuAttr.shizukuAvailable
+            )
+        }
+    }
+
+    val unexplainedCount = classifiedLive.count { it.classification == AtisClassification.UNEXPLAINED } +
         callFindings.count { it.severity == SurveillanceSeverity.CRITICAL } +
         (auditReport?.risks?.count { it.severity == SurveillanceSeverity.CRITICAL } ?: 0) +
         (if (rfResult?.severity == SurveillanceSeverity.CRITICAL) 1 else 0)
 
-    val threatTone = when {
-        criticalCount > 0 -> StatusTone.CRITICAL
+    val postureTone = when {
+        unexplainedCount > 0 -> StatusTone.CRITICAL
         (auditReport?.risks?.any { it.severity == SurveillanceSeverity.WARNING } == true) -> StatusTone.WARNING
-        else -> StatusTone.GOOD
+        else -> StatusTone.INFO
     }
 
     Scaffold(
@@ -152,9 +224,9 @@ fun SentinelHomeScreen() {
             TopAppBar(
                 title = {
                     Column {
-                        Text("OmniSentinel", fontWeight = FontWeight.Bold)
+                        Text("ATIS • OmniSentinel", fontWeight = FontWeight.Bold)
                         Text(
-                            "Counter-Surveillance • Call, RF & Persistence",
+                            "Know what your phone reports • Verify what doesn't make sense",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -178,7 +250,7 @@ fun SentinelHomeScreen() {
                 tabs = tabs,
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             )
 
             LazyColumn(
@@ -190,31 +262,44 @@ fun SentinelHomeScreen() {
                     0 -> {
                         item {
                             HeroMetricCard(
-                                title = "COUNTER-SURVEILLANCE POSTURE",
-                                value = if (criticalCount == 0) "Clear" else "$criticalCount Critical",
-                                subtitle = "User CAs: ${auditReport?.risks?.count { it.category == "USER_CA_CERT" } ?: 0} • Call alerts: ${callFindings.size} • RF: ${rfResult?.networkGeneration ?: "..."}",
-                                pillText = if (criticalCount == 0) "Nominal" else "Inspect",
-                                pillTone = threatTone
+                                title = "ATIS EVIDENCE SUMMARY",
+                                value = if (unexplainedCount == 0) "No Unexplained Alerts" else "$unexplainedCount Needs Review",
+                                subtitle = "User CAs: ${auditReport?.risks?.count { it.category == "USER_CA_CERT" } ?: 0} • Call checks: ${callFindings.size} • RF: ${rfResult?.networkGeneration ?: "..."}",
+                                pillText = if (unexplainedCount == 0) "Partial Visibility" else "Review Evidence",
+                                pillTone = postureTone
                             )
                         }
                         item {
-                            GroupedSection(title = "Hardware KeyAttestation & Privacy") {
+                            GroupedSection(title = "What Android Cannot Verify (Honest Limits)") {
+                                AtisContextCorrelator.ANDROID_LIMITATIONS.forEach { lim ->
+                                    Text("• $lim", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                        item {
+                            GroupedSection(title = "Accessible Platform & Hardware Indicators") {
+                                integritySnap?.let { s ->
+                                    KeyValueRow("Device", "${s.manufacturer} ${s.model}")
+                                    KeyValueRow("OS / Patch", "${s.androidVersion} • ${s.securityPatch}")
+                                    KeyValueRow("Verified Boot", s.verifiedBootState)
+                                    KeyValueRow("USB Debugging", if (s.usbDebuggingEnabled) "Enabled" else "Off")
+                                }
                                 KeyValueRow("KeyAttestation", keyAttest?.detail ?: "Checking...")
                                 KeyValueRow("Permissions Audit", privacySummary)
                                 KeyValueRow(
                                     "Shizuku Attribution",
-                                    if (shizukuAttr.shizukuAvailable) "Connected (dumpsys enabled)" else "Unavailable (standard callbacks)"
+                                    if (shizukuAttr.shizukuAvailable) "Connected (dumpsys enabled)" else "Unavailable (callback-only)"
                                 )
                             }
                         }
                         item {
-                            GroupedSection(title = "Local DNS Firewall") {
+                            GroupedSection(title = "Local DNS Metadata & Filter") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Tracker & Spyware DNS Sinkhole")
+                                    Text("Tracker & Spyware DNS Sinkhole (1 VPN slot)")
                                     Switch(
                                         checked = firewallState.isActive,
                                         onCheckedChange = { enable ->
@@ -238,9 +323,9 @@ fun SentinelHomeScreen() {
 
                     1 -> {
                         item {
-                            GroupedSection(title = "Call-Tapping & Accessibility Guard") {
+                            GroupedSection(title = "Call-Tapping & Accessibility Context") {
                                 if (callFindings.isEmpty()) {
-                                    Text("No suspicious call-tapping or non-system Accessibility captures detected.")
+                                    Text("No call-tapping or non-system Accessibility captures observed in current state.")
                                 } else {
                                     callFindings.forEach { f ->
                                         Row(
@@ -256,21 +341,78 @@ fun SentinelHomeScreen() {
                                 }
                             }
                         }
-                        items(sensorEvents) { ev ->
-                            GroupedSection(title = "${ev.sensorType} • ${if (ev.screenInteractive) "Screen ON" else "SCREEN OFF"}") {
-                                Text(ev.detail, style = MaterialTheme.typography.bodySmall)
-                                ev.attributedPackage?.let {
-                                    Text("Attribution: $it", style = MaterialTheme.typography.labelSmall)
+                        items(classifiedLive) { item ->
+                            val tone = when (item.classification) {
+                                AtisClassification.EXPECTED_CONSISTENT -> StatusTone.GOOD
+                                AtisClassification.UNUSUAL -> StatusTone.WARNING
+                                AtisClassification.UNEXPLAINED -> StatusTone.CRITICAL
+                                AtisClassification.INSUFFICIENT_EVIDENCE -> StatusTone.MUTED
+                            }
+                            GroupedSection(title = "${item.eventType} • ${item.classification.label}") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(item.detail, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                    StatusPill(item.classification.name, tone)
                                 }
+                                Text("Source: ${item.evidenceSource}", style = MaterialTheme.typography.labelSmall)
+                                Text("Limits: ${item.limitations}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
 
                     2 -> {
                         item {
-                            GroupedSection(title = "Cellular 2G Downgrade & CellIdentity") {
-                                val rf = rfResult
-                                if (rf != null) {
+                            GroupedSection(title = "Searchable Event History & Evidence Export") {
+                                OutlinedTextField(
+                                    value = historyQuery,
+                                    onValueChange = { historyQuery = it },
+                                    label = { Text("Filter history (package, type, classification)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            val matching = if (historyQuery.isBlank()) persistedEvents else eventDao.search(historyQuery.trim())
+                                            val devLabel = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+                                            val exported = EvidenceReportExporter.exportMarkdown(devLabel, matching)
+                                            val outFile = File(context.filesDir, "atis_evidence_${System.currentTimeMillis()}.md")
+                                            outFile.writeText(exported.markdown)
+                                            withContext(Dispatchers.Main) {
+                                                exportStatus = "Saved ${outFile.name} • SHA-256: ${exported.sha256Hex.take(16)}..."
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text("Export SHA-256 Evidence Report")
+                                }
+                                exportStatus?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                        val filteredHistory = persistedEvents.filter { ev ->
+                            historyQuery.isBlank() ||
+                                ev.detail.contains(historyQuery, ignoreCase = true) ||
+                                (ev.packageName?.contains(historyQuery, ignoreCase = true) == true) ||
+                                ev.classification.contains(historyQuery, ignoreCase = true)
+                        }
+                        items(filteredHistory, key = { it.id }) { ev ->
+                            GroupedSection(title = "${ev.eventType} • ${ev.classification}") {
+                                Text(ev.detail, style = MaterialTheme.typography.bodySmall)
+                                Text("Source: ${ev.evidenceSource} • Pkg: ${ev.packageName ?: "unattributed"}", style = MaterialTheme.typography.labelSmall)
+                                Text("Limits: ${ev.limitations}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+
+                    3 -> {
+                        item {
+                            GroupedSection(title = "RF & GNSS Integrity") {
+                                rfResult?.let { rf ->
                                     KeyValueRow("Network Generation", rf.networkGeneration)
                                     KeyValueRow("2G Downgrade Alert", if (rf.downgradedTo2G) "DETECTED" else "None")
                                     KeyValueRow("CellIdentity Jump", if (rf.cellIdentityJump) "DETECTED" else "None")
@@ -279,13 +421,38 @@ fun SentinelHomeScreen() {
                             }
                         }
                         item {
-                            GroupedSection(title = "GNSS Spoofing & Mock Provider Check") {
+                            GroupedSection(title = "App Identity Verification (${appIdentities.size} user apps)") {
                                 Text(
-                                    "Monitors Location.isMock(), GnssMeasurementsEvent AGC vs C/N0 flatness, and GnssClock discontinuity jumps.",
-                                    style = MaterialTheme.typography.bodySmall
+                                    "Note: A valid signature or familiar package identity is useful evidence, not proof that an app is harmless.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Button(onClick = { scope.launch { runFullScan() } }) {
-                                    Text("Re-check RF & GNSS")
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedTextField(
+                                    value = appQuery,
+                                    onValueChange = { appQuery = it },
+                                    label = { Text("Search package, label, or installer") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        val filteredApps = appIdentities.filter { a ->
+                            appQuery.isBlank() ||
+                                a.packageName.contains(appQuery, ignoreCase = true) ||
+                                a.appLabel.contains(appQuery, ignoreCase = true) ||
+                                (a.installerPackage?.contains(appQuery, ignoreCase = true) == true)
+                        }
+                        items(filteredApps.take(40), key = { it.packageName }) { app ->
+                            GroupedSection(title = "${app.appLabel} (v${app.versionName})") {
+                                KeyValueRow("Package", app.packageName)
+                                KeyValueRow("Installer", app.installerPackage ?: "Unknown / Sideloaded")
+                                KeyValueRow("Signer SHA-256", app.signingCertSha256?.take(23) ?: "Unavailable")
+                                if (app.grantedSensitivePermissions.isNotEmpty()) {
+                                    Text("Sensitive: ${app.grantedSensitivePermissions.joinToString()}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (app.specialAccessGrants.isNotEmpty()) {
+                                    Text("Special Access: ${app.specialAccessGrants.joinToString()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
                         }
@@ -293,31 +460,29 @@ fun SentinelHomeScreen() {
 
                     else -> {
                         item {
-                            GroupedSection(title = "Persistence Vectors (${auditReport?.risks?.size ?: 0})") {
-                                val risks = auditReport?.risks.orEmpty()
-                                if (risks.isEmpty()) {
-                                    Text("No persistence risks flagged.")
-                                } else {
-                                    risks.take(25).forEach { r ->
-                                        Text(
-                                            "[${r.severity}] ${r.category}: ${r.subject}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(r.detail, style = MaterialTheme.typography.bodySmall)
-                                        Spacer(Modifier.height(4.dp))
+                            GroupedSection(title = "Samsung / Android Hardening Guide") {
+                                hardeningItems.forEach { item ->
+                                    Text(item.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Text(item.guidance, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    OutlinedButton(
+                                        onClick = { SystemIntegrityInspector.openSettingsSafely(context, item.settingsAction) }
+                                    ) {
+                                        Text("Open Settings")
                                     }
+                                    Spacer(Modifier.height(6.dp))
                                 }
                             }
                         }
                         item {
-                            val bursts = auditReport?.causalityBursts.orEmpty()
-                            GroupedSection(title = "Post-Sensor TX Causality (${bursts.size})") {
-                                if (bursts.isEmpty()) {
-                                    Text("No post-sensor TX bursts (>=64 KB) observed in the last 15m.")
+                            GroupedSection(title = "Persistence Vectors (${auditReport?.risks?.size ?: 0})") {
+                                val risks = auditReport?.risks.orEmpty()
+                                if (risks.isEmpty()) {
+                                    Text("No persistence risks flagged in accessible APIs.")
                                 } else {
-                                    bursts.forEach { b ->
-                                        Text("${b.packageName}: ${b.detail}", style = MaterialTheme.typography.bodySmall)
+                                    risks.take(25).forEach { r ->
+                                        Text("[${r.severity}] ${r.category}: ${r.subject}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(r.detail, style = MaterialTheme.typography.bodySmall)
+                                        Spacer(Modifier.height(4.dp))
                                     }
                                 }
                             }

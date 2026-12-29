@@ -984,3 +984,11 @@ PENDING DEVICE VERIFY:
 - Created `:app-guard` (`com.omniguard.app`) housing `feature/lockout/*`, `GuardApplication`, `GuardMainActivity`, `GuardMonitorService`, `GuardBootReceiver`, `GuardSyncWorker`, and lockout Room DB & unit tests.
 - Created `:app-sentinel` (`com.omnimonitor.sentinel`) housing `ForensicsTools`, `IsolatedForensicsService`, `ForensicsScreen`, and the Counter-Surveillance Suite: `SensorSurveillanceMonitor` (Camera/Mic/Screen-OFF + Shizuku `dumpsys` attribution), `CallTappingDetector`, `CausalityAndPersistenceAuditor` (UsageEvents -> sensor -> post-session TX bursts, sideloaded/debuggable apps, DeviceAdmin, NotificationListener, VPN, AndroidCAStore user CAs), `RfAndGnssIntegrityMonitor` (`GnssSpoofDetector`, 5G/LTE -> 2G downgrade & `CellIdentity` jump, hardware `KeyAttestation`), `SentinelMainActivity`, and `SentinelDetectorsTest`.
 - Verified `./gradlew :app:assembleDebug :app-guard:assembleDebug :app-sentinel:assembleDebug testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 140. ATIS v1 Implementation in `:app-sentinel`
+- Added 4-state investigative classifier & provenance model (`AtisModelsAndClassifier.kt`: `EXPECTED_CONSISTENT`, `UNUSUAL`, `UNEXPLAINED`, `INSUFFICIENT_EVIDENCE`, plus `ANDROID_LIMITATIONS` honesty list).
+- Added `AppIdentityInspector.kt` (package ID, version, `GET_SIGNING_CERTIFICATES` SHA-256, installer source, granted sensitive permissions, special access grants).
+- Added `SystemIntegrityInspector.kt` (OS/patch, `ro.boot.verifiedbootstate`, Developer Options, USB Debugging, active Admins/Accessibility, and Samsung One UI hardening checklist with safe Settings links).
+- Added Room-backed searchable event timeline (`SentinelDatabase.kt`: `AtisEventEntity`, `AtisEventDao`) and SHA-256-hashed Markdown report exporter (`EvidenceReportExporter.kt`).
+- Upgraded `SentinelMainActivity.kt` into a 5-tab ATIS dashboard (`Status`, `Live`, `History`, `Apps & RF`, `Harden`) and added `AtisEngineTest.kt`.
+- Verified `./gradlew :app:assembleDebug :app-guard:assembleDebug :app-sentinel:assembleDebug testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).

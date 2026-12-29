@@ -1,0 +1,71 @@
+package com.omnimonitor.sentinel
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
+
+@Entity(tableName = "atis_events")
+data class AtisEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampMs: Long,
+    val eventType: String,
+    val packageName: String?,
+    val classification: String,
+    val evidenceSource: String,
+    val detail: String,
+    val limitations: String
+)
+
+@Dao
+interface AtisEventDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(event: AtisEventEntity): Long
+
+    @Query("SELECT * FROM atis_events ORDER BY timestampMs DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 200): Flow<List<AtisEventEntity>>
+
+    @Query(
+        "SELECT * FROM atis_events WHERE " +
+            "detail LIKE '%' || :query || '%' OR " +
+            "IFNULL(packageName, '') LIKE '%' || :query || '%' OR " +
+            "eventType LIKE '%' || :query || '%' OR " +
+            "classification LIKE '%' || :query || '%' " +
+            "ORDER BY timestampMs DESC LIMIT 200"
+    )
+    suspend fun search(query: String): List<AtisEventEntity>
+
+    @Query("DELETE FROM atis_events WHERE timestampMs < :cutoffMs")
+    suspend fun pruneOlderThan(cutoffMs: Long)
+}
+
+@Database(
+    entities = [AtisEventEntity::class],
+    version = 1,
+    exportSchema = false
+)
+abstract class SentinelDatabase : RoomDatabase() {
+    abstract fun atisEventDao(): AtisEventDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: SentinelDatabase? = null
+
+        fun getInstance(context: Context): SentinelDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    SentinelDatabase::class.java,
+                    "omnisentinel_atis.db"
+                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+            }
+        }
+    }
+}
