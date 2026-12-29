@@ -214,6 +214,34 @@ object RfAndGnssIntegrityMonitor {
         return RfIntegrityResult(currentGen, downgradedTo2G, cellJump, summary, severity)
     }
 
+    fun parseRadioLogSilentSms(raw: String): Int {
+        if (raw.isBlank()) return 0
+        return raw.lineSequence().count { line ->
+            val l = line.lowercase()
+            l.contains("short message type 0") ||
+                (l.contains("inboundsmshandler") && l.contains("type 0"))
+        }
+    }
+
+    /**
+     * Checks Android radio logcat buffer (via Shizuku when available) for Silent SMS Type 0 PDUs.
+     * Deduplicates against the last seen radio log digest so repeat scans don't re-alert.
+     */
+    fun checkNewSilentSmsViaShizuku(context: Context): Int {
+        if (!com.omnimonitor.app.core.shizuku.ShizukuShellExecutor.isShizukuAvailable()) return 0
+        val (code, out) = com.omnimonitor.app.core.shizuku.ShizukuShellExecutor.run(
+            "logcat -d -b radio -t 150 | grep -iE 'short message type 0|InboundSmsHandler.*type 0'"
+        )
+        if (code != 0 || out.isBlank()) return 0
+        val hits = parseRadioLogSilentSms(out)
+        if (hits <= 0) return 0
+        val digest = out.trim().hashCode().toString()
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getString("last_silent_sms_digest", null) == digest) return 0
+        prefs.edit().putString("last_silent_sms_digest", digest).apply()
+        return hits
+    }
+
     fun checkHardwareKeyAttestation(): KeyAttestationStatus = runCatching {
         val alias = "omnisentinel_attest_probe"
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

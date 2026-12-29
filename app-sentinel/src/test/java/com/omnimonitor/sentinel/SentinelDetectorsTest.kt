@@ -74,4 +74,15 @@ class SentinelDetectorsTest {
         assertEquals(SurveillanceSeverity.WARNING, isolated.severity)
         assertTrue(isolated.cellSummary.contains("0 neighbor cells"))
     }
+
+    @Test
+    fun silentSmsRadioLogParser_countsTypeZeroIndicators() {
+        val sample = """
+            12-29 22:00:01.100 D/GsmInboundSmsHandler(1234): Received short message type 0, do not display or store
+            12-29 22:00:02.200 D/Telephony(1234): Normal state update
+            12-29 22:05:11.300 D/InboundSmsHandler(1234): handling type 0 pdu
+        """.trimIndent()
+        assertEquals(2, RfAndGnssIntegrityMonitor.parseRadioLogSilentSms(sample))
+        assertEquals(0, RfAndGnssIntegrityMonitor.parseRadioLogSilentSms("Normal log line"))
+    }
 }

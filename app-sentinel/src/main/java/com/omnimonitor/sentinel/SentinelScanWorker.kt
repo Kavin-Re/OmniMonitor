@@ -51,6 +51,20 @@ class SentinelScanWorker(
                     )
                 )
             }
+            val silentSmsHits = RfAndGnssIntegrityMonitor.checkNewSilentSmsViaShizuku(applicationContext)
+            if (silentSmsHits > 0) {
+                eventDao.insert(
+                    AtisEventEntity(
+                        timestampMs = System.currentTimeMillis(),
+                        eventType = "SILENT_SMS",
+                        packageName = null,
+                        classification = AtisClassification.UNUSUAL.label,
+                        evidenceSource = "ShizukuRadioLog",
+                        detail = "Detected $silentSmsHits Type-0 silent SMS indicator(s) in radio log",
+                        limitations = "Some carriers/OTA SIM updates also use Type-0 SMS; correlate with cell transitions."
+                    )
+                )
+            }
             val cutoff = System.currentTimeMillis() - 30L * 24 * 60 * 60_000L
             eventDao.pruneOlderThan(cutoff)
         }
