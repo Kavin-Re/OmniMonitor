@@ -14,6 +14,14 @@ class ForensicsTest {
     }
 
     @Test
+    fun stripTrackingParams_preservesPercentEncodingAndFragment() {
+        val cleaned = ForensicsTools.stripTrackingParams(
+            "https://example.com/search?q=hello%20world&utm_medium=social#top%20section"
+        )
+        assertEquals("https://example.com/search?q=hello%20world#top%20section", cleaned)
+    }
+
+    @Test
     fun stripJpegExifMetadata_removesApp1Segment() {
         // SOI (FF D8) + APP1 (FF E1, len=4, "EX") + EOI (FF D9)
         val jpegWithExif = byteArrayOf(
