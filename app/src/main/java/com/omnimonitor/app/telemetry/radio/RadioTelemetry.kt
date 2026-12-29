@@ -34,9 +34,35 @@ data class RadioSnapshot(
 )
 
 class RadioTelemetry(private val context: Context) {
+    @Volatile
+    private var cachedWifiInfo: android.net.wifi.WifiInfo? = null
+    @Volatile
+    private var callbackRegistered = false
+
+    private fun ensureWifiCallback(cm: ConnectivityManager?) {
+        if (callbackRegistered || cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        callbackRegistered = true
+        runCatching {
+            val req = android.net.NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
+                    (caps.transportInfo as? android.net.wifi.WifiInfo)?.let { cachedWifiInfo = it }
+                }
+
+                override fun onLost(network: android.net.Network) {
+                    cachedWifiInfo = null
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun sample(existingHealth: InternetHealthResult = InternetHealthResult()): RadioSnapshot {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ensureWifiCallback(cm)
         val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
         val transport = when {
             caps == null -> "Offline"
@@ -49,7 +75,11 @@ class RadioTelemetry(private val context: Context) {
 
         val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         @Suppress("DEPRECATION")
-        val wifiInfo = wifiManager?.connectionInfo
+        val wifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            cachedWifiInfo ?: (caps?.transportInfo as? android.net.wifi.WifiInfo) ?: wifiManager?.connectionInfo
+        } else {
+            wifiManager?.connectionInfo
+        }
 
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         val operator = tm?.networkOperatorName?.ifBlank { "Unknown" } ?: "Unknown"
