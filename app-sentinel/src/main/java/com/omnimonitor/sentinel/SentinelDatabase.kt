@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -14,7 +15,10 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "atis_events")
+@Entity(
+    tableName = "atis_events",
+    indices = [Index("timestampMs"), Index("classification")]
+)
 data class AtisEventEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val timestampMs: Long,
@@ -111,6 +115,8 @@ abstract class SentinelDatabase : RoomDatabase() {
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_atis_events_timestampMs` ON `atis_events` (`timestampMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_atis_events_classification` ON `atis_events` (`classification`)")
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `app_baselines` (`packageName` TEXT NOT NULL, `firstSeenMs` INTEGER NOT NULL, `lastSeenMs` INTEGER NOT NULL, `versionCode` INTEGER NOT NULL, `signerSha256` TEXT, `permFingerprint` TEXT NOT NULL, `knownCameraUser` INTEGER NOT NULL, `knownMicUser` INTEGER NOT NULL, `maxObservedTxBytes` INTEGER NOT NULL, `sampleCount` INTEGER NOT NULL, PRIMARY KEY(`packageName`))"
                 )
@@ -122,12 +128,7 @@ abstract class SentinelDatabase : RoomDatabase() {
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `app_baselines` (`packageName` TEXT NOT NULL, `firstSeenMs` INTEGER NOT NULL, `lastSeenMs` INTEGER NOT NULL, `versionCode` INTEGER NOT NULL, `signerSha256` TEXT, `permFingerprint` TEXT NOT NULL, `knownCameraUser` INTEGER NOT NULL, `knownMicUser` INTEGER NOT NULL, `maxObservedTxBytes` INTEGER NOT NULL, `sampleCount` INTEGER NOT NULL, PRIMARY KEY(`packageName`))"
-                )
-                db.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `permission_changes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestampMs` INTEGER NOT NULL, `packageName` TEXT NOT NULL, `changeType` TEXT NOT NULL, `detail` TEXT NOT NULL)"
-                )
+                MIGRATION_1_2.migrate(db)
             }
         }
 
