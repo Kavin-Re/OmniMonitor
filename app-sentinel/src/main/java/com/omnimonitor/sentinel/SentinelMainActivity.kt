@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -31,7 +32,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.core.content.FileProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,7 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
-import com.omnimonitor.app.feature.forensics.ForensicsScreen
+import com.omnimonitor.app.feature.forensics.ForensicsLabSections
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import com.omnimonitor.app.telemetry.forensics.DeepSleepSnapshot
 import com.omnimonitor.app.telemetry.forensics.ForensicsTools
@@ -118,6 +121,33 @@ fun SentinelHomeScreen() {
     var historyQuery by remember { mutableStateOf("") }
     var appQuery by remember { mutableStateOf("") }
     var exportStatus by remember { mutableStateOf<String?>(null) }
+    var pendingExportMarkdown by remember { mutableStateOf<String?>(null) }
+    var pendingExportSha by remember { mutableStateOf<String?>(null) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+
+    val saveReportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        val md = pendingExportMarkdown
+        val sha = pendingExportSha
+        if (uri != null && md != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(md.toByteArray(Charsets.UTF_8))
+                    }
+                }.onSuccess {
+                    withContext(Dispatchers.Main) {
+                        exportStatus = "Saved to selected folder • SHA-256: ${sha?.take(16).orEmpty()}..."
+                    }
+                }.onFailure { e ->
+                    withContext(Dispatchers.Main) {
+                        exportStatus = "Save failed: ${e.message}"
+                    }
+                }
+            }
+        }
+    }
 
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -125,28 +155,31 @@ fun SentinelHomeScreen() {
         }
     }
 
-    // Persist newly observed sensor events with ATIS classification & limitations
-    LaunchedEffect(sensorEvents.size) {
-        val latest = sensorEvents.firstOrNull() ?: return@LaunchedEffect
-        val callActive = CallTappingDetector.scan(context).any { it.severity == SurveillanceSeverity.CRITICAL }
-        val classified = AtisContextCorrelator.classifySensorEvent(
-            event = latest,
-            isCallActive = callActive,
-            foregroundPackage = null,
-            shizukuAvailable = shizukuAttr.shizukuAvailable
-        )
-        withContext(Dispatchers.IO) {
-            eventDao.insert(
-                AtisEventEntity(
-                    timestampMs = classified.timestampMs,
-                    eventType = classified.eventType,
-                    packageName = classified.packageName,
-                    classification = classified.classification.label,
-                    evidenceSource = classified.evidenceSource,
-                    detail = classified.detail,
-                    limitations = classified.limitations
-                )
+    // Persist every newly observed sensor event with ATIS classification & limitations
+    LaunchedEffect(sensorMonitor) {
+        sensorMonitor.newEvents.collect { latest ->
+            val callActive = withContext(Dispatchers.IO) {
+                CallTappingDetector.scan(context).any { it.severity == SurveillanceSeverity.CRITICAL }
+            }
+            val classified = AtisContextCorrelator.classifySensorEvent(
+                event = latest,
+                isCallActive = callActive,
+                foregroundPackage = null,
+                shizukuAvailable = shizukuAttr.shizukuAvailable
             )
+            withContext(Dispatchers.IO) {
+                eventDao.insert(
+                    AtisEventEntity(
+                        timestampMs = classified.timestampMs,
+                        eventType = classified.eventType,
+                        packageName = classified.packageName,
+                        classification = classified.classification.label,
+                        evidenceSource = classified.evidenceSource,
+                        detail = classified.detail,
+                        limitations = classified.limitations
+                    )
+                )
+            }
         }
     }
 
@@ -373,23 +406,68 @@ fun SentinelHomeScreen() {
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Spacer(Modifier.height(8.dp))
-                                Button(
-                                    onClick = {
-                                        scope.launch(Dispatchers.IO) {
-                                            val matching = if (historyQuery.isBlank()) persistedEvents else eventDao.search(historyQuery.trim())
-                                            val devLabel = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
-                                            val exported = EvidenceReportExporter.exportMarkdown(devLabel, matching)
-                                            val outFile = File(context.filesDir, "atis_evidence_${System.currentTimeMillis()}.md")
-                                            outFile.writeText(exported.markdown)
-                                            withContext(Dispatchers.Main) {
-                                                exportStatus = "Saved ${outFile.name} • SHA-256: ${exported.sha256Hex.take(16)}..."
-                                            }
-                                        }
-                                    }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("Export SHA-256 Evidence Report")
+                                    Button(
+                                        onClick = {
+                                            scope.launch(Dispatchers.IO) {
+                                                val matching = if (historyQuery.isBlank()) persistedEvents else eventDao.search(historyQuery.trim())
+                                                val devLabel = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+                                                val exported = EvidenceReportExporter.exportMarkdown(devLabel, matching)
+                                                withContext(Dispatchers.Main) {
+                                                    pendingExportMarkdown = exported.markdown
+                                                    pendingExportSha = exported.sha256Hex
+                                                    saveReportLauncher.launch("atis_evidence_${System.currentTimeMillis()}.md")
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Save Report (.md)")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch(Dispatchers.IO) {
+                                                val matching = if (historyQuery.isBlank()) persistedEvents else eventDao.search(historyQuery.trim())
+                                                val devLabel = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+                                                val exported = EvidenceReportExporter.exportMarkdown(devLabel, matching)
+                                                val dir = File(context.filesDir, "atis_reports").apply { mkdirs() }
+                                                val outFile = File(dir, "atis_evidence_${System.currentTimeMillis()}.md")
+                                                outFile.writeText(exported.markdown)
+                                                val uri = FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.fileprovider",
+                                                    outFile
+                                                )
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/markdown"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    putExtra(Intent.EXTRA_SUBJECT, "ATIS Evidence Report (SHA-256: ${exported.sha256Hex.take(16)})")
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                withContext(Dispatchers.Main) {
+                                                    exportStatus = "Ready to share • SHA-256: ${exported.sha256Hex.take(16)}..."
+                                                    context.startActivity(Intent.createChooser(shareIntent, "Share ATIS Evidence Report"))
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Share Report")
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = { showClearHistoryDialog = true },
+                                    enabled = persistedEvents.isNotEmpty(),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Clear Event History (${persistedEvents.size})")
                                 }
                                 exportStatus?.let {
+                                    Spacer(Modifier.height(4.dp))
                                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
@@ -488,7 +566,7 @@ fun SentinelHomeScreen() {
                             }
                         }
                         item {
-                            ForensicsScreen(
+                            ForensicsLabSections(
                                 cameraStatus = shizukuAttr.cameraClients.firstOrNull() ?: "Monitoring",
                                 micStatus = shizukuAttr.audioClients.firstOrNull() ?: "Monitoring",
                                 deepSleep = deepSleep,
@@ -500,6 +578,29 @@ fun SentinelHomeScreen() {
                     }
                 }
             }
+        }
+        if (showClearHistoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showClearHistoryDialog = false },
+                title = { Text("Clear saved ATIS history?") },
+                text = { Text("This deletes all ${persistedEvents.size} saved sensor and call-check events from this phone. Export a report first if you want to keep a copy.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showClearHistoryDialog = false
+                            scope.launch(Dispatchers.IO) {
+                                eventDao.clearAll()
+                                withContext(Dispatchers.Main) {
+                                    exportStatus = "Saved history cleared."
+                                }
+                            }
+                        }
+                    ) { Text("Clear History") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
+                }
+            )
         }
     }
 }

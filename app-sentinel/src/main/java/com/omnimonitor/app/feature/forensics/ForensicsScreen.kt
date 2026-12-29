@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +43,33 @@ fun ForensicsScreen(
     elfReport: ElfAlignmentReport?,
     isolatedAppsCount: Int
 ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            ForensicsLabSections(
+                cameraStatus = cameraStatus,
+                micStatus = micStatus,
+                deepSleep = deepSleep,
+                exitReasons = exitReasons,
+                elfReport = elfReport,
+                isolatedAppsCount = isolatedAppsCount
+            )
+        }
+    }
+}
+
+@Composable
+fun ForensicsLabSections(
+    cameraStatus: String,
+    micStatus: String,
+    deepSleep: DeepSleepSnapshot,
+    exitReasons: List<ExitReasonEntry>,
+    elfReport: ElfAlignmentReport?,
+    isolatedAppsCount: Int
+) {
     val context = LocalContext.current
     var urlInput by remember { mutableStateOf("https://example.com/page?utm_source=x&fbclid=123&id=42") }
     var cleanedUrl by remember { mutableStateOf("") }
@@ -56,61 +82,54 @@ fun ForensicsScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+    Column(
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Live Hardware & Power Forensics", fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    KeyValueRow("Camera Observer", cameraStatus)
-                    KeyValueRow("Mic Observer", micStatus)
-                    KeyValueRow("Uptime (Awake)", FormatUtils.formatDuration(deepSleep.uptimeMs))
-                    KeyValueRow(
-                        "Deep Sleep",
-                        "${FormatUtils.formatDuration(deepSleep.deepSleepMs)} (${String.format(Locale.US, "%.1f%%", deepSleep.deepSleepPercent)})"
-                    )
-                    KeyValueRow("Apps w/ isolatedProcess", isolatedAppsCount.toString())
-                    elfReport?.let { elf ->
-                        KeyValueRow("APK 16KB ELF Align", "${elf.aligned16KbCount} / ${elf.totalNativeLibs} arm64 .so")
-                    }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("Live Hardware & Power Forensics", fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(6.dp))
+                KeyValueRow("Camera Observer", cameraStatus)
+                KeyValueRow("Mic Observer", micStatus)
+                KeyValueRow("Uptime (Awake)", FormatUtils.formatDuration(deepSleep.uptimeMs))
+                KeyValueRow(
+                    "Deep Sleep",
+                    "${FormatUtils.formatDuration(deepSleep.deepSleepMs)} (${String.format(Locale.US, "%.1f%%", deepSleep.deepSleepPercent)})"
+                )
+                KeyValueRow("Apps w/ isolatedProcess", isolatedAppsCount.toString())
+                elfReport?.let { elf ->
+                    KeyValueRow("APK 16KB ELF Align", "${elf.aligned16KbCount} / ${elf.totalNativeLibs} arm64 .so")
                 }
             }
         }
 
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Privacy Hygiene Tools", fontWeight = FontWeight.SemiBold)
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text("URL with Trackers") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(onClick = { cleanedUrl = ForensicsTools.stripTrackingParams(urlInput) }) {
-                        Text("Strip URL Trackers")
-                    }
-                    if (cleanedUrl.isNotEmpty()) {
-                        Text(cleanedUrl, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                    }
-                    Button(onClick = { imagePicker.launch("image/jpeg") }) {
-                        Text("Strip JPEG EXIF / GPS")
-                    }
-                    exifStatus?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Privacy Hygiene Tools", fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("URL with Trackers") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(onClick = { cleanedUrl = ForensicsTools.stripTrackingParams(urlInput) }) {
+                    Text("Strip URL Trackers")
+                }
+                if (cleanedUrl.isNotEmpty()) {
+                    Text(cleanedUrl, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                }
+                Button(onClick = { imagePicker.launch("image/jpeg") }) {
+                    Text("Strip JPEG EXIF / GPS")
+                }
+                exifStatus?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
 
-        item {
-            Text("ApplicationExitInfo History (${exitReasons.size})", fontWeight = FontWeight.SemiBold)
-        }
-        items(exitReasons) { entry ->
+        Text("ApplicationExitInfo History (${exitReasons.size})", fontWeight = FontWeight.SemiBold)
+        exitReasons.forEach { entry ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     KeyValueRow(entry.processName, entry.reason)
