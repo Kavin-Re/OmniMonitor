@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "atis_events")
@@ -99,7 +101,7 @@ interface AtisBaselineDao {
         AppBaselineEntity::class,
         PermissionChangeEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SentinelDatabase : RoomDatabase() {
@@ -107,6 +109,28 @@ abstract class SentinelDatabase : RoomDatabase() {
     abstract fun baselineDao(): AtisBaselineDao
 
     companion object {
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `app_baselines` (`packageName` TEXT NOT NULL, `firstSeenMs` INTEGER NOT NULL, `lastSeenMs` INTEGER NOT NULL, `versionCode` INTEGER NOT NULL, `signerSha256` TEXT, `permFingerprint` TEXT NOT NULL, `knownCameraUser` INTEGER NOT NULL, `knownMicUser` INTEGER NOT NULL, `maxObservedTxBytes` INTEGER NOT NULL, `sampleCount` INTEGER NOT NULL, PRIMARY KEY(`packageName`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `permission_changes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestampMs` INTEGER NOT NULL, `packageName` TEXT NOT NULL, `changeType` TEXT NOT NULL, `detail` TEXT NOT NULL)"
+                )
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `app_baselines` (`packageName` TEXT NOT NULL, `firstSeenMs` INTEGER NOT NULL, `lastSeenMs` INTEGER NOT NULL, `versionCode` INTEGER NOT NULL, `signerSha256` TEXT, `permFingerprint` TEXT NOT NULL, `knownCameraUser` INTEGER NOT NULL, `knownMicUser` INTEGER NOT NULL, `maxObservedTxBytes` INTEGER NOT NULL, `sampleCount` INTEGER NOT NULL, PRIMARY KEY(`packageName`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `permission_changes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestampMs` INTEGER NOT NULL, `packageName` TEXT NOT NULL, `changeType` TEXT NOT NULL, `detail` TEXT NOT NULL)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: SentinelDatabase? = null
 
@@ -116,7 +140,11 @@ abstract class SentinelDatabase : RoomDatabase() {
                     context.applicationContext,
                     SentinelDatabase::class.java,
                     "omnisentinel_atis.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
