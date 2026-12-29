@@ -17,7 +17,8 @@ data class BatterySnapshot(
     val thermalStatus: String = "Nominal",
     val statusLabel: String = "Unknown",
     val healthLabel: String = "Unknown",
-    val technology: String = "Unknown"
+    val technology: String = "Unknown",
+    val cycleCount: Int? = null
 )
 
 class BatteryTelemetry(private val context: Context) {
@@ -86,6 +87,10 @@ class BatteryTelemetry(private val context: Context) {
             else -> "Elevated"
         }
 
+        val cycleCount = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it >= 0 }
+        } else null
+
         return BatterySnapshot(
             levelPercent = percent,
             temperatureCelsius = tempTenths / 10f,
@@ -96,7 +101,8 @@ class BatteryTelemetry(private val context: Context) {
             thermalStatus = thermal,
             statusLabel = status,
             healthLabel = health,
-            technology = tech
+            technology = tech,
+            cycleCount = cycleCount
         )
     }
 }

@@ -299,6 +299,9 @@ fun BatteryScreen(state: OmniUiState) {
                     KeyValueRow("Power", String.format(Locale.US, "%.2f W", b.powerWatts))
                     KeyValueRow("Thermal Status", b.thermalStatus)
                     KeyValueRow("Health", b.healthLabel)
+                    b.cycleCount?.let { cycles ->
+                        KeyValueRow("Charge Cycles", "$cycles cycles")
+                    }
                     KeyValueRow("Temperature", "${b.temperatureCelsius} °C")
                     KeyValueRow("Voltage", "${b.voltageMv} mV")
                     KeyValueRow("Current", b.currentMicroAmps?.let { "$it µA" } ?: "Unsupported")
