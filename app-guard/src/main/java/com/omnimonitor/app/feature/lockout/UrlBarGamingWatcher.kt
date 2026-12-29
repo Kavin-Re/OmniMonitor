@@ -103,6 +103,8 @@ object UrlBarGamingWatcher {
 
 class UrlBarGamingWatcherService : AccessibilityService() {
     private var lastTamperLogMs: Long = 0L
+    private var lastInterceptedPkg: String? = null
+    private var lastInterceptedAtMs: Long = 0L
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
@@ -112,6 +114,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 .toSet()
         }
         val pkg = event.packageName?.toString() ?: return
+        if (pkg == applicationContext.packageName) return
 
         val isChildDevice = ChildModePolicy.isChildRestricted(
             ParentCommandEngine.getRole(applicationContext),
@@ -189,6 +192,12 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 selfPackage = applicationContext.packageName
             )
         ) {
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (pkg == lastInterceptedPkg && nowMs - lastInterceptedAtMs < 600L) {
+                return
+            }
+            lastInterceptedPkg = pkg
+            lastInterceptedAtMs = nowMs
             val intent = android.content.Intent(this, LockedAppActivity::class.java).apply {
                 flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
                     android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
