@@ -114,4 +114,23 @@ class Batch5GuardTest {
         assertTrue("com.android.calculator2" in active)
         assertTrue("com.android.settings" in active)
     }
+
+    @Test
+    fun urlBarWatcher_coversAdditionalOemAndPrivacyBrowsers() {
+        val miMatch = UrlBarGamingWatcher.inspectUrlText(
+            browserPackage = "com.mi.globalbrowser",
+            text = "https://poki.com/en/g/subway-surfers",
+            elapsedMs = 20_000L
+        )
+        assertNotNull(miMatch)
+        assertEquals("poki.com", miMatch?.matchedDomain)
+
+        val vivaldiMatch = UrlBarGamingWatcher.inspectUrlText(
+            browserPackage = "com.vivaldi.browser",
+            text = "https://youtu.be/dQw4w9WgXcQ",
+            elapsedMs = 21_000L
+        )
+        assertNotNull(vivaldiMatch)
+        assertEquals("youtu.be", vivaldiMatch?.matchedDomain)
+    }
 }

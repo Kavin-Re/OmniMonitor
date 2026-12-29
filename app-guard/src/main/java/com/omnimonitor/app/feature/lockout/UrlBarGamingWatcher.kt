@@ -28,7 +28,13 @@ object UrlBarGamingWatcher {
         "com.microsoft.emmx",
         "com.opera.browser",
         "com.sec.android.app.sbrowser",
-        "com.duckduckgo.mobile.android"
+        "com.sec.android.app.sbrowser.beta",
+        "com.duckduckgo.mobile.android",
+        "com.mi.globalbrowser",
+        "com.android.browser",
+        "com.vivaldi.browser",
+        "com.kiwibrowser.browser",
+        "com.yandex.browser"
     )
 
     private val _lastMatch = MutableStateFlow<UrlMatchObservation?>(null)
@@ -194,9 +200,23 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             return
         }
 
-        if (pkg in UrlBarGamingWatcher.BROWSER_PACKAGES) {
-            val root = rootInActiveWindow ?: return
-            scanNodeForUrl(pkg, root)
+        val activeBrowser = if (pkg in UrlBarGamingWatcher.BROWSER_PACKAGES) {
+            pkg
+        } else {
+            UrlBarGamingWatcher.interactiveWindowPackages.firstOrNull { it in UrlBarGamingWatcher.BROWSER_PACKAGES }
+        }
+        if (activeBrowser != null) {
+            rootInActiveWindow?.let { scanNodeForUrl(activeBrowser, it, depth = 0) }
+            if (activeBrowser != pkg) {
+                runCatching {
+                    windows?.forEach { win ->
+                        val winRoot = win?.root ?: return@forEach
+                        if (winRoot.packageName?.toString() == activeBrowser) {
+                            scanNodeForUrl(activeBrowser, winRoot, depth = 0)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -213,13 +233,16 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         }
     }
 
-    private fun scanNodeForUrl(pkg: String, node: AccessibilityNodeInfo) {
+    private fun scanNodeForUrl(pkg: String, node: AccessibilityNodeInfo, depth: Int = 0) {
+        if (depth > 18) return
         val viewId = node.viewIdResourceName.orEmpty().lowercase()
         if (viewId.contains("url_bar") ||
+            viewId.contains("url_field") ||
             viewId.contains("address") ||
             viewId.contains("omnibox") ||
             viewId.contains("location_bar") ||
-            viewId.contains("search_box")
+            viewId.contains("search_box") ||
+            viewId.contains("toolbar_title")
         ) {
             val matched = UrlBarGamingWatcher.inspectUrlText(pkg, node.text)
                 ?: UrlBarGamingWatcher.inspectUrlText(pkg, node.contentDescription)
@@ -231,8 +254,12 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             }
             return
         }
-        for (i in 0 until node.childCount) {
-            node.getChild(i)?.let { scanNodeForUrl(pkg, it) }
+        val count = node.childCount.coerceAtMost(40)
+        for (i in 0 until count) {
+            val child = node.getChild(i) ?: continue
+            scanNodeForUrl(pkg, child, depth + 1)
+            @Suppress("DEPRECATION")
+            child.recycle()
         }
     }
 
