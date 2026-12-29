@@ -43,6 +43,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -67,9 +68,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
@@ -94,6 +98,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class SentinelMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -161,6 +168,8 @@ fun SentinelHomeScreen() {
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     var selectedQuestion by remember { mutableStateOf<AtisQueryEngine.PresetQuestion?>(null) }
     var qaAnswer by remember { mutableStateOf<String?>(null) }
+    var isScanning by remember { mutableStateOf(false) }
+    var lastScannedMs by remember { mutableStateOf<Long?>(null) }
 
     val saveBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -252,56 +261,76 @@ fun SentinelHomeScreen() {
         }
     }
 
-    suspend fun runFullScan() = withContext(Dispatchers.IO) {
-        val caps = PermissionChecker.inspect(context)
-        val attr = sensorMonitor.refreshShizukuAttribution()
-        val calls = CallTappingDetector.scan(context)
-        val audit = CausalityAndPersistenceAuditor.runAudit(context, sensorMonitor.events.value)
-        val rf = RfAndGnssIntegrityMonitor.inspectCellAndDowngrade(context)
-        val ka = RfAndGnssIntegrityMonitor.checkHardwareKeyAttestation()
-        val sysInt = SystemIntegrityInspector.inspect(context)
-        val guide = SystemIntegrityInspector.buildHardeningChecklist(sysInt)
-        val apps = AppIdentityInspector.inspectInstalledApps(context, includeSystemApps = false)
-        AtisBaselineEngine.syncBaselines(baselineDao, apps)
-        val priv = PrivacyAuditor(context).auditInstalledApps()
-        val ds = ForensicsTools.computeDeepSleep()
-        val exits = ForensicsTools.readExitReasons(context)
-        val elf = ForensicsTools.scanOwnApk16KbAlignment(context)
-        val isoCount = priv.count { it.isolatedServiceCount > 0 }
+    suspend fun runFullScan() {
+        isScanning = true
+        try {
+            withContext(Dispatchers.IO) {
+                val caps = PermissionChecker.inspect(context)
+                val attr = sensorMonitor.refreshShizukuAttribution()
+                val calls = CallTappingDetector.scan(context)
+                val audit = CausalityAndPersistenceAuditor.runAudit(context, sensorMonitor.events.value)
+                val rf = RfAndGnssIntegrityMonitor.inspectCellAndDowngrade(context)
+                val ka = RfAndGnssIntegrityMonitor.checkHardwareKeyAttestation()
+                val sysInt = SystemIntegrityInspector.inspect(context)
+                val guide = SystemIntegrityInspector.buildHardeningChecklist(sysInt)
+                val apps = AppIdentityInspector.inspectInstalledApps(context, includeSystemApps = false)
+                AtisBaselineEngine.syncBaselines(baselineDao, apps)
+                val priv = PrivacyAuditor(context).auditInstalledApps()
+                val ds = ForensicsTools.computeDeepSleep()
+                val exits = ForensicsTools.readExitReasons(context)
+                val elf = ForensicsTools.scanOwnApk16KbAlignment(context)
+                val isoCount = priv.count { it.isolatedServiceCount > 0 }
 
-        calls.forEach { f ->
-            val ev = AtisContextCorrelator.classifyCallFinding(f)
-            eventDao.insert(
-                AtisEventEntity(
-                    timestampMs = ev.timestampMs,
-                    eventType = ev.eventType,
-                    packageName = ev.packageName,
-                    classification = ev.classification.label,
-                    evidenceSource = ev.evidenceSource,
-                    detail = ev.detail,
-                    limitations = ev.limitations
-                )
-            )
-        }
+                calls.forEach { f ->
+                    val ev = AtisContextCorrelator.classifyCallFinding(f)
+                    eventDao.insert(
+                        AtisEventEntity(
+                            timestampMs = ev.timestampMs,
+                            eventType = ev.eventType,
+                            packageName = ev.packageName,
+                            classification = ev.classification.label,
+                            evidenceSource = ev.evidenceSource,
+                            detail = ev.detail,
+                            limitations = ev.limitations
+                        )
+                    )
+                }
 
-        withContext(Dispatchers.Main) {
-            capStatus = caps
-            callFindings = calls
-            auditReport = audit
-            rfResult = rf
-            keyAttest = ka
-            integritySnap = sysInt
-            hardeningItems = guide
-            appIdentities = apps
-            val userAppsWithSensitive = apps.count { it.grantedSensitivePermissions.isNotEmpty() || it.specialAccessGrants.isNotEmpty() }
-            privacySummary = "$userAppsWithSensitive of ${apps.size} user apps hold mic/cam/location"
-            deepSleep = ds
-            exitReasons = exits
-            elfReport = elf
-            isolatedAppsCount = isoCount
-            @Suppress("UNUSED_VARIABLE")
-            val ignored = attr
+                withContext(Dispatchers.Main) {
+                    capStatus = caps
+                    callFindings = calls
+                    auditReport = audit
+                    rfResult = rf
+                    keyAttest = ka
+                    integritySnap = sysInt
+                    hardeningItems = guide
+                    appIdentities = apps
+                    val userAppsWithSensitive = apps.count { it.grantedSensitivePermissions.isNotEmpty() || it.specialAccessGrants.isNotEmpty() }
+                    privacySummary = "$userAppsWithSensitive of ${apps.size} user apps hold mic/cam/location"
+                    deepSleep = ds
+                    exitReasons = exits
+                    elfReport = elf
+                    isolatedAppsCount = isoCount
+                    lastScannedMs = System.currentTimeMillis()
+                    @Suppress("UNUSED_VARIABLE")
+                    val ignored = attr
+                }
+            }
+        } finally {
+            isScanning = false
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                capStatus = PermissionChecker.inspect(context)
+                if (!isScanning) scope.launch { runFullScan() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -366,12 +395,14 @@ fun SentinelHomeScreen() {
                 actions = {
                     OutlinedButton(
                         onClick = { scope.launch { runFullScan() } },
+                        enabled = !isScanning,
                         modifier = Modifier.padding(end = 8.dp)
-                    ) { Text("Scan") }
+                    ) { Text(if (isScanning) "Scanning..." else "Scan") }
                 }
             )
         }
     ) { innerPadding ->
+        val timeFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
         val isWideTablet = LocalConfiguration.current.screenWidthDp >= 600
         val tabIcons = listOf(
             Icons.Rounded.Shield,
@@ -398,6 +429,9 @@ fun SentinelHomeScreen() {
                 }
             }
             Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                if (isScanning) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 if (!isWideTablet) {
                     SegmentedPillTabs(
                         tabs = tabs,
@@ -415,10 +449,11 @@ fun SentinelHomeScreen() {
                     when (selectedTab) {
                         0 -> {
                             item {
+                                val checkedLabel = lastScannedMs?.let { "Checked ${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it))}" } ?: "Checking..."
                                 HeroMetricCard(
                                     title = "ATIS PHONE CHECK",
                                     value = heroSummary.headline,
-                                    subtitle = "Custom certs: ${auditReport?.risks?.count { it.category == "USER_CA_CERT" } ?: 0} • App changes: ${permChanges.size} • Cell: ${rfResult?.networkGeneration ?: "..."}",
+                                    subtitle = "$checkedLabel • Custom certs: ${auditReport?.risks?.count { it.category == "USER_CA_CERT" } ?: 0} • Cell: ${rfResult?.networkGeneration ?: "..."}",
                                     pillText = heroSummary.pillText,
                                     pillTone = postureTone
                                 )
@@ -556,7 +591,7 @@ fun SentinelHomeScreen() {
 
                     1 -> {
                         item {
-                            GroupedSection(title = "ATIS Security Intelligence Q&A (Local Evidence)") {
+                            GroupedSection(title = "Ask About Your Phone") {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     AtisQueryEngine.PresetQuestion.entries.forEach { q ->
                                         FilterChip(
@@ -617,7 +652,7 @@ fun SentinelHomeScreen() {
                                 pillText = item.classification.shortPillLabel,
                                 pillTone = tone,
                                 pillIcon = icon,
-                                contextSummary = item.detail,
+                                contextSummary = "${timeFmt.format(Date(item.timestampMs))} • ${item.detail}",
                                 technicalProof = listOf(
                                     "Classification: ${item.classification.label}",
                                     "App: ${item.packageName ?: "Hidden by Android"}",
@@ -749,7 +784,7 @@ fun SentinelHomeScreen() {
                                 pillText = shortLabel,
                                 pillTone = tone,
                                 pillIcon = icon,
-                                contextSummary = ev.detail,
+                                contextSummary = "${timeFmt.format(Date(ev.timestampMs))} • ${ev.detail}",
                                 technicalProof = listOf(
                                     "Classification: ${ev.classification}",
                                     "App: ${ev.packageName ?: "Hidden by Android"}",
@@ -793,10 +828,10 @@ fun SentinelHomeScreen() {
                             }
                         }
                         item {
-                            GroupedSection(title = "Network Metadata (Local VPN Log: ${firewallState.recentLogs.size})") {
+                            GroupedSection(title = "Blocked & Logged Connections (${firewallState.recentLogs.size})") {
                                 if (firewallState.recentLogs.isEmpty()) {
                                     Text(
-                                        if (firewallState.isActive) "Waiting for DNS/packet events..." else "Enable the Local DNS Sinkhole on Status tab to log DNS/connection metadata.",
+                                        if (firewallState.isActive) "Waiting for network activity..." else "Turn on the Tracker & Spyware DNS Sinkhole on the Status tab to inspect connections.",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 } else {
@@ -858,6 +893,15 @@ fun SentinelHomeScreen() {
                                     app.specialAccessGrants.takeIf { it.isNotEmpty() }?.let { "Special Access: ${it.joinToString()}" }
                                 )
                             )
+                        }
+                        if (filteredApps.size > 40) {
+                            item {
+                                Text(
+                                    "Showing top 40 of ${filteredApps.size} matching apps — use Search above to find any app.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 

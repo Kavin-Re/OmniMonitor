@@ -6,10 +6,10 @@ package com.omnimonitor.sentinel
  */
 object AtisQueryEngine {
     enum class PresetQuestion(val prompt: String) {
-        UNEXPLAINED("Anything suspicious or unexplained?"),
-        CHANGES_24H("What changed in the last 24h?"),
-        SENSITIVE_PERMS("Which apps have mic/camera/special access?"),
-        MIC_CAMERA_WHY("Why did my mic or camera turn on?")
+        UNEXPLAINED("Suspicious activity?"),
+        CHANGES_24H("Last 24h changes?"),
+        SENSITIVE_PERMS("Apps with mic/cam?"),
+        MIC_CAMERA_WHY("Why did mic/cam open?")
     }
 
     fun answer(

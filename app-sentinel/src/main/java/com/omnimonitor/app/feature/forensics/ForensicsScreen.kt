@@ -71,7 +71,7 @@ fun ForensicsLabSections(
     isolatedAppsCount: Int
 ) {
     val context = LocalContext.current
-    var urlInput by remember { mutableStateOf("https://example.com/page?utm_source=x&fbclid=123&id=42") }
+    var urlInput by remember { mutableStateOf("") }
     var cleanedUrl by remember { mutableStateOf("") }
     var exifStatus by remember { mutableStateOf<String?>(null) }
 
@@ -97,9 +97,9 @@ fun ForensicsLabSections(
                     "Deep Sleep",
                     "${FormatUtils.formatDuration(deepSleep.deepSleepMs)} (${String.format(Locale.US, "%.1f%%", deepSleep.deepSleepPercent)})"
                 )
-                KeyValueRow("Apps w/ isolatedProcess", isolatedAppsCount.toString())
+                KeyValueRow("Sandboxed services", "$isolatedAppsCount apps")
                 elfReport?.let { elf ->
-                    KeyValueRow("APK 16KB ELF Align", "${elf.aligned16KbCount} / ${elf.totalNativeLibs} arm64 .so")
+                    KeyValueRow("16KB memory-page ready", "${elf.aligned16KbCount} / ${elf.totalNativeLibs} libraries")
                 }
             }
         }
@@ -110,11 +110,16 @@ fun ForensicsLabSections(
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
-                    label = { Text("URL with Trackers") },
+                    label = { Text("Link to clean") },
+                    placeholder = { Text("Paste a URL to remove tracking tags (utm, fbclid, si...)") },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Button(onClick = { cleanedUrl = ForensicsTools.stripTrackingParams(urlInput) }) {
-                    Text("Strip URL Trackers")
+                Button(
+                    onClick = { cleanedUrl = ForensicsTools.stripTrackingParams(urlInput) },
+                    enabled = urlInput.isNotBlank()
+                ) {
+                    Text("Strip Tracking Tags")
                 }
                 if (cleanedUrl.isNotEmpty()) {
                     Text(cleanedUrl, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
@@ -128,12 +133,22 @@ fun ForensicsLabSections(
             }
         }
 
-        Text("ApplicationExitInfo History (${exitReasons.size})", fontWeight = FontWeight.SemiBold)
+        Text("Recent App Exits (${exitReasons.size})", fontWeight = FontWeight.SemiBold)
         exitReasons.forEach { entry ->
+            val humanReason = when (entry.reason) {
+                "CRASH" -> "App crashed"
+                "NATIVE_CRASH" -> "Native crash"
+                "ANR" -> "Froze (ANR)"
+                "LMK" -> "Closed for low memory"
+                "EXIT_SELF" -> "Closed itself"
+                "USER_STOP" -> "Stopped by user"
+                "SIGNALED" -> "Stopped by OS signal"
+                else -> "System exit (${entry.reason})"
+            }
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    KeyValueRow(entry.processName, entry.reason)
-                    Text("PSS ${entry.pssKb} KB • Importance ${entry.importance}", style = MaterialTheme.typography.bodySmall)
+                    KeyValueRow(entry.processName, humanReason)
+                    Text("Memory: ${entry.pssKb / 1024} MB", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
