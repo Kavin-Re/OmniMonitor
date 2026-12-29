@@ -34,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sensors
@@ -149,7 +148,7 @@ fun SentinelHomeScreen() {
     val permChanges by baselineDao.observeChanges(100).collectAsState(initial = emptyList())
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Status", "Live", "History", "Apps & RF", "Harden")
+    val tabs = listOf("Checkup", "Activity", "Apps & RF", "Harden")
 
     var callFindings by remember { mutableStateOf<List<CallTappingFinding>>(emptyList()) }
     var auditReport by remember { mutableStateOf<PersistenceAuditReport?>(null) }
@@ -166,6 +165,7 @@ fun SentinelHomeScreen() {
     var capStatus by remember { mutableStateOf(PermissionChecker.inspect(context)) }
 
     var historyQuery by remember { mutableStateOf("") }
+    var activityFilter by remember { mutableStateOf("All") }
     var appQuery by remember { mutableStateOf("") }
     var appFilter by remember { mutableStateOf("All") }
     var exportStatus by remember { mutableStateOf<String?>(null) }
@@ -413,7 +413,6 @@ fun SentinelHomeScreen() {
         val tabIcons = listOf(
             Icons.Rounded.Shield,
             Icons.Rounded.Sensors,
-            Icons.Rounded.History,
             Icons.Rounded.Radar,
             Icons.Rounded.Security
         )
@@ -539,7 +538,7 @@ fun SentinelHomeScreen() {
                                         pillText = rfPill,
                                         tone = rfTone,
                                         icon = if (rfTone == StatusTone.GOOD) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
-                                        onClick = { selectedTab = 3 }
+                                        onClick = { selectedTab = 2 }
                                     )
                                     val appTone = when {
                                         userCaCount > 0 -> StatusTone.CRITICAL
@@ -552,7 +551,7 @@ fun SentinelHomeScreen() {
                                         pillText = if (userCaCount > 0) "Check" else if (appRiskCount > 0) "Review" else "OK",
                                         tone = appTone,
                                         icon = if (appTone == StatusTone.GOOD) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
-                                        onClick = { selectedTab = 3 }
+                                        onClick = { selectedTab = 2 }
                                     )
                                     val sysBad = tamperCount > 0 || unlockedBoot
                                     CheckupRow(
@@ -561,7 +560,7 @@ fun SentinelHomeScreen() {
                                         pillText = if (sysBad) "Check" else "OK",
                                         tone = if (sysBad) StatusTone.CRITICAL else StatusTone.GOOD,
                                         icon = if (sysBad) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
-                                        onClick = { selectedTab = 4 }
+                                        onClick = { selectedTab = 3 }
                                     )
                                 }
                             }
@@ -741,18 +740,29 @@ fun SentinelHomeScreen() {
                                 )
                             )
                         }
-                    }
 
-                    2 -> {
                         item {
-                            GroupedSection(title = "Searchable Event History & Evidence Export") {
+                            GroupedSection(title = "Timeline Filter & Evidence Export") {
                                 OutlinedTextField(
                                     value = historyQuery,
                                     onValueChange = { historyQuery = it },
-                                    label = { Text("Filter history (package, type, classification)") },
+                                    label = { Text("Search timeline (app, sensor, status)") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                Spacer(Modifier.height(6.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf("All", "Alerts", "Mic & Cam", "Calls", "Cell & GPS").forEach { mode ->
+                                        FilterChip(
+                                            selected = activityFilter == mode,
+                                            onClick = { activityFilter = mode },
+                                            label = { Text(mode) }
+                                        )
+                                    }
+                                }
                                 Spacer(Modifier.height(8.dp))
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
@@ -835,10 +845,18 @@ fun SentinelHomeScreen() {
                             }
                         }
                         val filteredHistory = persistedEvents.filter { ev ->
-                            historyQuery.isBlank() ||
+                            val matchesQuery = historyQuery.isBlank() ||
                                 ev.detail.contains(historyQuery, ignoreCase = true) ||
                                 (ev.packageName?.contains(historyQuery, ignoreCase = true) == true) ||
                                 ev.classification.contains(historyQuery, ignoreCase = true)
+                            val matchesType = when (activityFilter) {
+                                "Alerts" -> ev.classification == AtisClassification.UNEXPLAINED.label || ev.classification == AtisClassification.UNUSUAL.label
+                                "Mic & Cam" -> ev.eventType == "MICROPHONE" || ev.eventType == "CAMERA" || ev.eventType == "SCREEN_CAPTURE"
+                                "Calls" -> ev.eventType == "CALL_CONTEXT"
+                                "Cell & GPS" -> ev.eventType.startsWith("RF_") || ev.eventType.startsWith("GNSS")
+                                else -> true
+                            }
+                            matchesQuery && matchesType
                         }
                         if (filteredHistory.isEmpty()) {
                             item {
@@ -877,7 +895,7 @@ fun SentinelHomeScreen() {
                         }
                     }
 
-                    3 -> {
+                    2 -> {
                         item {
                             GroupedSection(title = "Cell Tower & GPS Spoof Check") {
                                 rfResult?.let { rf ->
