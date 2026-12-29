@@ -147,6 +147,8 @@ class LocalFirewallVpnService : VpnService() {
         if (dnsOnly) {
             builder.addDnsServer("10.0.0.1")
             builder.addRoute("10.0.0.1", 32)
+            builder.addDnsServer("fd00:1::1")
+            builder.addRoute("fd00:1::1", 128)
             runCatching { builder.addDisallowedApplication(packageName) }
         } else {
             builder.addRoute("0.0.0.0", 0)
@@ -217,6 +219,10 @@ class LocalFirewallVpnService : VpnService() {
                     DnsNxdomainBuilder.buildIpv6NxdomainResponse(buffer, len)?.let { nx ->
                         runCatching { output.write(nx) }
                     }
+                } else if (_state.value.dnsSinkholeMode && log.protocol == "UDP" && log.destPort == 53) {
+                    forwardIpv6DnsQuery(buffer, len)?.let { resp ->
+                        runCatching { output.write(resp) }
+                    }
                 }
                 _state.update { s ->
                     s.copy(recentLogs = (listOf(log) + s.recentLogs).take(100))
@@ -272,6 +278,64 @@ class LocalFirewallVpnService : VpnService() {
         out[24] = ((udpLen ushr 8) and 0xFF).toByte()
         out[25] = (udpLen and 0xFF).toByte()
         System.arraycopy(dnsPayload, 0, out, 28, dnsPayload.size)
+        return out
+    }
+
+    private fun forwardIpv6DnsQuery(packet: ByteArray, length: Int): ByteArray? {
+        if (length < 48) return null
+        val nextHdr = packet[6].toInt() and 0xFF
+        if (nextHdr != 17) return null
+        val dnsPayload = packet.copyOfRange(48, length)
+        return runCatching {
+            java.net.DatagramSocket().use { sock ->
+                protect(sock)
+                sock.soTimeout = 1500
+                val upstream = java.net.InetAddress.getByName("8.8.8.8")
+                sock.send(java.net.DatagramPacket(dnsPayload, dnsPayload.size, upstream, 53))
+                val recvBuf = ByteArray(1500)
+                val recvPkt = java.net.DatagramPacket(recvBuf, recvBuf.size)
+                sock.receive(recvPkt)
+                val respDns = recvBuf.copyOf(recvPkt.length)
+                buildIpv6UdpResponse(packet, respDns)
+            }
+        }.getOrNull()
+    }
+
+    private fun buildIpv6UdpResponse(req: ByteArray, dnsPayload: ByteArray): ByteArray {
+        val udpLen = 8 + dnsPayload.size
+        val out = ByteArray(40 + udpLen)
+        out[0] = 0x60
+        out[4] = ((udpLen ushr 8) and 0xFF).toByte()
+        out[5] = (udpLen and 0xFF).toByte()
+        out[6] = 17 // UDP
+        out[7] = 64 // Hop limit
+        System.arraycopy(req, 24, out, 8, 16) // swap src/dst IPv6
+        System.arraycopy(req, 8, out, 24, 16)
+        out[40] = req[42]; out[41] = req[43] // swap src/dst ports
+        out[42] = req[40]; out[43] = req[41]
+        out[44] = ((udpLen ushr 8) and 0xFF).toByte()
+        out[45] = (udpLen and 0xFF).toByte()
+        System.arraycopy(dnsPayload, 0, out, 48, dnsPayload.size)
+
+        // Mandatory IPv6 UDP checksum (RFC 2460)
+        var sum = 0L
+        for (i in 8 until 40 step 2) {
+            sum += ((out[i].toInt() and 0xFF) shl 8) or (out[i + 1].toInt() and 0xFF)
+        }
+        sum += udpLen.toLong()
+        sum += 17L
+        var idx = 40
+        while (idx + 1 < out.size) {
+            if (idx != 46) {
+                sum += ((out[idx].toInt() and 0xFF) shl 8) or (out[idx + 1].toInt() and 0xFF)
+            }
+            idx += 2
+        }
+        if (idx < out.size) sum += (out[idx].toInt() and 0xFF) shl 8
+        while ((sum ushr 16) != 0L) sum = (sum and 0xFFFF) + (sum ushr 16)
+        val csum = (sum.inv().toInt() and 0xFFFF).let { if (it == 0) 0xFFFF else it }
+        out[46] = ((csum ushr 8) and 0xFF).toByte()
+        out[47] = (csum and 0xFF).toByte()
         return out
     }
 
