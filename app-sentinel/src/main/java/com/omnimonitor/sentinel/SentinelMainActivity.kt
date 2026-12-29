@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.location.GnssMeasurementsEvent
 import android.location.LocationManager
 import android.net.VpnService
@@ -78,6 +79,7 @@ import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.feature.forensics.ForensicsLabSections
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import com.omnimonitor.app.telemetry.forensics.DeepSleepSnapshot
+import com.omnimonitor.app.telemetry.forensics.ExitReasonEntry
 import com.omnimonitor.app.telemetry.forensics.ForensicsTools
 import com.omnimonitor.app.telemetry.privacy.PrivacyAuditor
 import com.omnimonitor.app.ui.components.GroupedSection
@@ -140,6 +142,8 @@ fun SentinelHomeScreen() {
     var appIdentities by remember { mutableStateOf<List<AppIdentityRecord>>(emptyList()) }
     var privacySummary by remember { mutableStateOf("Tap Scan to audit permissions") }
     var deepSleep by remember { mutableStateOf(DeepSleepSnapshot(0L, 0L, 0L, 0f)) }
+    var exitReasons by remember { mutableStateOf<List<ExitReasonEntry>>(emptyList()) }
+    var isolatedAppsCount by remember { mutableIntStateOf(0) }
 
     var historyQuery by remember { mutableStateOf("") }
     var appQuery by remember { mutableStateOf("") }
@@ -231,7 +235,7 @@ fun SentinelHomeScreen() {
             val classified = AtisContextCorrelator.classifySensorEvent(
                 event = latest,
                 isCallActive = callActive,
-                foregroundPackage = null,
+                foregroundPackage = latest.foregroundPackage,
                 shizukuAvailable = shizukuAttr.shizukuAvailable
             )
             withContext(Dispatchers.IO) {
@@ -261,6 +265,12 @@ fun SentinelHomeScreen() {
         val apps = AppIdentityInspector.inspectInstalledApps(context, includeSystemApps = false)
         val priv = PrivacyAuditor(context).auditInstalledApps()
         val ds = ForensicsTools.computeDeepSleep()
+        val exits = ForensicsTools.readExitReasons(context)
+        val isoCount = runCatching {
+            context.packageManager.getInstalledPackages(PackageManager.GET_SERVICES).count { pkg ->
+                pkg.services?.any { (it.flags and ServiceInfo.FLAG_ISOLATED_PROCESS) != 0 } == true
+            }
+        }.getOrDefault(0)
 
         calls.forEach { f ->
             val ev = AtisContextCorrelator.classifyCallFinding(f)
@@ -298,6 +308,8 @@ fun SentinelHomeScreen() {
             val dangerousCount = priv.sumOf { it.dangerousPermissions.size }
             privacySummary = "$dangerousCount sensitive permission grants across ${priv.size} apps"
             deepSleep = ds
+            exitReasons = exits
+            isolatedAppsCount = isoCount
             @Suppress("UNUSED_VARIABLE")
             val ignored = attr
         }
@@ -311,7 +323,7 @@ fun SentinelHomeScreen() {
             AtisContextCorrelator.classifySensorEvent(
                 event = ev,
                 isCallActive = isCallActive,
-                foregroundPackage = null,
+                foregroundPackage = ev.foregroundPackage,
                 shizukuAvailable = shizukuAttr.shizukuAvailable
             )
         }
@@ -809,9 +821,9 @@ fun SentinelHomeScreen() {
                                 cameraStatus = shizukuAttr.cameraClients.firstOrNull() ?: "Monitoring",
                                 micStatus = shizukuAttr.audioClients.firstOrNull() ?: "Monitoring",
                                 deepSleep = deepSleep,
-                                exitReasons = emptyList(),
+                                exitReasons = exitReasons,
                                 elfReport = null,
-                                isolatedAppsCount = 0
+                                isolatedAppsCount = isolatedAppsCount
                             )
                         }
                     }

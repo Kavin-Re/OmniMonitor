@@ -14,6 +14,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
 import com.omnimonitor.app.core.PermissionChecker
+import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import java.security.KeyStore
 
 data class PersistenceRiskItem(
@@ -114,11 +115,11 @@ object CausalityAndPersistenceAuditor {
                 cm?.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
             }
         }.getOrDefault(false).let { vpnUp ->
-            if (vpnUp) {
+            if (vpnUp && !LocalFirewallVpnService.state.value.isActive) {
                 risks += PersistenceRiskItem(
                     category = "ACTIVE_VPN",
                     subject = "NetworkCapabilities.TRANSPORT_VPN",
-                    detail = "An active VPN tunnel is intercepting device traffic",
+                    detail = "Another VPN tunnel (outside ATIS) is intercepting device traffic",
                     severity = SurveillanceSeverity.INFO
                 )
             }

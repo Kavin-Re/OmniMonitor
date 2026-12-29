@@ -1,15 +1,22 @@
 package com.omnimonitor.sentinel
 
 import android.app.KeyguardManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.shizuku.ShizukuShellExecutor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -17,6 +24,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 enum class SurveillanceSeverity { INFO, WARNING, CRITICAL }
 
@@ -26,7 +35,9 @@ data class SensorActivationEvent(
     val detail: String,
     val screenInteractive: Boolean,
     val attributedPackage: String?,
-    val severity: SurveillanceSeverity
+    val severity: SurveillanceSeverity,
+    val foregroundPackage: String? = null,
+    val isClientSilenced: Boolean = false
 )
 
 data class ShizukuAttributionSnapshot(
@@ -58,30 +69,37 @@ class SensorSurveillanceMonitor(private val context: Context) {
     val attribution: StateFlow<ShizukuAttributionSnapshot> = _attribution.asStateFlow()
 
     private var registered = false
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recentMicSessions = ConcurrentHashMap<Pair<Int, Boolean>, Long>()
 
     private val cameraCallback = object : CameraManager.AvailabilityCallback() {
         override fun onCameraUnavailable(cameraId: String) {
             val interactive = powerManager?.isInteractive ?: true
             val keyguardLocked = keyguardManager?.isKeyguardLocked ?: false
-            val attrRaw = if (ShizukuShellExecutor.isShizukuAvailable()) {
-                refreshShizukuAttribution().cameraClients.firstOrNull()
-            } else null
-            val attrPkg = attrRaw?.let { extractPackageName(it) } ?: attrRaw
-            val lockNote = when {
-                !interactive -> " while SCREEN OFF"
-                keyguardLocked -> " on lockscreen (Face Unlock check likely)"
-                else -> ""
-            }
-            recordEvent(
-                SensorActivationEvent(
-                    timestampMs = System.currentTimeMillis(),
-                    sensorType = "CAMERA",
-                    detail = "Camera $cameraId opened$lockNote",
-                    screenInteractive = interactive,
-                    attributedPackage = attrPkg,
-                    severity = if (!interactive) SurveillanceSeverity.CRITICAL else SurveillanceSeverity.INFO
+            val nowMs = System.currentTimeMillis()
+            ioScope.launch {
+                val fgPkg = resolveForegroundPackage(context, nowMs)
+                val attrRaw = if (ShizukuShellExecutor.isShizukuAvailable()) {
+                    refreshShizukuAttribution().cameraClients.firstOrNull()
+                } else null
+                val attrPkg = attrRaw?.let { extractPackageName(it) } ?: attrRaw
+                val lockNote = when {
+                    !interactive -> " while SCREEN OFF"
+                    keyguardLocked -> " on lockscreen (Face Unlock check likely)"
+                    else -> ""
+                }
+                recordEvent(
+                    SensorActivationEvent(
+                        timestampMs = nowMs,
+                        sensorType = "CAMERA",
+                        detail = "Camera $cameraId opened$lockNote",
+                        screenInteractive = interactive,
+                        attributedPackage = attrPkg,
+                        severity = if (!interactive) SurveillanceSeverity.CRITICAL else SurveillanceSeverity.INFO,
+                        foregroundPackage = fgPkg
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -90,24 +108,46 @@ class SensorSurveillanceMonitor(private val context: Context) {
             val active = configs.orEmpty()
             if (active.isEmpty()) return
             val interactive = powerManager?.isInteractive ?: true
-            val attrRaw = if (ShizukuShellExecutor.isShizukuAvailable()) {
-                refreshShizukuAttribution().audioClients.firstOrNull()
-            } else null
-            val attrPkg = attrRaw?.let { extractPackageName(it) } ?: attrRaw
-            active.forEach { cfg ->
-                val srcDesc = humanAudioSourceDescription(cfg.clientAudioSource)
-                val srcCode = audioSourceLabel(cfg.clientAudioSource)
-                recordEvent(
-                    SensorActivationEvent(
-                        timestampMs = System.currentTimeMillis(),
-                        sensorType = "MICROPHONE",
-                        detail = "$srcDesc ($srcCode, session=${cfg.clientAudioSessionId})" +
-                            if (!interactive) " while SCREEN OFF" else "",
-                        screenInteractive = interactive,
-                        attributedPackage = attrPkg,
-                        severity = if (!interactive) SurveillanceSeverity.CRITICAL else SurveillanceSeverity.WARNING
+            val nowMs = System.currentTimeMillis()
+            val toEmit = active.filter { cfg ->
+                val key = cfg.clientAudioSessionId to interactive
+                val prev = recentMicSessions[key]
+                if (prev != null && nowMs - prev < 10_000L) {
+                    false
+                } else {
+                    recentMicSessions[key] = nowMs
+                    true
+                }
+            }
+            if (toEmit.isEmpty()) return
+
+            ioScope.launch {
+                val fgPkg = resolveForegroundPackage(context, nowMs)
+                val attrRaw = if (ShizukuShellExecutor.isShizukuAvailable()) {
+                    refreshShizukuAttribution().audioClients.firstOrNull()
+                } else null
+                val attrPkg = attrRaw?.let { extractPackageName(it) } ?: attrRaw
+                toEmit.forEach { cfg ->
+                    val srcDesc = humanAudioSourceDescription(cfg.clientAudioSource)
+                    val srcCode = audioSourceLabel(cfg.clientAudioSource)
+                    val silenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cfg.isClientSilenced
+                    } else false
+                    val silencedNote = if (silenced) " [silenced by Android]" else ""
+                    recordEvent(
+                        SensorActivationEvent(
+                            timestampMs = nowMs,
+                            sensorType = "MICROPHONE",
+                            detail = "$srcDesc ($srcCode, session=${cfg.clientAudioSessionId})$silencedNote" +
+                                if (!interactive) " while SCREEN OFF" else "",
+                            screenInteractive = interactive,
+                            attributedPackage = attrPkg,
+                            severity = if (!interactive && !silenced) SurveillanceSeverity.CRITICAL else SurveillanceSeverity.WARNING,
+                            foregroundPackage = fgPkg,
+                            isClientSilenced = silenced
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -117,7 +157,7 @@ class SensorSurveillanceMonitor(private val context: Context) {
         registered = true
         runCatching { cameraManager?.registerAvailabilityCallback(cameraCallback, handler) }
         runCatching { audioManager?.registerAudioRecordingCallback(audioCallback, handler) }
-        refreshShizukuAttribution()
+        ioScope.launch { refreshShizukuAttribution() }
     }
 
     fun stop() {
@@ -171,6 +211,28 @@ class SensorSurveillanceMonitor(private val context: Context) {
 
     companion object {
         private val PKG_REGEX = Regex("""(?:package[=:\s]+|Client:\s*|uid=\d+\s+)([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)|\b([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+){1,})""")
+
+        fun resolveForegroundPackage(context: Context, nowMs: Long = System.currentTimeMillis()): String? {
+            if (!PermissionChecker.hasUsageStatsPermission(context)) return null
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+            return runCatching {
+                val events = usm.queryEvents(nowMs - 30_000L, nowMs)
+                val ev = UsageEvents.Event()
+                var latestPkg: String? = null
+                var latestTs = 0L
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(ev)
+                    if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED &&
+                        !ev.packageName.isNullOrBlank() &&
+                        ev.timeStamp >= latestTs
+                    ) {
+                        latestTs = ev.timeStamp
+                        latestPkg = ev.packageName
+                    }
+                }
+                latestPkg
+            }.getOrNull()
+        }
 
         fun extractPackageName(rawLine: String): String? {
             val match = PKG_REGEX.find(rawLine) ?: return null

@@ -12,6 +12,7 @@ import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import android.view.accessibility.AccessibilityManager
 import androidx.core.content.ContextCompat
+import com.omnimonitor.app.core.shizuku.ShizukuShellExecutor
 
 data class CallTappingFinding(
     val timestampMs: Long,
@@ -23,7 +24,8 @@ data class CallTappingFinding(
 
 data class ActiveAudioCaptureInfo(
     val audioSource: Int,
-    val packageName: String?
+    val packageName: String?,
+    val isSilenced: Boolean = false
 )
 
 /**
@@ -54,10 +56,18 @@ object CallTappingDetector {
         val isCallActive = (callState == TelephonyManager.CALL_STATE_OFFHOOK) || inVoip
 
         val defaultDialer = runCatching { telecom?.defaultDialerPackage }.getOrNull()
+        val shizukuAudioPkg = if (ShizukuShellExecutor.isShizukuAvailable()) {
+            val raw = ShizukuShellExecutor.run("dumpsys media.audio_flinger | grep -iE 'package|RecordThread' | head -n 8").second
+            SensorSurveillanceMonitor.parseNonBlankLines(raw)
+                .mapNotNull { SensorSurveillanceMonitor.extractPackageName(it) }
+                .firstOrNull()
+        } else null
+
         val captures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && am != null) {
             runCatching {
                 am.activeRecordingConfigurations.map { cfg ->
-                    ActiveAudioCaptureInfo(cfg.clientAudioSource, null)
+                    val silenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) cfg.isClientSilenced else false
+                    ActiveAudioCaptureInfo(cfg.clientAudioSource, shizukuAudioPkg, isSilenced = silenced)
                 }
             }.getOrDefault(emptyList())
         } else emptyList()
