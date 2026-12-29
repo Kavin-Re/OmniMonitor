@@ -558,7 +558,11 @@ class LockedAppActivity : ComponentActivity() {
                                         Text("Go Home")
                                     }
                                 }
-                                if (com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)) {
+                                val isManagedChild = remember {
+                                    ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
+                                        DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
+                                }
+                                if (!isManagedChild && com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)) {
                                     OutlinedButton(
                                         onClick = {
                                             com.omnimonitor.app.core.security.AppLockGuard.promptBiometricOwnerOnly(
@@ -721,9 +725,10 @@ private fun SegmentedOtpRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    repeat(6) { index ->
-                        val ch = code.getOrNull(index)?.toString() ?: ""
-                        val focused = index == code.length.coerceAtMost(5)
+                    val boxCount = maxOf(6, code.length.coerceAtMost(8))
+                    repeat(boxCount) { index ->
+                        val ch = if (code.getOrNull(index) != null) "•" else ""
+                        val focused = index == code.length.coerceAtMost(boxCount - 1)
                         Surface(
                             modifier = Modifier
                                 .weight(1f)

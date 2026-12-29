@@ -59,9 +59,14 @@ object UrlBarGamingWatcher {
             observedAtElapsedMs = elapsedMs
         ).also { _lastMatch.value = it }
     }
-    fun shouldInterceptPackage(pkg: String, lockedPackages: Set<String>, drillMode: Boolean): Boolean {
+    fun shouldInterceptPackage(
+        pkg: String,
+        lockedPackages: Set<String>,
+        drillMode: Boolean,
+        selfPackage: String = "com.omniguard.app"
+    ): Boolean {
         if (drillMode || pkg !in lockedPackages) return false
-        return !ProtectedPackageGuard.isProtectedStatic(pkg).isProtected
+        return !ProtectedPackageGuard.isProtectedStatic(pkg, selfPackage = selfPackage).isProtected
     }
 
     fun isServiceEnabled(context: android.content.Context): Boolean {

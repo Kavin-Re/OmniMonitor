@@ -3,6 +3,7 @@ package com.omnimonitor.app.feature.lockout
 object ChildModePolicy {
     private val SENSITIVE_SETTINGS_KEYWORDS = listOf(
         "omnimonitor",
+        "omniguard",
         "accessibility",
         "usage access",
         "device admin",
@@ -41,16 +42,17 @@ object ChildModePolicy {
 
     fun isSensitiveSettingsPage(packageName: String, windowText: String): Boolean {
         val lower = windowText.lowercase()
+        val isSelfAppLabel = "omnimonitor" in lower || "omniguard" in lower
         if (packageName == "com.samsung.android.securefolder") return true
         if (packageName in PACKAGE_INSTALLER_PACKAGES) {
-            return "omnimonitor" in lower
+            return isSelfAppLabel
         }
         if (packageName == "com.sec.android.app.launcher") {
-            return "omnimonitor" in lower &&
+            return isSelfAppLabel &&
                 ("uninstall" in lower || "remove" in lower || "app info" in lower || "disable" in lower)
         }
         if (packageName == "com.samsung.android.lool") {
-            return "omnimonitor" in lower && (
+            return isSelfAppLabel && (
                 "sleeping" in lower ||
                     "deep sleeping" in lower ||
                     "battery" in lower ||
@@ -60,7 +62,7 @@ object ChildModePolicy {
                 )
         }
         if (packageName != "com.android.settings") return false
-        if ("omnimonitor" in lower && ("notification" in lower || "notifications" in lower)) {
+        if (isSelfAppLabel && ("notification" in lower || "notifications" in lower)) {
             return false
         }
         return SENSITIVE_SETTINGS_KEYWORDS.any { it in lower }

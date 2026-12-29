@@ -707,14 +707,16 @@ fun LockoutRoute(
                             if (!isChildLocked) {
                                 OutlinedButton(onClick = {
                                     scope.launch {
-                                        if (ParentCommandEngine.hasLocalParentPin(context)) {
+                                        val authRequired = ParentCommandEngine.hasLocalParentPin(context) ||
+                                            withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true }
+                                        if (authRequired) {
                                             val ok = withContext(Dispatchers.IO) {
                                                 TotpVerificationService.verifyWithPinOrTotp(
                                                     context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
                                                 )
                                             }
                                             if (!ok.authorized) {
-                                                statusMessage = "Enter Quick PIN in Guard tab first to unlock all apps."
+                                                statusMessage = "Enter Quick PIN or TOTP in Guard tab first to unlock all apps."
                                                 return@launch
                                             }
                                         }
@@ -1103,6 +1105,17 @@ fun LockoutRoute(
                                     checked = rule.enabled,
                                     onCheckedChange = { on ->
                                         scope.launch {
+                                            if (!on && (ParentCommandEngine.hasLocalParentPin(context) || withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true })) {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    TotpVerificationService.verifyWithPinOrTotp(
+                                                        context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+                                                    )
+                                                }
+                                                if (!ok.authorized) {
+                                                    statusMessage = "Enter Quick PIN or TOTP in Guard tab to disable ${rule.name}."
+                                                    return@launch
+                                                }
+                                            }
                                             withContext(Dispatchers.IO) {
                                                 dao.upsertRule(rule.copy(enabled = on, updatedAtUtc = System.currentTimeMillis()))
                                             }
@@ -1118,6 +1131,17 @@ fun LockoutRoute(
                                     }
                                     OutlinedButton(onClick = {
                                         scope.launch {
+                                            if (ParentCommandEngine.hasLocalParentPin(context) || withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true }) {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    TotpVerificationService.verifyWithPinOrTotp(
+                                                        context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+                                                    )
+                                                }
+                                                if (!ok.authorized) {
+                                                    statusMessage = "Enter Quick PIN or TOTP in Guard tab to delete ${rule.name}."
+                                                    return@launch
+                                                }
+                                            }
                                             withContext(Dispatchers.IO) { dao.deleteCustomRuleWithMembers(rule.ruleId) }
                                             statusMessage = "Deleted rule ${rule.name}."
                                             refreshState()
@@ -1878,13 +1902,28 @@ fun LockoutRoute(
                                             statusMessage = if (ok) "Applied uninstall/SafeBoot/ADB blocks." else "Failed."
                                         }) { Text("Enable Guard") }
                                         OutlinedButton(onClick = {
-                                            DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = false)
-                                            statusMessage = "Released Device Owner restrictions."
+                                            scope.launch {
+                                                val authRequired = ParentCommandEngine.hasLocalParentPin(context) ||
+                                                    withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true }
+                                                if (authRequired) {
+                                                    val ok = withContext(Dispatchers.IO) {
+                                                        TotpVerificationService.verifyWithPinOrTotp(
+                                                            context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+                                                        )
+                                                    }
+                                                    if (!ok.authorized) {
+                                                        statusMessage = "Enter Quick PIN or TOTP in Guard tab to release Device Owner hardening."
+                                                        return@launch
+                                                    }
+                                                }
+                                                DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = false)
+                                                statusMessage = "Released Device Owner restrictions."
+                                            }
                                         }) { Text("Release Hardening") }
                                     }
                                 } else {
                                     Text(
-                                        "Provision once via PC ADB (accounts temporarily removed):\nadb shell dpm set-device-owner com.omnimonitor.app/.feature.lockout.OmniDeviceAdminReceiver",
+                                        "Provision once via PC ADB (accounts temporarily removed):\nadb shell dpm set-device-owner ${context.packageName}/.feature.lockout.OmniDeviceAdminReceiver",
                                         fontFamily = FontFamily.Monospace,
                                         style = MaterialTheme.typography.bodySmall
                                     )
@@ -1972,7 +2011,7 @@ fun ChildSettingsGate(
                     if (DeviceOwnerEnforcer.verifyMasterBreakGlassCode(context, trimmed)) {
                         DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = true)
                         unlocked = true
-                    } else if (trimmed.startsWith("OMNI1:")) {
+                    } else if (trimmed.startsWith("OMNI1|") || trimmed.startsWith("OMNI1:")) {
                         scope.launch {
                             val dao = AppDatabase.getInstance(context).lockDao()
                             val outcome = withContext(Dispatchers.IO) {
