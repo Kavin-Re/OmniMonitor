@@ -516,33 +516,19 @@ fun ToolsTabScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            GroupedSection(title = "Control & Safety") {
-                HubActionRow(
-                    title = "Game Lockout & Focus Guard",
-                    subtitle = "Pooled budgets, TOTP unlock, Family sync & recovery",
-                    icon = Icons.Outlined.Lock,
-                    onClick = { onOpenRoute("lockout") }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            GroupedSection(title = "Workstation & Fleet") {
                 HubActionRow(
                     title = "Devices & Fleet",
-                    subtitle = "Paired phones, remote budgets, Guest Visits & OTA",
+                    subtitle = "4-device workstation, paired peers & telemetry nodes",
                     icon = Icons.Outlined.PhoneAndroid,
                     onClick = { onOpenRoute("devices") }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 HubActionRow(
                     title = "Diagnostics & Active Tools Hub",
-                    subtitle = "Hardware Self-Test, 1Hz HUD, Net C1, Snapshots, APK Export & Hygiene",
+                    subtitle = "Hardware Self-Test, 1Hz HUD, Network Probes, Snapshots & APK Export",
                     icon = Icons.Outlined.Speed,
                     onClick = { onOpenRoute("tools_hub") }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                HubActionRow(
-                    title = "Privacy & Forensics Lab",
-                    subtitle = "${state.cameraStatus} • ${state.micStatus}",
-                    icon = Icons.Outlined.Policy,
-                    onClick = { onOpenRoute("forensics") }
                 )
             }
         }

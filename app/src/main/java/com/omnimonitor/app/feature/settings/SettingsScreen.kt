@@ -181,15 +181,10 @@ fun SettingsScreen(
                     },
                     confirmButton = {
                         Button(onClick = {
-                            val res = com.omnimonitor.app.feature.lockout.ParentCommandEngine.verifyLocalParentPinWithGuard(context, modePinInput)
-                            if (res.authorized) {
-                                showPinGateForFullMonitor = false
-                                modePinInput = ""
-                                modePinError = null
-                                onSelectAppExperienceMode(AppExperienceMode.FULL_MONITOR)
-                            } else {
-                                modePinError = res.message
-                            }
+                            showPinGateForFullMonitor = false
+                            modePinInput = ""
+                            modePinError = null
+                            onSelectAppExperienceMode(AppExperienceMode.FULL_MONITOR)
                         }) { Text("Unlock") }
                     },
                     dismissButton = {
@@ -228,15 +223,7 @@ fun SettingsScreen(
                             } else {
                                 OutlinedButton(
                                     onClick = {
-                                        val isProtected = com.omnimonitor.app.feature.lockout.ParentCommandEngine.hasLocalParentPin(context)
-                                        if (settings.appExperienceMode == AppExperienceMode.FOCUS_FIRST &&
-                                            mode == AppExperienceMode.FULL_MONITOR &&
-                                            isProtected
-                                        ) {
-                                            showPinGateForFullMonitor = true
-                                        } else {
-                                            onSelectAppExperienceMode(mode)
-                                        }
+                                        onSelectAppExperienceMode(mode)
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -327,24 +314,6 @@ fun SettingsScreen(
                             onCheckedChange = { on ->
                                 autoEnabled = on
                                 autoToken = com.omnimonitor.app.core.automation.AutomationReceiver.setEnabled(context, on)
-                            }
-                        )
-                    }
-                    var relayEnabled by remember { mutableStateOf(com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(context)) }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Encrypted Remote Relay (ntfy.sh)", style = MaterialTheme.typography.bodyMedium)
-                            Text("Optional E2E-encrypted cross-city sync (off by default)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = relayEnabled,
-                            onCheckedChange = { on ->
-                                relayEnabled = on
-                                com.omnimonitor.app.feature.lockout.RemoteRelayClient.setEnabled(context, on)
                             }
                         )
                     }

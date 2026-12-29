@@ -63,9 +63,8 @@ import com.omnimonitor.app.core.OmniViewModel
 import com.omnimonitor.app.core.diagnostics.CapabilityState
 import com.omnimonitor.app.feature.dataplan.DataPlanScreen
 import com.omnimonitor.app.feature.dossier.AppDossierScreen
-import com.omnimonitor.app.feature.forensics.ForensicsScreen
+import com.omnimonitor.app.feature.devices.DevicesScreen
 import com.omnimonitor.app.feature.hotspot.HotspotScreen
-import com.omnimonitor.app.feature.lockout.LockoutRoute
 import com.omnimonitor.app.feature.search.CommandPaletteDialog
 import com.omnimonitor.app.feature.settings.SettingsScreen
 import com.omnimonitor.app.feature.timeline.TimelineScreen
@@ -101,16 +100,11 @@ private sealed class TopTab(
     data object Network : TopTab("tab_network", "Network", Icons.Outlined.CellTower, Icons.Filled.CellTower)
     data object Device : TopTab("tab_device", "Device", Icons.Outlined.Devices, Icons.Filled.Devices)
     data object Tools : TopTab("tab_tools", "Tools", Icons.Outlined.Build, Icons.Filled.Build)
-    data object Focus : TopTab("lockout", "Focus", Icons.Outlined.Lock, Icons.Filled.Lock)
-    data object Activity : TopTab("timeline", "Activity", Icons.Outlined.History, Icons.Filled.History)
-    data object AllTools : TopTab("tab_tools", "All Tools", Icons.Outlined.Build, Icons.Filled.Build)
 }
 
 class MainActivity : ComponentActivity() {
     private var pendingRoute by mutableStateOf<String?>(null)
-    private var pendingSyncToken by mutableStateOf<String?>(null)
     private var appUnlockedState by mutableStateOf(true)
-    private var parentSessionUnlockedState by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -121,71 +115,12 @@ class MainActivity : ComponentActivity() {
             !com.omnimonitor.app.core.security.AppLockGuard.isDeviceSecure(this)
         com.omnimonitor.app.core.shortcuts.OmniShortcuts.publish(applicationContext)
         com.omnimonitor.app.core.notifications.OmniNotificationRouter.ensureChannels(applicationContext)
-        if (com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
-                com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext),
-                com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
-            )
-        ) {
-            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.activateChildProtectionDefaults(applicationContext)
-                }
-            }
-        } else if (com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext) ==
-            com.omnimonitor.app.feature.lockout.DeviceRole.ADULT_PARENT &&
-            com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(applicationContext) != null
-        ) {
-            com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.startEnforcementService(applicationContext)
-        }
         pendingRoute = intent?.getStringExtra("navigate_to")
-        pendingSyncToken = com.omnimonitor.app.feature.lockout.ShareLinkUtils.extractTokenFromUri(intent?.data)
         setContent {
             val vm: OmniViewModel = viewModel()
             val rootState by vm.uiState.collectAsStateWithLifecycle()
             val appUnlocked = appUnlockedState
             var lockError by remember { mutableStateOf<String?>(null) }
-            var syncBanner by remember { mutableStateOf<String?>(null) }
-
-            androidx.compose.runtime.LaunchedEffect(pendingSyncToken, appUnlocked) {
-                if (!appUnlocked) return@LaunchedEffect
-                val tok = pendingSyncToken ?: return@LaunchedEffect
-                val trimmedTok = tok.trim()
-                val isAllowedDeepLinkToken = trimmedTok.startsWith("OMNI1|") ||
-                    trimmedTok.startsWith("OMNI_REQ1|") ||
-                    trimmedTok.startsWith("OMNI_STAT1|") ||
-                    trimmedTok.startsWith("OMNI_APPS1|")
-                if (!isAllowedDeepLinkToken) {
-                    syncBanner = "Pairing & TOTP QR codes must be scanned in-app."
-                    pendingSyncToken = null
-                    return@LaunchedEffect
-                }
-                val dao = com.omnimonitor.app.core.database.AppDatabase.getInstance(applicationContext).lockDao()
-                val nowUtc = com.omnimonitor.app.feature.lockout.TrustedTimeClock.now().trustedUtcMs
-                val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler.handleScannedPayload(
-                        applicationContext, dao, tok, nowUtc
-                    )
-                }
-                syncBanner = when (outcome) {
-                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.Paired -> outcome.message
-                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.CommandApplied -> outcome.message
-                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.ChildRequestReceived ->
-                        "Time request: +${outcome.request.requestedMinutes}m (${outcome.request.reason})"
-                    is com.omnimonitor.app.feature.lockout.QrFamilyOutcome.Rejected -> outcome.reason
-                }
-                pendingSyncToken = null
-            }
-
-            if (syncBanner != null) {
-                androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { syncBanner = null },
-                    title = { Text("Family Sync") },
-                    text = { Text(syncBanner!!) },
-                    confirmButton = {
-                        androidx.compose.material3.TextButton(onClick = { syncBanner = null }) { Text("OK") }
-                    }
-                )
-            }
 
             androidx.compose.runtime.LaunchedEffect(appUnlocked) {
                 if (!appUnlocked) {
@@ -230,9 +165,7 @@ class MainActivity : ComponentActivity() {
                     OmniMonitorApp(
                         viewModel = vm,
                         initialRoute = pendingRoute,
-                        onConsumeInitialRoute = { pendingRoute = null },
-                        parentSessionUnlocked = parentSessionUnlockedState,
-                        onParentSessionUnlockedChange = { parentSessionUnlockedState = it }
+                        onConsumeInitialRoute = { pendingRoute = null }
                     )
                 }
             }
@@ -247,7 +180,6 @@ class MainActivity : ComponentActivity() {
             ) {
                 appUnlockedState = false
             }
-            parentSessionUnlockedState = false
         }
     }
 
@@ -255,9 +187,6 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingRoute = intent.getStringExtra("navigate_to")
-        com.omnimonitor.app.feature.lockout.ShareLinkUtils.extractTokenFromUri(intent.data)?.let {
-            pendingSyncToken = it
-        }
     }
 }
 
@@ -266,24 +195,17 @@ class MainActivity : ComponentActivity() {
 fun OmniMonitorApp(
     viewModel: OmniViewModel = viewModel(),
     initialRoute: String? = null,
-    onConsumeInitialRoute: () -> Unit = {},
-    parentSessionUnlocked: Boolean = false,
-    onParentSessionUnlockedChange: (Boolean) -> Unit = {}
+    onConsumeInitialRoute: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val backStack by navController.currentBackStackEntryAsState()
     val currentDestination = backStack?.destination
-    val isFocusFirstNow = uiState.dataPlanSettings.appExperienceMode ==
-        com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
     androidx.compose.runtime.LaunchedEffect(initialRoute, currentDestination) {
         if (currentDestination == null) return@LaunchedEffect
         val route = initialRoute ?: return@LaunchedEffect
         when (route) {
-            "dashboard" -> {
-                val target = if (isFocusFirstNow) TopTab.Focus.route else TopTab.Today.route
-                navController.navigate(target) { launchSingleTop = true }
-            }
+            "dashboard" -> navController.navigate(TopTab.Today.route) { launchSingleTop = true }
             "mark_moment" -> {
                 viewModel.addTimelineNote("Marked Moment (Shortcut)")
                 navController.navigate("timeline") { launchSingleTop = true }
@@ -309,45 +231,10 @@ fun OmniMonitorApp(
         onConsumeInitialRoute()
     }
     val currentRoute = currentDestination?.route ?: TopTab.Today.route
-
     val context = androidx.compose.ui.platform.LocalContext.current
-    var initialChildRestricted by remember {
-        mutableStateOf(
-            com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
-                com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(context),
-                com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(context)
-            )
-        )
-    }
-    androidx.compose.runtime.DisposableEffect(context) {
-        val prefs = context.getSharedPreferences("omnimonitor_parent_child", android.content.Context.MODE_PRIVATE)
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "role") {
-                initialChildRestricted = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
-                    com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(context),
-                    com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(context)
-                )
-            }
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-    if (initialChildRestricted && !parentSessionUnlocked) {
-        com.omnimonitor.app.feature.lockout.ChildMySpaceScreen(
-            settings = uiState.dataPlanSettings,
-            onSelectThemeMode = viewModel::setThemeMode,
-            onToggleDynamicColor = viewModel::setUseDynamicColor,
-            onParentUnlocked = { onParentSessionUnlockedChange(true) }
-        )
-        return
-    }
 
     if (!uiState.dataPlanSettings.onboardingCompleted) {
         WelcomeIntentGate(
-            onChooseFocusShared = {
-                viewModel.setAppExperienceMode(com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST)
-                viewModel.setOnboardingCompleted(true)
-            },
             onChooseFullMonitor = {
                 viewModel.setAppExperienceMode(com.omnimonitor.app.core.datastore.AppExperienceMode.FULL_MONITOR)
                 viewModel.setOnboardingCompleted(true)
@@ -357,33 +244,8 @@ fun OmniMonitorApp(
         return
     }
 
-    val isFocusFirst = uiState.dataPlanSettings.appExperienceMode ==
-        com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
-    val initialStartRoute = remember {
-        if (com.omnimonitor.app.core.datastore.DataPlanPreferences.getAppExperienceModeSync(context) ==
-            com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
-        ) {
-            TopTab.Focus.route
-        } else {
-            TopTab.Today.route
-        }
-    }
-    var previousFocusFirst by remember { mutableStateOf(isFocusFirst) }
-    androidx.compose.runtime.LaunchedEffect(isFocusFirst) {
-        if (previousFocusFirst != isFocusFirst) {
-            previousFocusFirst = isFocusFirst
-            val targetRoot = if (isFocusFirst) TopTab.Focus.route else TopTab.Today.route
-            navController.navigate(targetRoot) {
-                popUpTo(0) { inclusive = true }
-                launchSingleTop = true
-            }
-        }
-    }
-    val topTabs = if (isFocusFirst) {
-        listOf(TopTab.Focus, TopTab.Activity, TopTab.AllTools)
-    } else {
-        listOf(TopTab.Today, TopTab.Network, TopTab.Device, TopTab.Tools)
-    }
+    val initialStartRoute = TopTab.Today.route
+    val topTabs = listOf(TopTab.Today, TopTab.Network, TopTab.Device, TopTab.Tools)
     val isTopTab = topTabs.any { it.route == currentRoute }
     val activeCategory = MonitorCategory.entries.firstOrNull { it.route == currentRoute }
     val missingAccessCount = uiState.apiDiagnostics.count { it.state == CapabilityState.NEEDS_ACCESS }
@@ -429,12 +291,10 @@ fun OmniMonitorApp(
         TopTab.Today.route -> "OmniMonitor • Today"
         TopTab.Network.route -> "Network & Data"
         TopTab.Device.route -> "Device & Health"
-        TopTab.Tools.route -> if (isFocusFirst) "All Tools" else "Tools & Lab"
-        TopTab.Focus.route -> "Focus & Shared Mode"
-        "timeline" -> if (isFocusFirst) "Activity" else "Between X & Y"
+        TopTab.Tools.route -> "Tools & Lab"
+        "timeline" -> "Between X & Y"
         "hotspot" -> "Hotspot & Tethering"
         "dataplan" -> "Data Plans"
-        "forensics" -> "Privacy & Forensics"
         "devices" -> "Devices & Fleet"
         "settings" -> "Settings & Diagnostics"
         else -> activeCategory?.title ?: "OmniMonitor"
@@ -625,44 +485,24 @@ fun OmniMonitorApp(
                     onSavePlan = viewModel::saveDataPlan
                 )
             }
-            composable("forensics") {
-                ForensicsScreen(
-                    cameraStatus = uiState.cameraStatus,
-                    micStatus = uiState.micStatus,
-                    deepSleep = uiState.deepSleep,
-                    exitReasons = uiState.exitReasons,
-                    elfReport = uiState.elfReport,
-                    isolatedAppsCount = uiState.privacyReports.count { it.isolatedServiceCount > 0 }
-                )
-            }
             composable("settings") {
-                com.omnimonitor.app.feature.lockout.ChildSettingsGate {
-                    SettingsScreen(
-                        diagnostics = uiState.apiDiagnostics,
-                        failures = uiState.activeFailures,
-                        coverage = uiState.coverageLedger,
-                        bootSessions = uiState.bootSessions,
-                        settings = uiState.dataPlanSettings,
-                        shizuku = uiState.shizukuStatus,
-                        webCompanion = uiState.webCompanion,
-                        onToggleNotificationTitles = viewModel::setStoreNotificationTitles,
-                        onToggleWebCompanion = viewModel::toggleWebCompanion,
-                        onSelectThemeMode = viewModel::setThemeMode,
-                        onToggleDynamicColor = viewModel::setUseDynamicColor,
-                        onSelectAppExperienceMode = viewModel::setAppExperienceMode
-                    )
-                }
-            }
-            composable("lockout") {
-                LockoutRoute(
-                    usageAccessGranted = uiState.apiDiagnostics.any {
-                        it.name.contains("Usage", ignoreCase = true) && it.state == CapabilityState.AVAILABLE
-                    },
-                    onOpenDevices = { navController.navigate("devices") }
+                SettingsScreen(
+                    diagnostics = uiState.apiDiagnostics,
+                    failures = uiState.activeFailures,
+                    coverage = uiState.coverageLedger,
+                    bootSessions = uiState.bootSessions,
+                    settings = uiState.dataPlanSettings,
+                    shizuku = uiState.shizukuStatus,
+                    webCompanion = uiState.webCompanion,
+                    onToggleNotificationTitles = viewModel::setStoreNotificationTitles,
+                    onToggleWebCompanion = viewModel::toggleWebCompanion,
+                    onSelectThemeMode = viewModel::setThemeMode,
+                    onToggleDynamicColor = viewModel::setUseDynamicColor,
+                    onSelectAppExperienceMode = viewModel::setAppExperienceMode
                 )
             }
             composable("devices") {
-                com.omnimonitor.app.feature.lockout.DevicesScreen()
+                DevicesScreen()
             }
             composable("tools_hub") {
                 com.omnimonitor.app.core.diagnostics.DiagnosticsHubScreen(
@@ -742,7 +582,6 @@ fun OmniMonitorApp(
 
 @Composable
 private fun WelcomeIntentGate(
-    onChooseFocusShared: () -> Unit,
     onChooseFullMonitor: () -> Unit,
     onSkip: () -> Unit
 ) {
@@ -764,14 +603,14 @@ private fun WelcomeIntentGate(
             )
             androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
             Text(
-                text = "Zero-cloud device intelligence, telemetry & workstation. You can switch modes anytime in Settings.",
+                text = "Zero-cloud device intelligence, telemetry & 4-device workstation.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             androidx.compose.foundation.layout.Spacer(Modifier.height(24.dp))
-            com.omnimonitor.app.ui.components.GroupedSection(title = "Full Device Monitor (Recommended)") {
+            com.omnimonitor.app.ui.components.GroupedSection(title = "Full Device Monitor") {
                 Text(
-                    text = "All telemetry tabs upfront: Today, Network, Device, and Tools — including optional Focus Guard.",
+                    text = "All telemetry tabs upfront: Today, Network, Device, and Tools.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -779,21 +618,7 @@ private fun WelcomeIntentGate(
                     onClick = onChooseFullMonitor,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Use Full Device Monitor")
-                }
-            }
-            androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
-            com.omnimonitor.app.ui.components.GroupedSection(title = "Focus & Shared Phone") {
-                Text(
-                    text = "Calm 3-tab shell: Focus Guard, Activity, and All Tools. Great for shared phones, YouTube/Spotify quotas, and Night Quiet.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                androidx.compose.material3.OutlinedButton(
-                    onClick = onChooseFocusShared,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Use Focus & Shared Mode")
+                    Text("Start Full Device Monitor")
                 }
             }
             androidx.compose.foundation.layout.Spacer(Modifier.height(16.dp))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.provider.Settings
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.BootSessionEntity
+import com.omnimonitor.app.core.database.entity.CollectorCoverageEntity
 import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
 import com.omnimonitor.app.core.database.entity.MonitoringSessionEntity
 import com.omnimonitor.app.core.timeline.TimeUtils
@@ -32,13 +33,25 @@ class TelemetryIngestion(
     }
 
     suspend fun recordCoverage(collectorName: String, status: String, detail: String) {
+        val now = TimeUtils.nowUtcMs()
+        val isOk = status.equals("OK", ignoreCase = true) || status.equals("ACTIVE", ignoreCase = true)
         db.sprint0Dao().insertCoverage(
             CoverageLedgerEntity(
-                timestampUtc = TimeUtils.nowUtcMs(),
+                timestampUtc = now,
                 bootId = TimeUtils.bootId(),
                 collectorName = collectorName,
                 status = status,
                 detail = detail
+            )
+        )
+        db.sprint0Dao().upsertCollectorCoverage(
+            CollectorCoverageEntity(
+                collectorName = collectorName,
+                lastRunUtc = now,
+                lastSuccessUtc = if (isOk) now else null,
+                failureCount = if (isOk) 0 else 1,
+                status = status,
+                lastError = if (isOk) null else detail
             )
         )
     }

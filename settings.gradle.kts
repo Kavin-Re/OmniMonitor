@@ -21,4 +21,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "OmniMonitor"
+include(":core-common")
 include(":app")
+include(":app-guard")
+include(":app-sentinel")

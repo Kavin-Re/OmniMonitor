@@ -12,22 +12,12 @@ import com.omnimonitor.app.MainActivity
  */
 object OmniShortcuts {
     fun publish(context: Context) {
-        val isRestricted = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
-            com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(context),
-            com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(context)
+        val shortcuts = listOf(
+            build(context, "sc_devices", "Devices & Fleet", "4-device workstation & mesh peers", "devices", android.R.drawable.ic_menu_manage),
+            build(context, "sc_mark", "Mark Moment", "Drop timestamped note in Timeline", "mark_moment", android.R.drawable.ic_menu_edit),
+            build(context, "sc_timeline", "Between X & Y", "Inspect recent phone activity", "timeline", android.R.drawable.ic_menu_recent_history),
+            build(context, "sc_net", "Network Health", "DNS, TCP & signal probe", "radio", android.R.drawable.ic_menu_compass)
         )
-        val shortcuts = if (isRestricted) {
-            listOf(
-                build(context, "sc_myspace", "My Space", "Daily rhythm & time plan", "dashboard", android.R.drawable.ic_menu_today)
-            )
-        } else {
-            listOf(
-                build(context, "sc_focus", "Start Focus Guard", "Open Focus Pool & presets", "lockout", android.R.drawable.ic_lock_lock),
-                build(context, "sc_mark", "Mark Moment", "Drop timestamped note in Timeline", "mark_moment", android.R.drawable.ic_menu_edit),
-                build(context, "sc_timeline", "Between X & Y", "Inspect recent phone activity", "timeline", android.R.drawable.ic_menu_recent_history),
-                build(context, "sc_net", "Network Health", "DNS, TCP & signal probe", "radio", android.R.drawable.ic_menu_compass)
-            )
-        }
         runCatching { ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts) }
     }
 

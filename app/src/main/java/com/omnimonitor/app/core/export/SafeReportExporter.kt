@@ -1,9 +1,17 @@
 package com.omnimonitor.app.core.export
 
 import com.omnimonitor.app.core.database.entity.DeviceEventEntity
-import com.omnimonitor.app.feature.lockout.PartnerDigestExporter
 
 object SafeReportExporter {
+    private fun neutralizeCsvCell(raw: String): String {
+        val sanitized = raw.replace("\r", " ").replace("\n", " ")
+        val guarded = if (sanitized.firstOrNull() in setOf('=', '+', '-', '@', '\t', '\r')) {
+            "'$sanitized"
+        } else {
+            sanitized
+        }
+        return "\"${guarded.replace("\"", "\"\"")}\""
+    }
     fun escapeHtml(raw: String): String {
         val sb = StringBuilder(raw.length)
         for (ch in raw) {
@@ -63,9 +71,9 @@ object SafeReportExporter {
             sb.appendLine(
                 listOf(
                     e.timestampUtc.toString(),
-                    PartnerDigestExporter.neutralizeCsvCell(e.eventType),
-                    PartnerDigestExporter.neutralizeCsvCell(e.source),
-                    PartnerDigestExporter.neutralizeCsvCell(e.summary)
+                    neutralizeCsvCell(e.eventType),
+                    neutralizeCsvCell(e.source),
+                    neutralizeCsvCell(e.summary)
                 ).joinToString(",")
             )
         }

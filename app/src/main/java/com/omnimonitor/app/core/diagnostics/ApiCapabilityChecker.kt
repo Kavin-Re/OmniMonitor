@@ -11,20 +11,6 @@ import android.os.Process
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.shizuku.ShizukuBridge
 
-enum class CapabilityState {
-    AVAILABLE,
-    NEEDS_ACCESS,
-    RESTRICTED,
-    UNAVAILABLE
-}
-
-data class ApiDiagnosticItem(
-    val name: String,
-    val category: String,
-    val state: CapabilityState,
-    val detail: String
-)
-
 object ApiCapabilityChecker {
     fun runDiagnostics(context: Context): List<ApiDiagnosticItem> {
         val caps = PermissionChecker.inspect(context)

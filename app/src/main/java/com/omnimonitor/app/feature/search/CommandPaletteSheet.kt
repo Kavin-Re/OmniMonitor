@@ -59,18 +59,17 @@ object CommandPaletteSearch {
         PaletteResult("hub_timeline", "Between X & Y Inspector", "Unified phone activity replay", "timeline"),
         PaletteResult("hub_hotspot", "Hotspot & Tethering", "AP state vs UID_TETHERING accounting", "hotspot"),
         PaletteResult("hub_dataplan", "Data Plans & Quotas", "Billing cycle & 80%/100% alerts", "dataplan"),
-        PaletteResult("hub_forensics", "Privacy & Forensics Lab", "Cam/Mic, Deep Sleep, ExitInfo, EXIF/URL, 16KB ELF", "forensics"),
-        PaletteResult("hub_tools", "Diagnostics & Active Tools Hub", "Self-test, HUD, Net C1, Snapshots, APK Export", "tools_hub"),
-        PaletteResult("hub_lockout", "Game Lockout & Focus Guard", "Pooled budgets, TOTP, Family sync", "lockout"),
+        PaletteResult("hub_devices", "Devices & Fleet Hub", "4-device workstation & mesh peers", "devices"),
+        PaletteResult("hub_tools", "Diagnostics & Active Tools Hub", "Self-test, HUD, Network Probes, Snapshots, APK Export", "tools_hub"),
         PaletteResult("hub_settings", "Settings & API Diagnostics", "Theme, Capabilities, Shizuku, Encrypted Backup", "settings")
     )
 
     private val quickVerbs = listOf(
         PaletteResult(
-            id = "verb_focus",
-            title = "Start Focus / Game Guard",
-            subtitle = "Jump to 1-tap focus presets & pooled game limits",
-            targetRoute = "lockout",
+            id = "verb_devices",
+            title = "Open Devices & Fleet",
+            subtitle = "Inspect workstation nodes & paired mesh peers",
+            targetRoute = "devices",
             pinnable = false,
             badge = "ACTION"
         ),

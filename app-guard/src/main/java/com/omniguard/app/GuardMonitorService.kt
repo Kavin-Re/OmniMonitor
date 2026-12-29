@@ -1,0 +1,123 @@
+package com.omniguard.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
+import com.omnimonitor.app.feature.lockout.WifiP2pSyncManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+class GuardMonitorService : Service() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var tickJob: Job? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        _isRunning.value = true
+        ensureChannel()
+        ServiceCompat.startForeground(
+            this,
+            NOTIF_ID,
+            buildNotification(),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                0
+            }
+        )
+        startLoop()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_END_ADULT_SESSION -> {
+                serviceScope.launch {
+                    SharedAppSessionManager.endAdultSession(applicationContext)
+                    GameLockoutCoordinator.tickEnforcement(applicationContext)
+                }
+            }
+            ACTION_FLUSH_P2P -> {
+                serviceScope.launch {
+                    GameLockoutCoordinator.tickEnforcement(applicationContext)
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun startLoop() {
+        if (tickJob?.isActive == true) return
+        tickJob = serviceScope.launch {
+            while (isActive) {
+                runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
+                delay(1_500L)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        _isRunning.value = false
+        tickJob?.cancel()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "OmniGuard Focus Monitor", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val pi = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, GuardMainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle("OmniGuard Active")
+            .setContentText("Monitoring focus pool & shared sessions")
+            .setOngoing(true)
+            .setContentIntent(pi)
+            .build()
+    }
+
+    companion object {
+        const val ACTION_FLUSH_P2P = "com.omniguard.app.ACTION_FLUSH_P2P"
+        const val ACTION_END_ADULT_SESSION = "com.omniguard.app.ACTION_END_ADULT_SESSION"
+        private const val CHANNEL_ID = "omniguard_monitor"
+        private const val NOTIF_ID = 4101
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    }
+}

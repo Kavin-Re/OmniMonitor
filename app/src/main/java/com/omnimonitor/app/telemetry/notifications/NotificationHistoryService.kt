@@ -33,14 +33,6 @@ object NotificationHistoryStore {
     }
 }
 
-object NotificationSnoozeRegistry {
-    @Volatile
-    var snoozedPackages: Set<String> = emptySet()
-
-    @Volatile
-    var snoozeDurationMs: Long = 3_600_000L
-}
-
 class NotificationHistoryService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs by lazy { DataPlanPreferences(applicationContext) }

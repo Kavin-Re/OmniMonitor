@@ -13,10 +13,6 @@ import com.omnimonitor.app.MainActivity
 import com.omnimonitor.app.R
 import com.omnimonitor.app.core.FormatUtils
 import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
-import com.omnimonitor.app.feature.lockout.LockPolicyEngine
-import com.omnimonitor.app.feature.lockout.ParentCommandEngine
-import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import com.omnimonitor.app.telemetry.battery.BatteryTelemetry
 import com.omnimonitor.app.telemetry.network.NetworkTelemetry
 import com.omnimonitor.app.telemetry.screentime.ScreenTimeTelemetry
@@ -66,19 +62,9 @@ class OmniWidgetProvider : AppWidgetProvider() {
                     val screen = ScreenTimeTelemetry(appCtx).collectLast24Hours()
 
                     val focusSummary = runCatching {
-                        val dao = AppDatabase.getInstance(appCtx).lockDao()
-                        val rule = dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
-                        if (rule == null || !rule.enabled) {
-                            "Focus Pool: Paused"
-                        } else {
-                            val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                            val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
-                            val used = dao.getPoolUsage(rule.ruleId, cycleKey)?.usedMs ?: 0L
-                            val graceMs = ParentCommandEngine.getHolidayGraceMinutes(appCtx) * 60_000L
-                            val leftMin = (((rule.dailyBudgetMs + graceMs) - used).coerceAtLeast(0L)) / 60_000L
-                            "Focus Pool: ${leftMin}m left today"
-                        }
-                    }.getOrDefault("Focus Pool: Ready")
+                        val peers = AppDatabase.getInstance(appCtx).meshDao().getAllPeers().size
+                        "Workstation: $peers peer(s)"
+                    }.getOrDefault("Workstation: Ready")
 
                     val launchIntent = PendingIntent.getActivity(
                         appCtx,

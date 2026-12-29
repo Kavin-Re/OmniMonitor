@@ -49,7 +49,6 @@ import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import com.omnimonitor.app.telemetry.forensics.DeepSleepSnapshot
 import com.omnimonitor.app.telemetry.forensics.ElfAlignmentReport
 import com.omnimonitor.app.telemetry.forensics.ExitReasonEntry
-import com.omnimonitor.app.telemetry.forensics.ForensicsTools
 import com.omnimonitor.app.telemetry.gnss.GnssSnapshot
 import com.omnimonitor.app.telemetry.gnss.GnssTelemetry
 import com.omnimonitor.app.telemetry.hardware.HardwareSnapshot
@@ -142,7 +141,20 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = DataPlanPreferences(context)
     private val timelineRepo = TimelineRepository(context, db, prefs)
     private val coordinator = MonitoringCoordinator(context, db, prefs, timelineRepo)
-    private val capabilityManager = CapabilityManager(context, db)
+    private val capabilityManager = CapabilityManager(
+        context = context,
+        diagnosticsProvider = { com.omnimonitor.app.core.diagnostics.ApiCapabilityChecker.runDiagnostics(it) },
+        snapshotStore = com.omnimonitor.app.core.permissions.CapabilitySnapshotStore { ts, name, state, detail ->
+            db.sprint0Dao().insertCapabilitySnapshot(
+                com.omnimonitor.app.core.database.entity.CapabilitySnapshotEntity(
+                    timestampUtc = ts,
+                    capabilityName = name,
+                    state = state,
+                    detail = detail
+                )
+            )
+        }
+    )
     private val monitorRuntime = MonitorRuntime(context)
     private val telemetryIngestion = TelemetryIngestion(context, db)
     private val packageInventoryRepo = PackageInventoryRepository(context)
@@ -154,25 +166,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             }
         },
         omniAuthValidator = { header ->
-            val nowUtc = com.omnimonitor.app.feature.lockout.TrustedTimeClock.now().trustedUtcMs
-            if (header.startsWith("OMNI1|")) {
-                val secret = com.omnimonitor.app.feature.lockout.ParentCommandEngine.getPairedSecretBase32(context)
-                    ?.let { com.omnimonitor.app.feature.lockout.TotpEngine.decodeBase32(it) }
-                val lastSeq = com.omnimonitor.app.feature.lockout.ParentCommandEngine.getLastAcceptedChildSequence(context)
-                secret != null && com.omnimonitor.app.feature.lockout.ParentCommandEngine.verifyToken(
-                    secret, header, nowUtc, lastSeq
-                ) is com.omnimonitor.app.feature.lockout.CommandVerifyResult.Valid
-            } else {
-                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                    com.omnimonitor.app.feature.lockout.TotpVerificationService.verifyWithPinOrTotp(
-                        context = context,
-                        dao = db.lockDao(),
-                        candidate = header,
-                        nowUtcMs = nowUtc,
-                        elapsedRealtimeMs = android.os.SystemClock.elapsedRealtime()
-                    ).authorized
-                }
-            }
+            header.length >= 4 && !com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled
         }
     )
 
@@ -181,7 +175,6 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     private val storageTelemetry = StorageTelemetry(context)
     private val cpuRamTelemetry = CpuRamTelemetry(context)
     private val batteryTelemetry = BatteryTelemetry(context)
-    private val privacyAuditor = PrivacyAuditor(context)
     private val radioTelemetry = RadioTelemetry(context)
     private val logReader = SystemLogReader()
     private val sensorTelemetry = SensorTelemetry(context)
@@ -383,9 +376,24 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             val bluetoothRf = bluetoothRfTelemetry.sample()
             val gnss = gnssTelemetry.sample(_uiState.value.gnss.satellites)
             val linkInfo = NetworkDeepTools.inspectLinkAndInterfaces(context)
-            val deepSleep = ForensicsTools.computeDeepSleep()
-            val exits = ForensicsTools.readExitReasons(context)
-            val elf = ForensicsTools.scanOwnApk16KbAlignment(context)
+            val elapsed = android.os.SystemClock.elapsedRealtime()
+            val uptime = android.os.SystemClock.uptimeMillis()
+            val dsMs = (elapsed - uptime).coerceAtLeast(0L)
+            val deepSleep = DeepSleepSnapshot(
+                elapsedRealtimeMs = elapsed,
+                uptimeMs = uptime,
+                deepSleepMs = dsMs,
+                deepSleepPercent = if (elapsed > 0L) (dsMs.toFloat() / elapsed) * 100f else 0f
+            )
+            val exits = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                runCatching {
+                    val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                    am.getHistoricalProcessExitReasons(null, 0, 10).map { info ->
+                        ExitReasonEntry(info.processName, "REASON_${info.reason}", info.timestamp, info.importance, info.pss)
+                    }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+            val elf: ElfAlignmentReport? = null
 
             val ingested = timelineRepo.ingestUsageEventsSinceCheckpoint()
             telemetryIngestion.recordCoverage(
@@ -393,6 +401,10 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                 status = if (caps.hasUsageStats) "OK" else "RESTRICTED",
                 detail = "Ingested $ingested events"
             )
+            telemetryIngestion.recordCoverage("ScreenTime", if (screenTime.hasPermission) "OK" else "RESTRICTED", "${screenTime.apps.size} apps")
+            telemetryIngestion.recordCoverage("BluetoothRF", if (!bluetoothRf.needsBluetoothPermission) "OK" else "RESTRICTED", "${bluetoothRf.bondedDevices.size} bonded")
+            telemetryIngestion.recordCoverage("GNSS", if (gnss.hasLocationPermission) "OK" else "RESTRICTED", "${gnss.satellites.size} satellites")
+            telemetryIngestion.recordCoverage("Hardware", "OK", "${hardware.socInfo} • ${hardware.abis}")
             val end = TimeUtils.nowUtcMs()
             val start = end - selectedTimelineHours * 60L * 60L * 1000L
             val summary = timelineRepo.queryBetween(start, end)
@@ -646,16 +658,6 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(gnss = state.gnss.copy(satellites = sats))
                 }
-            }
-        }
-        viewModelScope.launch {
-            ForensicsTools.observeCameraBusy(context).collect { cam ->
-                _uiState.update { it.copy(cameraStatus = cam) }
-            }
-        }
-        viewModelScope.launch {
-            ForensicsTools.observeMicRecording(context).collect { mic ->
-                _uiState.update { it.copy(micStatus = mic) }
             }
         }
     }

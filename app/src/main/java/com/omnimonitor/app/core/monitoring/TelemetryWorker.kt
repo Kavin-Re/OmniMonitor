@@ -57,27 +57,8 @@ class TelemetryWorker(
             )
             coordinator.checkDataPlanAlerts(net.mobileBytes24h)
             runCatching {
-                if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(ctx)) {
-                    val tokens = com.omnimonitor.app.feature.lockout.RemoteRelayClient.pollTokens(ctx)
-                    val lockDao = db.lockDao()
-                    val nowUtc = com.omnimonitor.app.feature.lockout.TrustedTimeClock.now().trustedUtcMs
-                    tokens.forEach { tok ->
-                        com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler.handleScannedPayload(
-                            ctx, lockDao, tok, nowUtc
-                        )
-                    }
-                }
-                com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.reconcileChangedPackages(ctx)
-                com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.tickEnforcement(ctx)
                 db.openHelper.writableDatabase.execSQL("DELETE FROM mesh_outbox WHERE sent = 1")
                 db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-                val shouldKeepAlive = com.omnimonitor.app.feature.lockout.ChildModePolicy.isChildRestricted(
-                    com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(ctx),
-                    com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer.isDeviceOwner(ctx)
-                ) || com.omnimonitor.app.feature.lockout.SharedAppSessionManager.isSharedModeActive(ctx)
-                if (shouldKeepAlive && !LiveMonitorService.isRunning.value) {
-                    MonitorRuntime(ctx).startForegroundMonitorSafely()
-                }
             }
             Result.success()
         } catch (_: Exception) {

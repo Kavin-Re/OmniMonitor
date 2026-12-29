@@ -1,6 +1,6 @@
 package com.omnimonitor.app.core.diagnostics
 
-import com.omnimonitor.app.feature.lockout.ShellCommandExecutor
+import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

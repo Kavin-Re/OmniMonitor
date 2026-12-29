@@ -2,8 +2,7 @@ package com.omnimonitor.app.core.diagnostics
 
 import android.content.Context
 import android.content.pm.PackageManager
-import com.omnimonitor.app.feature.lockout.ProtectedPackageGuard
-import com.omnimonitor.app.feature.lockout.ShellCommandExecutor
+import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
@@ -48,13 +47,27 @@ object ApkExportAndFreeze {
         }
     }
 
+    private val PROTECTED_SYSTEM_PACKAGES = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.settings",
+        "com.android.phone",
+        "com.android.dialer",
+        "com.google.android.dialer",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.omnimonitor.app"
+    )
+
     fun freezePackageSafely(
         packageName: String,
         dynamicProtected: Set<String>,
         userSerial: Int = 0,
         executor: ShellCommandExecutor
     ): Boolean {
-        if (ProtectedPackageGuard.isProtectedStatic(packageName, dynamicProtected).isProtected) {
+        if (packageName in PROTECTED_SYSTEM_PACKAGES || packageName in dynamicProtected) {
             return false
         }
         val (exit, _) = executor.run("pm disable-user --user $userSerial $packageName")
