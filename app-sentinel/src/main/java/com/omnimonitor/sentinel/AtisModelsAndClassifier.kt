@@ -53,11 +53,35 @@ object AtisContextCorrelator {
         else -> eventType
     }
 
+    fun resolveForegroundPackage(
+        context: android.content.Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        if (!com.omnimonitor.app.core.PermissionChecker.hasUsageStatsPermission(context)) return null
+        val usm = context.getSystemService(android.content.Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+            ?: return null
+        var latestPkg: String? = null
+        var latestTs = 0L
+        runCatching {
+            val events = usm.queryEvents(nowMs - 10 * 60_000L, nowMs)
+            val ev = android.app.usage.UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(ev)
+                if (ev.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED && ev.timeStamp >= latestTs) {
+                    latestTs = ev.timeStamp
+                    latestPkg = ev.packageName
+                }
+            }
+        }
+        return latestPkg
+    }
+
     fun classifySensorEvent(
         event: SensorActivationEvent,
         isCallActive: Boolean,
         foregroundPackage: String?,
-        shizukuAvailable: Boolean
+        shizukuAvailable: Boolean,
+        baselineDeviation: Boolean = false
     ): AtisEvidenceItem {
         val pkg = event.attributedPackage
         val (classification, limitation) = when {
@@ -81,6 +105,10 @@ object AtisContextCorrelator {
                     } else {
                         "Android does not expose another app's package for ${event.sensorType} without Shizuku/AppOps."
                     }
+            }
+            baselineDeviation -> {
+                AtisClassification.UNUSUAL to
+                    "$pkg accessed ${event.sensorType} outside its established baseline."
             }
             foregroundPackage != null && pkg == foregroundPackage -> {
                 AtisClassification.EXPECTED_CONSISTENT to

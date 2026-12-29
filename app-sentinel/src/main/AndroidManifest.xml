@@ -46,9 +46,28 @@
         </service>
 
         <service
+            android:name="com.omnimonitor.sentinel.SentinelMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Continuous ATIS sensor, call-context, and GNSS integrity monitor" />
+        </service>
+
+        <service
             android:name="com.omnimonitor.app.telemetry.forensics.IsolatedForensicsService"
             android:exported="false"
             android:isolatedProcess="true" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <service
             android:name="com.omnimonitor.sentinel.SentinelWatchService"

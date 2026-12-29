@@ -1003,3 +1003,10 @@ PENDING DEVICE VERIFY:
 - Added `flavorDimensions += "mode"` with `sharedPhone` (`applicationId = "com.omniguard.shared"`, `BuildConfig.SHARED_PHONE_ONLY = true`, `"OmniGuard Shared"`) and `family` (`applicationId = "com.omniguard.app"`, `BuildConfig.SHARED_PHONE_ONLY = false`, `"OmniGuard"`) in `app-guard/build.gradle.kts`.
 - Updated `LockoutScreen` (4-tab Shared Phone UI hiding the `Family` tab) and `GuardMainActivity` (never forces `ChildMySpaceScreen` in `sharedPhone`), plus `magisk-omniguard/build_magisk_zip.sh` and `service.sh` to package/bootstrap `com.omniguard.shared`.
 - Verified `./gradlew :app-guard:assembleSharedPhoneDebug :app-guard:assembleFamilyDebug :app-guard:testSharedPhoneDebugUnitTest :app-guard:testFamilyDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 143. `:app-sentinel` ATIS Core Depth (Continuous Monitor, Baselines, Live GNSS, Forensics & Q&A)
+- Upgraded `SentinelDatabase` (v2) with `AppBaselineEntity`, `PermissionChangeEntity`, and `AtisBaselineDao`.
+- Added `AtisBaselineEngine` (per-app baseline tracking, `NEW_APP` / `PERM_ESCALATION` / `SIGNER_CHANGED` / `VERSION_UPDATED` diffing, and `isSensorDeviation` feeding `AtisClassification.UNUSUAL`).
+- Added `SentinelMonitorService` (foreground `specialUse` continuous collector for Camera/Mic, live `UsageEvents` foreground-app resolution via `AtisContextCorrelator.resolveForegroundPackage`, and live `GnssMeasurementsEvent` + `Location.isMock()` probing) and `SentinelScanWorker` (15m `WorkManager` baseline & persistence sweep).
+- Added `AtisQueryEngine` (grounded local Security Intelligence Q&A with explicit evidence gaps), 1-tap runtime permission & Usage Access grants, live `LocalFirewallVpnService` packet/DNS feed, real `ForensicsTools.readExitReasons` + `scanOwnApk16KbAlignment`, and `FileProvider` Share + `EncryptedBackupEngine` `.ombk` DB export in `SentinelMainActivity`.
+- Added `AtisCoreDepthTest` and verified `./gradlew :app-sentinel:testDebugUnitTest :app-sentinel:assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
