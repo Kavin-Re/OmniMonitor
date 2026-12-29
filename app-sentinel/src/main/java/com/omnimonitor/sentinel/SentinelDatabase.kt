@@ -76,6 +76,9 @@ interface AtisEventDao {
 
     @Query("DELETE FROM atis_events WHERE timestampMs < :cutoffMs")
     suspend fun pruneOlderThan(cutoffMs: Long)
+
+    @Query("DELETE FROM atis_events")
+    suspend fun clearAll()
 }
 
 @Dao

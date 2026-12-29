@@ -60,7 +60,7 @@ class AtisCoreDepthTest {
             changes = emptyList(),
             apps = emptyList()
         )
-        assertTrue(ansEmpty.contains("Gap:"))
+        assertTrue(ansEmpty.contains("Keep in mind:"))
 
         val ev = AtisEventEntity(
             id = 1L,
@@ -79,6 +79,6 @@ class AtisCoreDepthTest {
             apps = emptyList()
         )
         assertTrue(ansFlagged.contains("com.spy.app"))
-        assertTrue(ansFlagged.contains("not proof of compromise"))
+        assertTrue(ansFlagged.contains("check whether you were using the phone"))
     }
 }

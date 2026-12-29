@@ -9,11 +9,11 @@ class SentinelBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            if (SentinelWatchdogRuntime.isEnabled(context)) {
+            if (SentinelMonitorService.isEnabled(context)) {
                 runCatching {
                     ContextCompat.startForegroundService(
                         context,
-                        Intent(context, SentinelWatchService::class.java)
+                        Intent(context, SentinelMonitorService::class.java)
                     )
                 }
             }

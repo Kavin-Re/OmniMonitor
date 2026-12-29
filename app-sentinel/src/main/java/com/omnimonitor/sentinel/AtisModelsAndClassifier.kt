@@ -233,3 +233,53 @@ object AtisGroundedQaEngine {
         else -> "Select one of the grounded questions above to inspect your current ATIS state."
     }
 }
+
+data class AtisHeroSummary(
+    val headline: String,
+    val pillText: String,
+    val isSetupIncomplete: Boolean,
+    val isAlert: Boolean
+) {
+    companion object {
+        fun compute(
+            unexplainedCount: Int,
+            warningCount: Int,
+            hasUsageStats: Boolean,
+            hasPhoneState: Boolean,
+            hasLocation: Boolean,
+            shizukuAvailable: Boolean
+        ): AtisHeroSummary {
+            val missing = buildList {
+                if (!hasPhoneState) add("Phone")
+                if (!hasLocation) add("Location")
+                if (!hasUsageStats) add("Usage Access")
+            }
+            return when {
+                unexplainedCount > 0 -> AtisHeroSummary(
+                    headline = "$unexplainedCount Item(s) Need Your Review",
+                    pillText = "Check",
+                    isSetupIncomplete = missing.isNotEmpty(),
+                    isAlert = true
+                )
+                !hasUsageStats || !hasPhoneState -> AtisHeroSummary(
+                    headline = "Setup Needed (Limited Checks)",
+                    pillText = "Setup",
+                    isSetupIncomplete = true,
+                    isAlert = false
+                )
+                warningCount > 0 -> AtisHeroSummary(
+                    headline = "$warningCount Unusual Signal(s) Noted",
+                    pillText = "Unusual",
+                    isSetupIncomplete = missing.isNotEmpty(),
+                    isAlert = false
+                )
+                else -> AtisHeroSummary(
+                    headline = if (shizukuAvailable) "All Clear in Exposed Signals" else "All Clear (Basic Visibility)",
+                    pillText = if (shizukuAvailable) "Consistent" else "OS Limit",
+                    isSetupIncomplete = missing.isNotEmpty(),
+                    isAlert = false
+                )
+            }
+        }
+    }
+}

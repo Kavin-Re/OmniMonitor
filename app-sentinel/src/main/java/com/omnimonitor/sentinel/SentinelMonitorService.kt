@@ -18,6 +18,9 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyDisplayInfo
+import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -26,10 +29,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Continuous foreground ATIS collector:
@@ -41,9 +47,12 @@ class SentinelMonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var sensorMonitor: SensorSurveillanceMonitor
     private var collectorJob: Job? = null
+    private var maintenanceJob: Job? = null
     private var locationManager: LocationManager? = null
+    private var telephonyCallback: Any? = null
     private var lastClockDiscontinuity: Int? = null
     private var lastGnssSampleMs: Long = 0L
+    private val lastAlertByType = ConcurrentHashMap<String, Long>()
 
     private val gnssCallback = object : GnssMeasurementsEvent.Callback() {
         override fun onGnssMeasurementsReceived(eventArgs: GnssMeasurementsEvent) {
@@ -125,15 +134,10 @@ class SentinelMonitorService : Service() {
         val baselineDao = db.baselineDao()
 
         collectorJob = scope.launch {
-            var lastSeenTs = 0L
-            sensorMonitor.events.collect { list ->
-                val latest = list.firstOrNull() ?: return@collect
-                if (latest.timestampMs <= lastSeenTs) return@collect
-                lastSeenTs = latest.timestampMs
-
+            sensorMonitor.newEvents.collect { latest ->
                 val callFindings = CallTappingDetector.scan(applicationContext)
                 val callActive = callFindings.any { it.severity == SurveillanceSeverity.CRITICAL }
-                val fgPkg = AtisContextCorrelator.resolveForegroundPackage(applicationContext, latest.timestampMs)
+                val fgPkg = latest.foregroundPackage ?: AtisContextCorrelator.resolveForegroundPackage(applicationContext, latest.timestampMs)
                 val baseline = latest.attributedPackage?.let { baselineDao.getBaseline(it) }
                 val deviation = AtisBaselineEngine.isSensorDeviation(baseline, latest.sensorType)
                 val classified = AtisContextCorrelator.classifySensorEvent(
@@ -154,6 +158,22 @@ class SentinelMonitorService : Service() {
                         limitations = classified.limitations
                     )
                 )
+                if (classified.classification == AtisClassification.UNEXPLAINED) {
+                    postSecurityAlert(
+                        eventType = classified.eventType,
+                        title = classified.plainHeadline,
+                        body = classified.detail
+                    )
+                }
+            }
+        }
+
+        registerTelephonyWatchdog(eventDao)
+        maintenanceJob = scope.launch {
+            while (isActive) {
+                val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L
+                runCatching { eventDao.pruneOlderThan(thirtyDaysAgo) }
+                delay(30 * 60_000L)
             }
         }
 
@@ -177,11 +197,102 @@ class SentinelMonitorService : Service() {
     override fun onDestroy() {
         _isRunning.value = false
         collectorJob?.cancel()
+        maintenanceJob?.cancel()
         runCatching { sensorMonitor.stop() }
         runCatching { locationManager?.unregisterGnssMeasurementsCallback(gnssCallback) }
         runCatching { locationManager?.removeUpdates(locationListener) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (telephonyCallback as? TelephonyCallback)?.let { cb ->
+                val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                runCatching { tm?.unregisterTelephonyCallback(cb) }
+            }
+        }
+        telephonyCallback = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerTelephonyWatchdog(eventDao: AtisEventDao) {
+        if (telephonyCallback != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return
+        val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+        val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener, TelephonyCallback.DisplayInfoListener {
+            override fun onCallStateChanged(state: Int) {
+                if (state == TelephonyManager.CALL_STATE_OFFHOOK) {
+                    scope.launch {
+                        val findings = CallTappingDetector.scan(applicationContext)
+                        findings.filter { it.severity == SurveillanceSeverity.CRITICAL }.forEach { f ->
+                            val ev = AtisContextCorrelator.classifyCallFinding(f)
+                            eventDao.insert(
+                                AtisEventEntity(
+                                    timestampMs = ev.timestampMs,
+                                    eventType = ev.eventType,
+                                    packageName = ev.packageName,
+                                    classification = ev.classification.label,
+                                    evidenceSource = ev.evidenceSource,
+                                    detail = ev.detail,
+                                    limitations = ev.limitations
+                                )
+                            )
+                            postSecurityAlert("CALL_CONTEXT", f.title, f.detail)
+                        }
+                    }
+                }
+            }
+
+            override fun onDisplayInfoChanged(telephonyDisplayInfo: TelephonyDisplayInfo) {
+                scope.launch {
+                    val rf = RfAndGnssIntegrityMonitor.inspectCellAndDowngrade(applicationContext)
+                    if (rf.downgradedTo2G || rf.cellIdentityJump) {
+                        eventDao.insert(
+                            AtisEventEntity(
+                                timestampMs = System.currentTimeMillis(),
+                                eventType = "RF_INTEGRITY",
+                                packageName = null,
+                                classification = AtisClassification.UNEXPLAINED.label,
+                                evidenceSource = "TelephonyCallback",
+                                detail = rf.cellSummary,
+                                limitations = "Cell transition observed; verify if inside a weak-signal area."
+                            )
+                        )
+                        postSecurityAlert("RF_INTEGRITY", "2G / Cell Tower Alert", rf.cellSummary)
+                    }
+                }
+            }
+        }
+        runCatching {
+            tm.registerTelephonyCallback(mainExecutor, cb)
+            telephonyCallback = cb
+        }
+    }
+
+    private fun postSecurityAlert(eventType: String, title: String, body: String) {
+        val now = System.currentTimeMillis()
+        val prev = lastAlertByType[eventType]
+        if (prev != null && now - prev < 60_000L) return
+        lastAlertByType[eventType] = now
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val pi = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, SentinelMainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle("ATIS Alert: $title")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(ALERT_NOTIF_BASE + (eventType.hashCode() and 0xFF), notif)
     }
 
     private fun ensureChannel() {
@@ -190,6 +301,11 @@ class SentinelMonitorService : Service() {
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 nm.createNotificationChannel(
                     NotificationChannel(CHANNEL_ID, "ATIS Live Monitor", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            if (nm.getNotificationChannel(ALERT_CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(ALERT_CHANNEL_ID, "ATIS Security Alerts", NotificationManager.IMPORTANCE_HIGH)
                 )
             }
         }
@@ -214,7 +330,24 @@ class SentinelMonitorService : Service() {
     companion object {
         const val ACTION_STOP = "com.omnimonitor.sentinel.ACTION_STOP"
         private const val CHANNEL_ID = "atis_live_monitor"
+        private const val ALERT_CHANNEL_ID = "atis_security_alerts"
         private const val NOTIF_ID = 5201
+        private const val ALERT_NOTIF_BASE = 5300
+        private const val PREFS = "omnisentinel_watch"
+        private const val KEY_ENABLED = "watchdog_enabled"
+
+        fun isEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
+
+        fun setEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).apply()
+            val svc = Intent(context, SentinelMonitorService::class.java)
+            if (enabled) {
+                ContextCompat.startForegroundService(context, svc)
+            } else {
+                context.startService(svc.apply { action = ACTION_STOP })
+            }
+        }
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()

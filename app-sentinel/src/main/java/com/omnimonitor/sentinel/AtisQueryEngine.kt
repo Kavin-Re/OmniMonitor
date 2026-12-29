@@ -6,10 +6,10 @@ package com.omnimonitor.sentinel
  */
 object AtisQueryEngine {
     enum class PresetQuestion(val prompt: String) {
-        UNEXPLAINED("Show unexplained or unusual activity"),
-        CHANGES_24H("What changed in the last 24 hours?"),
-        SENSITIVE_PERMS("Which apps hold sensitive permissions or special access?"),
-        MIC_CAMERA_WHY("Why were microphone or camera accessed?")
+        UNEXPLAINED("Anything suspicious or unexplained?"),
+        CHANGES_24H("What changed in the last 24h?"),
+        SENSITIVE_PERMS("Which apps have mic/camera/special access?"),
+        MIC_CAMERA_WHY("Why did my mic or camera turn on?")
     }
 
     fun answer(
@@ -19,6 +19,11 @@ object AtisQueryEngine {
         apps: List<AppIdentityRecord>,
         nowMs: Long = System.currentTimeMillis()
     ): String {
+        val labelByPkg = apps.associate { it.packageName to it.appLabel }
+        fun humanApp(pkg: String?): String = when {
+            pkg.isNullOrBlank() -> "Hidden by Android"
+            else -> labelByPkg[pkg]?.let { "$it ($pkg)" } ?: pkg
+        }
         return when (question) {
             PresetQuestion.UNEXPLAINED -> {
                 val flagged = events.filter {
@@ -26,14 +31,14 @@ object AtisQueryEngine {
                         it.classification == AtisClassification.UNUSUAL.label
                 }
                 if (flagged.isEmpty()) {
-                    "No UNEXPLAINED or UNUSUAL events are currently recorded in the local timeline.\n\nGap: Android does not guarantee complete historical sensor logs when the monitor service is off or restricted."
+                    "Nothing unexplained or unusual is recorded in your saved timeline.\n\nKeep in mind: Android only logs sensor opens while ATIS's background monitor is running."
                 } else {
                     buildString {
-                        appendLine("Found ${flagged.size} event(s) requiring review:")
-                        flagged.take(8).forEach { e ->
-                            appendLine("• [${e.classification}] ${e.eventType} (${e.packageName ?: "unattributed"}): ${e.detail}")
+                        appendLine("Found ${flagged.size} item(s) to double-check:")
+                        flagged.take(6).forEach { e ->
+                            appendLine("• ${e.eventType} (${humanApp(e.packageName)}): ${e.detail}")
                         }
-                        appendLine("\nNote: These labels indicate unexplained or baseline-deviating activity, not proof of compromise.")
+                        appendLine("\nNote: These flags mean the timing or context looked unusual — check whether you were using the phone then.")
                     }.trim()
                 }
             }
@@ -42,12 +47,12 @@ object AtisQueryEngine {
                 val cutoff = nowMs - 24 * 60 * 60_000L
                 val recent = changes.filter { it.timestampMs >= cutoff }
                 if (recent.isEmpty()) {
-                    "No app installs, permission escalations, version updates, or signer changes recorded in the last 24h.\n\nGap: Changes occurring before the first baseline snapshot are not retroactively visible."
+                    "No new app installs, permission escalations, app updates, or signing-key changes in the last 24 hours."
                 } else {
                     buildString {
-                        appendLine("${recent.size} app/permission change(s) in the last 24h:")
-                        recent.take(10).forEach { c ->
-                            appendLine("• [${c.changeType}] ${c.packageName}: ${c.detail}")
+                        appendLine("${recent.size} app or permission change(s) in the last 24 hours:")
+                        recent.take(8).forEach { c ->
+                            appendLine("• ${humanApp(c.packageName)}: ${c.detail}")
                         }
                     }.trim()
                 }
@@ -55,14 +60,20 @@ object AtisQueryEngine {
 
             PresetQuestion.SENSITIVE_PERMS -> {
                 val high = apps.filter { it.grantedSensitivePermissions.isNotEmpty() || it.specialAccessGrants.isNotEmpty() }
-                    .take(10)
+                    .take(8)
                 if (high.isEmpty()) {
-                    "No third-party apps with granted sensitive permissions were enumerated (check package-visibility / QUERY_ALL_PACKAGES)."
+                    "No user-installed apps currently hold sensitive mic, camera, location, or special-access permissions."
                 } else {
                     buildString {
-                        appendLine("Top ${high.size} user apps by sensitive & special-access grants:")
+                        appendLine("Top ${high.size} installed apps with sensitive permissions:")
                         high.forEach { a ->
-                            appendLine("• ${a.appLabel} (${a.packageName}): perms=[${a.grantedSensitivePermissions.joinToString()}], special=[${a.specialAccessGrants.joinToString()}]")
+                            val perms = a.grantedSensitivePermissions.joinToString()
+                            val special = a.specialAccessGrants.joinToString()
+                            val summary = listOfNotNull(
+                                perms.takeIf { it.isNotBlank() }?.let { "Permissions: $it" },
+                                special.takeIf { it.isNotBlank() }?.let { "Special: $it" }
+                            ).joinToString(" • ")
+                            appendLine("• ${a.appLabel} (${AppIdentityInspector.humanInstallerLabel(a.installerPackage)}): $summary")
                         }
                     }.trim()
                 }
@@ -71,12 +82,12 @@ object AtisQueryEngine {
             PresetQuestion.MIC_CAMERA_WHY -> {
                 val av = events.filter { it.eventType == "MICROPHONE" || it.eventType == "CAMERA" }
                 if (av.isEmpty()) {
-                    "No microphone or camera activations have been observed yet.\n\nGap: Live callbacks only observe activations while OmniSentinel's monitor service is running."
+                    "No microphone or camera opens have been recorded yet.\n\nTip: Turn on the 24/7 Background Monitor on the Status tab so ATIS catches mic/camera opens even when closed."
                 } else {
                     buildString {
-                        appendLine("Recent mic/camera observations (${av.size} total):")
-                        av.take(8).forEach { e ->
-                            appendLine("• ${e.eventType} [${e.classification}] pkg=${e.packageName ?: "unattributed"} — ${e.limitations}")
+                        appendLine("Recent mic/camera activity (${av.size} recorded):")
+                        av.take(6).forEach { e ->
+                            appendLine("• ${e.eventType} • ${humanApp(e.packageName)} — ${e.detail}")
                         }
                     }.trim()
                 }

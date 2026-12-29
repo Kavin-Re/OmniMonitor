@@ -192,4 +192,41 @@ class AtisEngineTest {
         val parsed = RfAndGnssIntegrityMonitor.parseKeyAttestationRootOfTrust(keyDesc)
         assertEquals("Verified (Green)" to true, parsed)
     }
+
+    @Test
+    fun heroSummaryNeverClaimsAllClearWhenPermissionsMissing() {
+        val blind = AtisHeroSummary.compute(
+            unexplainedCount = 0,
+            warningCount = 0,
+            hasUsageStats = false,
+            hasPhoneState = false,
+            hasLocation = false,
+            shizukuAvailable = false
+        )
+        assertEquals("Setup Needed (Limited Checks)", blind.headline)
+        assertEquals("Setup", blind.pillText)
+        assertTrue(blind.isSetupIncomplete)
+
+        val alert = AtisHeroSummary.compute(
+            unexplainedCount = 2,
+            warningCount = 0,
+            hasUsageStats = true,
+            hasPhoneState = true,
+            hasLocation = true,
+            shizukuAvailable = false
+        )
+        assertTrue(alert.isAlert)
+        assertEquals("Check", alert.pillText)
+
+        val clear = AtisHeroSummary.compute(
+            unexplainedCount = 0,
+            warningCount = 0,
+            hasUsageStats = true,
+            hasPhoneState = true,
+            hasLocation = true,
+            shizukuAvailable = true
+        )
+        assertEquals("All Clear in Exposed Signals", clear.headline)
+        assertEquals("Consistent", clear.pillText)
+    }
 }

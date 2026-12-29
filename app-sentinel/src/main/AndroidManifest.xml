@@ -59,25 +59,6 @@
             android:exported="false"
             android:isolatedProcess="true" />
 
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
-
-        <service
-            android:name="com.omnimonitor.sentinel.SentinelWatchService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="24/7 ATIS sensor, call-tapping, and RF integrity watchdog" />
-        </service>
-
         <receiver
             android:name="com.omnimonitor.sentinel.SentinelBootReceiver"
             android:exported="false">
