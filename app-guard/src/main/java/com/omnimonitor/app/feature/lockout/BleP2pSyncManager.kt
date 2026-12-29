@@ -281,10 +281,16 @@ class BleP2pSyncManager(private val context: Context) {
                 private var rxCharRef: BluetoothGattCharacteristic? = null
 
                 override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        runCatching { gatt.close() }
+                        if (activeGatt == gatt) activeGatt = null
+                        return
+                    }
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
                         gatt.requestMtu(247)
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         runCatching { gatt.close() }
+                        if (activeGatt == gatt) activeGatt = null
                     }
                 }
 
@@ -310,8 +316,7 @@ class BleP2pSyncManager(private val context: Context) {
                     chunks = BleChunkCodec.encodeChunks(frame.toByteArray(Charsets.UTF_8), negotiatedPayloadSize)
                     chunkIdx = 0
                     if (chunks.isNotEmpty()) {
-                        tx.value = chunks[0]
-                        gatt.writeCharacteristic(tx)
+                        writeChunk(gatt, tx, chunks[0])
                     } else {
                         gatt.disconnect()
                     }
@@ -321,15 +326,50 @@ class BleP2pSyncManager(private val context: Context) {
                     chunkIdx++
                     val tx = txCharRef
                     if (status == BluetoothGatt.GATT_SUCCESS && tx != null && chunkIdx < chunks.size) {
-                        tx.value = chunks[chunkIdx]
-                        gatt.writeCharacteristic(tx)
+                        writeChunk(gatt, tx, chunks[chunkIdx])
                     } else {
                         rxCharRef?.let { gatt.readCharacteristic(it) } ?: gatt.disconnect()
                     }
                 }
 
-                override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-                    val raw = characteristic.value
+                override fun onCharacteristicRead(
+                    gatt: BluetoothGatt,
+                    characteristic: BluetoothGattCharacteristic,
+                    value: ByteArray,
+                    status: Int
+                ) {
+                    handleCharacteristicRead(gatt, characteristic, value, status)
+                }
+
+                @Suppress("DEPRECATION")
+                @Deprecated("Deprecated in Java")
+                override fun onCharacteristicRead(
+                    gatt: BluetoothGatt,
+                    characteristic: BluetoothGattCharacteristic,
+                    status: Int
+                ) {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        handleCharacteristicRead(gatt, characteristic, characteristic.value, status)
+                    }
+                }
+
+                private fun writeChunk(gatt: BluetoothGatt, tx: BluetoothGattCharacteristic, payload: ByteArray) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeCharacteristic(tx, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        tx.value = payload
+                        @Suppress("DEPRECATION")
+                        gatt.writeCharacteristic(tx)
+                    }
+                }
+
+                private fun handleCharacteristicRead(
+                    gatt: BluetoothGatt,
+                    characteristic: BluetoothGattCharacteristic,
+                    raw: ByteArray?,
+                    status: Int
+                ) {
                     if (status == BluetoothGatt.GATT_SUCCESS && raw != null && raw.isNotEmpty()) {
                         val merged = clientAssembler.offer(raw)
                         if (merged == null) {
