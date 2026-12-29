@@ -1,6 +1,7 @@
 package com.omnimonitor.sentinel
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,8 +75,75 @@ class AtisEngineTest {
 
         assertEquals(64, r1.sha256Hex.length)
         assertEquals(r1.sha256Hex, r2.sha256Hex)
+        assertTrue(r1.markdown.contains("Executive Summary"))
         assertTrue(r1.markdown.contains("Collection Limitations"))
+        assertTrue(r1.markdown.contains("Digital Wax Seal"))
         assertTrue(r1.markdown.contains(r1.sha256Hex))
         assertTrue(r1.markdown.contains("does not prove that the underlying operating-system report was truthful"))
+    }
+
+    @Test
+    fun extractPackageNameParsesDumpsysLinesCleanly() {
+        assertEquals(
+            "com.sec.android.app.camera",
+            SensorSurveillanceMonitor.extractPackageName("Client: com.sec.android.app.camera (uid=10085)")
+        )
+        assertEquals(
+            "com.whatsapp",
+            SensorSurveillanceMonitor.extractPackageName("RecordThread package=com.whatsapp active=true")
+        )
+        assertNull(SensorSurveillanceMonitor.extractPackageName("No package on this line"))
+    }
+
+    @Test
+    fun humanInstallerLabelTranslatesStoresPlainly() {
+        assertEquals("Google Play Store", AppIdentityInspector.humanInstallerLabel("com.android.vending"))
+        assertEquals("Samsung Galaxy Store", AppIdentityInspector.humanInstallerLabel("com.sec.android.app.samsungapps"))
+        assertEquals("Manual APK / Browser install", AppIdentityInspector.humanInstallerLabel("com.google.android.packageinstaller"))
+        assertEquals("ADB / Computer install", AppIdentityInspector.humanInstallerLabel("com.android.shell"))
+        assertEquals("Pre-installed or unknown source", AppIdentityInspector.humanInstallerLabel(null))
+    }
+
+    @Test
+    fun baselineSummaryAndGroundedQaProduceDeterministicAnswers() {
+        val empty = AtisBaselineSummary.fromCounts(0, 0, 0, 0)
+        assertTrue(empty.summaryText.contains("Building your personal 7/14-day baseline"))
+
+        val active = AtisBaselineSummary.fromCounts(10, 2, 1, 28)
+        assertTrue(active.summaryText.contains("2 need review"))
+        assertTrue(active.summaryText.contains("2.0/day"))
+
+        val greenDotAns = AtisGroundedQaEngine.answer(
+            promptId = "green_dot",
+            unexplainedCount = 0,
+            screenOffMicCount = 0,
+            latestAttributedApp = "com.whatsapp",
+            shizukuAvailable = true,
+            hasGnssWarning = false,
+            hasRfWarning = false
+        )
+        assertTrue(greenDotAns.contains("com.whatsapp"))
+
+        val screenOffAns = AtisGroundedQaEngine.answer(
+            promptId = "screen_off",
+            unexplainedCount = 1,
+            screenOffMicCount = 2,
+            latestAttributedApp = null,
+            shizukuAvailable = false,
+            hasGnssWarning = false,
+            hasRfWarning = false
+        )
+        assertTrue(screenOffAns.contains("2 microphone activation(s)"))
+
+        val safetyAns = AtisGroundedQaEngine.answer(
+            promptId = "is_safe",
+            unexplainedCount = 0,
+            screenOffMicCount = 0,
+            latestAttributedApp = null,
+            shizukuAvailable = false,
+            hasGnssWarning = false,
+            hasRfWarning = false
+        )
+        assertTrue(safetyAns.contains("0 unexplained alerts"))
     }
 }

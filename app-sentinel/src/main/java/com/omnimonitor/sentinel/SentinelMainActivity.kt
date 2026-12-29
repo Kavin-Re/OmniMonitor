@@ -32,15 +32,23 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -61,6 +69,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -342,22 +351,45 @@ fun SentinelHomeScreen() {
             )
         }
     ) { innerPadding ->
-        Column(
+        val isWideTablet = LocalConfiguration.current.screenWidthDp >= 600
+        val tabIcons = listOf(
+            Icons.Rounded.Shield,
+            Icons.Rounded.Sensors,
+            Icons.Rounded.History,
+            Icons.Rounded.Radar,
+            Icons.Rounded.Security
+        )
+        Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            SegmentedPillTabs(
-                tabs = tabs,
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it },
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            )
+            if (isWideTablet) {
+                NavigationRail(windowInsets = WindowInsets(0)) {
+                    tabs.forEachIndexed { idx, label ->
+                        NavigationRailItem(
+                            selected = selectedTab == idx,
+                            onClick = { selectedTab = idx },
+                            icon = { Icon(tabIcons[idx], contentDescription = label) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                if (!isWideTablet) {
+                    SegmentedPillTabs(
+                        tabs = tabs,
+                        selectedIndex = selectedTab,
+                        onSelect = { selectedTab = it },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (selectedTab) {
                     0 -> {
@@ -495,7 +527,7 @@ fun SentinelHomeScreen() {
                                 AtisClassification.EXPECTED_CONSISTENT -> StatusTone.GOOD to Icons.Rounded.CheckCircle
                                 AtisClassification.UNUSUAL -> StatusTone.WARNING to Icons.Rounded.Warning
                                 AtisClassification.UNEXPLAINED -> StatusTone.CRITICAL to Icons.Rounded.ErrorOutline
-                                AtisClassification.INSUFFICIENT_EVIDENCE -> StatusTone.MUTED to Icons.Rounded.HelpOutline
+                                AtisClassification.INSUFFICIENT_EVIDENCE -> StatusTone.MUTED to Icons.AutoMirrored.Rounded.HelpOutline
                             }
                             AtisThreeLayerCard(
                                 headline = item.plainHeadline,
@@ -601,7 +633,7 @@ fun SentinelHomeScreen() {
                                 AtisClassification.EXPECTED_CONSISTENT.label -> Triple(StatusTone.GOOD, Icons.Rounded.CheckCircle, AtisClassification.EXPECTED_CONSISTENT.shortPillLabel)
                                 AtisClassification.UNUSUAL.label -> Triple(StatusTone.WARNING, Icons.Rounded.Warning, AtisClassification.UNUSUAL.shortPillLabel)
                                 AtisClassification.UNEXPLAINED.label -> Triple(StatusTone.CRITICAL, Icons.Rounded.ErrorOutline, AtisClassification.UNEXPLAINED.shortPillLabel)
-                                else -> Triple(StatusTone.MUTED, Icons.Rounded.HelpOutline, AtisClassification.INSUFFICIENT_EVIDENCE.shortPillLabel)
+                                else -> Triple(StatusTone.MUTED, Icons.AutoMirrored.Rounded.HelpOutline, AtisClassification.INSUFFICIENT_EVIDENCE.shortPillLabel)
                             }
                             val mappedClass = AtisClassification.entries.firstOrNull { it.label == ev.classification }
                                 ?: AtisClassification.INSUFFICIENT_EVIDENCE
@@ -832,6 +864,7 @@ fun SentinelHomeScreen() {
             )
         }
     }
+}
 }
 
 @Composable
