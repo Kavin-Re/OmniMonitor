@@ -317,7 +317,14 @@ object CausalityAndPersistenceAuditor {
 
     private fun getInstallerPackage(pm: PackageManager, pkg: String): String? = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            pm.getInstallSourceInfo(pkg).installingPackageName
+            val info = pm.getInstallSourceInfo(pkg)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                (info.packageSource == android.content.pm.PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE ||
+                    info.packageSource == android.content.pm.PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
+            ) {
+                return@runCatching info.initiatingPackageName ?: "com.android.packageinstaller"
+            }
+            info.initiatingPackageName ?: info.installingPackageName
         } else {
             @Suppress("DEPRECATION")
             pm.getInstallerPackageName(pkg)
