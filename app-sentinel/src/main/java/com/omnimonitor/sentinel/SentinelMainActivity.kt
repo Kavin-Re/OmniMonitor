@@ -474,7 +474,16 @@ fun SentinelHomeScreen() {
                                 integritySnap?.let { s ->
                                     KeyValueRow("Device", "${s.manufacturer} ${s.model}")
                                     KeyValueRow("OS / Patch", "${s.androidVersion} • ${s.securityPatch}")
-                                    KeyValueRow("Verified Boot", s.verifiedBootState)
+                                    val bootDisplay = keyAttest?.verifiedBootFromTee ?: s.verifiedBootState
+                                    KeyValueRow("Verified Boot", bootDisplay)
+                                    keyAttest?.deviceLockedFromTee?.let { locked ->
+                                        KeyValueRow("Bootloader Lock (TEE)", if (locked) "Locked" else "UNLOCKED")
+                                    }
+                                    KeyValueRow(
+                                        "Root & Hook Check",
+                                        if (s.tamperSignals.isEmpty()) "No su, Frida, or LSPosed hooks detected"
+                                        else s.tamperSignals.joinToString("; ")
+                                    )
                                     KeyValueRow("USB Debugging", if (s.usbDebuggingEnabled) "Enabled (Turn off when not coding)" else "Off")
                                 }
                                 val keyStatusText = keyAttest?.let { ka ->

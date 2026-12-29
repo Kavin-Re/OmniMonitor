@@ -19,7 +19,8 @@ data class SystemIntegritySnapshot(
     val usbDebuggingEnabled: Boolean,
     val activeAdminsCount: Int,
     val enabledA11yCount: Int,
-    val isSamsungDevice: Boolean
+    val isSamsungDevice: Boolean,
+    val tamperSignals: List<String> = emptyList()
 )
 
 data class HardeningGuideItem(
@@ -71,8 +72,43 @@ object SystemIntegrityInspector {
             usbDebuggingEnabled = adb,
             activeAdminsCount = adminsCount,
             enabledA11yCount = a11yCount,
-            isSamsungDevice = mfg.equals("samsung", ignoreCase = true)
+            isSamsungDevice = mfg.equals("samsung", ignoreCase = true),
+            tamperSignals = detectRuntimeTamperSignals()
         )
+    }
+
+    fun detectRuntimeTamperSignals(): List<String> {
+        val signals = mutableListOf<String>()
+        if (Build.TAGS?.contains("test-keys", ignoreCase = true) == true) {
+            signals += "OS build signed with test-keys"
+        }
+        val rootPaths = listOf(
+            "/system/bin/su", "/system/xbin/su", "/sbin/su",
+            "/data/adb/magisk", "/data/adb/ksu", "/data/adb/ap"
+        )
+        rootPaths.firstOrNull { path -> runCatching { java.io.File(path).exists() }.getOrDefault(false) }?.let { hit ->
+            signals += "Root binary/artifact found ($hit)"
+        }
+        val mapsText = runCatching {
+            java.io.File("/proc/self/maps").bufferedReader().use { reader ->
+                reader.lineSequence().take(400).joinToString("\n")
+            }
+        }.getOrDefault("")
+        listOf("frida", "lsposed", "edxposed", "xposed", "riru", "zygisk").forEach { marker ->
+            if (mapsText.contains(marker, ignoreCase = true)) {
+                signals += "Hook/instrumentation library in memory ($marker)"
+            }
+        }
+        val fridaPortOpen = runCatching {
+            java.net.Socket().use { s ->
+                s.connect(java.net.InetSocketAddress("127.0.0.1", 27042), 120)
+                true
+            }
+        }.getOrDefault(false)
+        if (fridaPortOpen) {
+            signals += "Frida instrumentation port 27042 open on localhost"
+        }
+        return signals
     }
 
     fun buildHardeningChecklist(snapshot: SystemIntegritySnapshot): List<HardeningGuideItem> {

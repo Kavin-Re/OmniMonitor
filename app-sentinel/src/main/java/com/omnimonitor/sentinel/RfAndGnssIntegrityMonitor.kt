@@ -41,7 +41,9 @@ data class RfIntegrityResult(
 data class KeyAttestationStatus(
     val supported: Boolean,
     val insideSecureHardware: Boolean,
-    val detail: String
+    val detail: String,
+    val verifiedBootFromTee: String? = null,
+    val deviceLockedFromTee: Boolean? = null
 )
 
 object GnssSpoofDetector {
@@ -213,14 +215,104 @@ object RfAndGnssIntegrityMonitor {
             @Suppress("DEPRECATION")
             keyInfo.isInsideSecureHardware
         }
-        val chainLen = ks.getCertificateChain(alias)?.size ?: 0
+        val chain = ks.getCertificateChain(alias)
+        val chainLen = chain?.size ?: 0
+        val leafCert = chain?.firstOrNull() as? java.security.cert.X509Certificate
+        val teeRoot = leafCert?.getExtensionValue(KEY_ATTESTATION_OID)?.let { parseKeyAttestationRootOfTrust(it) }
         KeyAttestationStatus(
             supported = chainLen >= 2,
             insideSecureHardware = secureHw,
-            detail = "SecureHardware=$secureHw • AttestationChain=$chainLen certs"
+            detail = "SecureHardware=$secureHw • AttestationChain=$chainLen certs" +
+                (teeRoot?.let { " • TEE Boot=${it.first} (Locked=${it.second})" } ?: ""),
+            verifiedBootFromTee = teeRoot?.first,
+            deviceLockedFromTee = teeRoot?.second
         )
     }.getOrElse {
         KeyAttestationStatus(false, false, "Attestation unavailable: ${it.message}")
+    }
+
+    private const val KEY_ATTESTATION_OID = "1.3.6.1.4.1.11129.2.1.17"
+
+    /**
+     * Minimal DER parser for Android Key Attestation extension (OID 1.3.6.1.4.1.11129.2.1.17).
+     * Extracts RootOfTrust (tag 704 inside teeEnforced / softwareEnforced AuthorizationList):
+     * SEQUENCE { verifiedBootKey OCTET STRING, deviceLocked BOOLEAN, verifiedBootState ENUMERATED, ... }
+     */
+    fun parseKeyAttestationRootOfTrust(extensionDerWithOctetWrapper: ByteArray): Pair<String, Boolean>? = runCatching {
+        val outer = readDerTlv(extensionDerWithOctetWrapper, 0) ?: return@runCatching null
+        val seqBytes = if (outer.tag == 0x04) outer.value else extensionDerWithOctetWrapper
+        val keyDesc = readDerTlv(seqBytes, 0) ?: return@runCatching null
+        if (keyDesc.tag != 0x30) return@runCatching null
+
+        val children = splitDerSequence(keyDesc.value)
+        // AuthorizationList items are at indices 6 (softwareEnforced) and 7 (teeEnforced)
+        val authLists = listOfNotNull(children.getOrNull(7), children.getOrNull(6))
+        for (auth in authLists) {
+            if (auth.tag != 0x30) continue
+            for (field in splitDerSequence(auth.value)) {
+                // Context-specific constructed tag [704] -> multi-byte tag 0xBF 0x85 0x40
+                if (field.rawTag == 0xBF8540 || field.tagNumber == 704) {
+                    val rotSeq = readDerTlv(field.value, 0) ?: continue
+                    val rotFields = splitDerSequence(rotSeq.value)
+                    val locked = rotFields.getOrNull(1)?.value?.firstOrNull()?.let { it != 0.toByte() } ?: continue
+                    val bootInt = rotFields.getOrNull(2)?.value?.firstOrNull()?.toInt() ?: continue
+                    val bootLabel = when (bootInt) {
+                        0 -> "Verified (Green)"
+                        1 -> "Self-Signed (Yellow)"
+                        2 -> "Unverified / Unlocked (Orange)"
+                        3 -> "Verification Failed (Red)"
+                        else -> "Code $bootInt"
+                    }
+                    return@runCatching bootLabel to locked
+                }
+            }
+        }
+        null
+    }.getOrNull()
+
+    private data class DerTlv(val tag: Int, val rawTag: Int, val tagNumber: Int, val value: ByteArray, val nextOffset: Int)
+
+    private fun readDerTlv(bytes: ByteArray, start: Int): DerTlv? {
+        if (start >= bytes.size) return null
+        var pos = start
+        val first = bytes[pos++].toInt() and 0xFF
+        var rawTag = first
+        var tagNum = first and 0x1F
+        if (tagNum == 0x1F) {
+            tagNum = 0
+            while (pos < bytes.size) {
+                val b = bytes[pos++].toInt() and 0xFF
+                rawTag = (rawTag shl 8) or b
+                tagNum = (tagNum shl 7) or (b and 0x7F)
+                if ((b and 0x80) == 0) break
+            }
+        }
+        if (pos >= bytes.size) return null
+        val lenByte = bytes[pos++].toInt() and 0xFF
+        val len = if ((lenByte and 0x80) == 0) {
+            lenByte
+        } else {
+            val numBytes = lenByte and 0x7F
+            if (numBytes == 0 || numBytes > 4 || pos + numBytes > bytes.size) return null
+            var v = 0
+            repeat(numBytes) {
+                v = (v shl 8) or (bytes[pos++].toInt() and 0xFF)
+            }
+            v
+        }
+        if (len < 0 || pos + len > bytes.size) return null
+        return DerTlv(first, rawTag, tagNum, bytes.copyOfRange(pos, pos + len), pos + len)
+    }
+
+    private fun splitDerSequence(bytes: ByteArray): List<DerTlv> {
+        val out = mutableListOf<DerTlv>()
+        var pos = 0
+        while (pos < bytes.size) {
+            val item = readDerTlv(bytes, pos) ?: break
+            out += item
+            pos = item.nextOffset
+        }
+        return out
     }
 
     @Suppress("DEPRECATION")
