@@ -109,12 +109,22 @@ object GnssSpoofDetector {
 }
 
 object RfAndGnssIntegrityMonitor {
+    private const val PREFS_NAME = "omnisentinel_rf_state"
+    private const val KEY_LAST_CELL = "last_cell_key"
+    private const val KEY_LAST_GEN = "last_gen"
+
+    @Volatile
     private var lastCellKey: String? = null
+    @Volatile
     private var lastGeneration: String? = null
 
     fun inspectCellAndDowngrade(context: Context): RfIntegrityResult {
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
             ?: return RfIntegrityResult("Unavailable", false, false, "TelephonyManager unavailable", SurveillanceSeverity.INFO)
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (lastGeneration == null) lastGeneration = prefs.getString(KEY_LAST_GEN, null)
+        if (lastCellKey == null) lastCellKey = prefs.getString(KEY_LAST_CELL, null)
 
         val hasPhone = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         val hasLoc = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -145,6 +155,10 @@ object RfAndGnssIntegrityMonitor {
         )
         lastGeneration = gen
         if (currentCellKey != null) lastCellKey = currentCellKey
+        prefs.edit()
+            .putString(KEY_LAST_GEN, gen)
+            .apply { if (currentCellKey != null) putString(KEY_LAST_CELL, currentCellKey) }
+            .apply()
         return result
     }
 

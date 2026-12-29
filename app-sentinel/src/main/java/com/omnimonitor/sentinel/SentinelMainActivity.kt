@@ -128,6 +128,8 @@ fun SentinelHomeScreen() {
     val sensorEvents by sensorMonitor.events.collectAsState()
     val shizukuAttr by sensorMonitor.attribution.collectAsState()
     val firewallState by LocalFirewallVpnService.state.collectAsState()
+    val watchdogRunning by SentinelWatchdogRuntime.isRunning.collectAsState()
+    var watchdogEnabled by remember { mutableStateOf(SentinelWatchdogRuntime.isEnabled(context)) }
     val persistedEvents by eventDao.observeRecent(200).collectAsState(initial = emptyList())
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -227,8 +229,10 @@ fun SentinelHomeScreen() {
     }
 
     // Persist every newly observed sensor event with ATIS classification & limitations
+    // (skip when SentinelWatchService is already persisting in the background)
     LaunchedEffect(sensorMonitor) {
         sensorMonitor.newEvents.collect { latest ->
+            if (SentinelWatchdogRuntime.isRunning.value) return@collect
             val callActive = withContext(Dispatchers.IO) {
                 CallTappingDetector.scan(context).any { it.severity == SurveillanceSeverity.CRITICAL }
             }
@@ -488,7 +492,30 @@ fun SentinelHomeScreen() {
                             }
                         }
                         item {
-                            GroupedSection(title = "Local DNS Metadata & Filter") {
+                            GroupedSection(title = "24/7 Background Watchdog & DNS Filter") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("24/7 Screen-Off & Call Watchdog", fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            if (watchdogRunning) "Active — logs screen-off mic/cam, calls, and 2G downgrades"
+                                            else "Off — only monitors while ATIS is open",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = watchdogEnabled,
+                                        onCheckedChange = { enable ->
+                                            watchdogEnabled = enable
+                                            SentinelWatchdogRuntime.setEnabled(context, enable)
+                                        }
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,

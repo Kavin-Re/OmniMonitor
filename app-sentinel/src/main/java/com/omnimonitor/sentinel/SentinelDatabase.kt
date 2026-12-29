@@ -4,15 +4,24 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "atis_events")
+@Entity(
+    tableName = "atis_events",
+    indices = [
+        Index(value = ["timestampMs"]),
+        Index(value = ["classification"])
+    ]
+)
 data class AtisEventEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val timestampMs: Long,
@@ -57,13 +66,20 @@ interface AtisEventDao {
 
 @Database(
     entities = [AtisEventEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SentinelDatabase : RoomDatabase() {
     abstract fun atisEventDao(): AtisEventDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_atis_events_timestampMs ON atis_events (timestampMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_atis_events_classification ON atis_events (classification)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: SentinelDatabase? = null
 
@@ -73,7 +89,7 @@ abstract class SentinelDatabase : RoomDatabase() {
                     context.applicationContext,
                     SentinelDatabase::class.java,
                     "omnisentinel_atis.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
             }
         }
     }
