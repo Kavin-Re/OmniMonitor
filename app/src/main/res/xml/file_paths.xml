@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="ota" path="ota/" />
-    <files-path name="exports" path="." />
+    <files-path name="exports" path="exports/" />
+    <cache-path name="cache_exports" path="exports/" />
 </paths>

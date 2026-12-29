@@ -90,7 +90,7 @@ fun DiagnosticsHubScreen(
                                 }
                                 Button(onClick = {
                                     if (Settings.canDrawOverlays(context)) {
-                                        context.startService(Intent(context, FloatingHudService::class.java))
+                                        androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, FloatingHudService::class.java))
                                     } else {
                                         context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                     }

@@ -24,10 +24,14 @@ class CpuRamTelemetry(private val context: Context) {
     private var prevTotal: Long = 0L
     private var procStatDenied: Boolean = false
     private var procLoadAvgDenied: Boolean = false
+    private var lastShizukuSampleMs: Long = 0L
+    private var cachedShizukuStat: String? = null
+    private var cachedShizukuLoad: String? = null
 
     fun sample(): CpuRamSnapshot {
-        val cpuPercent = readCpuUsagePercent() ?: readCpuFreqFallbackPercent()
-        val loadAvg = readLoadAverage()
+        val (shizukuStat, shizukuLoad) = sampleShizukuCombinedIfNeeded()
+        val cpuPercent = readCpuUsagePercent(shizukuStat) ?: readCpuFreqFallbackPercent()
+        val loadAvg = readLoadAverage(shizukuLoad)
         val curMhz = readCpuFreqMhz()
         val appCpuMs = Process.getElapsedCpuTime()
 
@@ -53,8 +57,26 @@ class CpuRamTelemetry(private val context: Context) {
         )
     }
 
-    private fun readCpuUsagePercent(): Float? {
-        val statLine = readProcStatLine() ?: return null
+    private fun sampleShizukuCombinedIfNeeded(): Pair<String?, String?> {
+        if ((!procStatDenied && !procLoadAvgDenied) || !ShizukuShellExecutor.isShizukuAvailable()) {
+            return cachedShizukuStat to cachedShizukuLoad
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastShizukuSampleMs < 3_000L) {
+            return cachedShizukuStat to cachedShizukuLoad
+        }
+        lastShizukuSampleMs = now
+        val (code, out) = ShizukuShellExecutor.run("head -n 1 /proc/stat && echo --- && cat /proc/loadavg")
+        if (code == 0 && out.isNotBlank()) {
+            val parts = out.split("---")
+            cachedShizukuStat = parts.getOrNull(0)?.trim()?.lineSequence()?.firstOrNull()?.takeIf { it.startsWith("cpu") }
+            cachedShizukuLoad = parts.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.split(Regex("\\s+"))?.take(3)?.joinToString(" ")
+        }
+        return cachedShizukuStat to cachedShizukuLoad
+    }
+
+    private fun readCpuUsagePercent(shizukuStat: String?): Float? {
+        val statLine = readProcStatLine(shizukuStat) ?: return null
         val parts = statLine.trim().split(Regex("\\s+"))
         if (parts.size < 5) return null
         val values = parts.drop(1).mapNotNull { it.toLongOrNull() }
@@ -71,7 +93,7 @@ class CpuRamTelemetry(private val context: Context) {
         else (((diffTotal - diffIdle).toFloat() / diffTotal.toFloat()) * 100f).coerceIn(0f, 100f)
     }
 
-    private fun readProcStatLine(): String? {
+    private fun readProcStatLine(shizukuStat: String?): String? {
         if (!procStatDenied) {
             try {
                 val file = File("/proc/stat")
@@ -83,11 +105,7 @@ class CpuRamTelemetry(private val context: Context) {
                 procStatDenied = true
             }
         }
-        if (ShizukuShellExecutor.isShizukuAvailable()) {
-            val (code, out) = ShizukuShellExecutor.run("head -n 1 /proc/stat")
-            if (code == 0 && out.startsWith("cpu")) return out.lineSequence().firstOrNull()
-        }
-        return null
+        return shizukuStat
     }
 
     private fun readCpuFreqMhz(): Int? {
@@ -108,7 +126,7 @@ class CpuRamTelemetry(private val context: Context) {
         }.getOrNull()
     }
 
-    private fun readLoadAverage(): String {
+    private fun readLoadAverage(shizukuLoad: String?): String {
         if (!procLoadAvgDenied) {
             try {
                 val file = File("/proc/loadavg")
@@ -121,12 +139,7 @@ class CpuRamTelemetry(private val context: Context) {
                 procLoadAvgDenied = true
             }
         }
-        if (ShizukuShellExecutor.isShizukuAvailable()) {
-            val (code, out) = ShizukuShellExecutor.run("cat /proc/loadavg")
-            if (code == 0 && out.isNotBlank()) {
-                return out.trim().split(Regex("\\s+")).take(3).joinToString(" ")
-            }
-        }
+        if (!shizukuLoad.isNullOrBlank()) return shizukuLoad
         return readCpuFreqMhz()?.let { "cpufreq ${it} MHz" } ?: "Restricted (SELinux)"
     }
 }

@@ -215,41 +215,10 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Choose Focus & Shared Mode to launch straight into Focus Guard with a 3-tab shell, or Full Device Monitor for all telemetry.",
+                        text = "Full Device Monitor is active in this app. For Focus Guard & Shared Phone Mode, use the dedicated OmniGuard app.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AppExperienceMode.entries.forEach { mode ->
-                            val selected = settings.appExperienceMode == mode
-                            val label = if (mode == AppExperienceMode.FOCUS_FIRST) "Focus & Shared" else "Full Monitor"
-                            if (selected) {
-                                Button(onClick = {}, modifier = Modifier.weight(1f)) {
-                                    Text(label)
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = {
-                                        val tokenConfigured = !com.omnimonitor.app.core.automation.AutomationReceiver.getToken(context).isNullOrBlank()
-                                        if (settings.appExperienceMode == AppExperienceMode.FOCUS_FIRST &&
-                                            mode == AppExperienceMode.FULL_MONITOR &&
-                                            (tokenConfigured || com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled)
-                                        ) {
-                                            showPinGateForFullMonitor = true
-                                        } else {
-                                            onSelectAppExperienceMode(mode)
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(label)
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }

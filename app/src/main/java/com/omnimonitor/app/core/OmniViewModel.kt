@@ -341,7 +341,27 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var sensorJob: kotlinx.coroutines.Job? = null
+
+    fun setSensorsActive(active: Boolean) {
+        if (active) {
+            if (sensorJob?.isActive == true) return
+            sensorJob = viewModelScope.launch {
+                val sm = context.getSystemService(android.content.Context.SENSOR_SERVICE) as android.hardware.SensorManager
+                val totalCount = sm.getSensorList(android.hardware.Sensor.TYPE_ALL).size
+                sensorTelemetry.observeSensors().collect { readings ->
+                    val utils = SensorTelemetry.computeUtilities(readings, totalCount)
+                    _uiState.update { it.copy(sensors = readings, sensorUtilities = utils) }
+                }
+            }
+        } else {
+            sensorJob?.cancel()
+            sensorJob = null
+        }
+    }
+
     override fun onCleared() {
+        sensorJob?.cancel()
         webCompanionServer.stop()
         super.onCleared()
     }
@@ -614,14 +634,6 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             LocalFirewallVpnService.state.collect { fw ->
                 _uiState.update { it.copy(firewall = fw) }
-            }
-        }
-        viewModelScope.launch {
-            val sm = context.getSystemService(android.content.Context.SENSOR_SERVICE) as android.hardware.SensorManager
-            val totalCount = sm.getSensorList(android.hardware.Sensor.TYPE_ALL).size
-            sensorTelemetry.observeSensors().collect { readings ->
-                val utils = SensorTelemetry.computeUtilities(readings, totalCount)
-                _uiState.update { it.copy(sensors = readings, sensorUtilities = utils) }
             }
         }
         viewModelScope.launch {

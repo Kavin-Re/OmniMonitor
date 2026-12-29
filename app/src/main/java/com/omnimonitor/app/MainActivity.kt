@@ -520,7 +520,32 @@ fun OmniMonitorApp(
                             optional = cap.name.contains("Shizuku", ignoreCase = true)
                         )
                     },
-                    onGrantStep = { navController.navigate("settings") },
+                    onGrantStep = { stepId ->
+                        val intent = when {
+                            stepId.contains("Usage", ignoreCase = true) ->
+                                android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                            stepId.contains("Notification", ignoreCase = true) ->
+                                android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                            stepId.contains("Location", ignoreCase = true) ||
+                                stepId.contains("Bluetooth", ignoreCase = true) ||
+                                stepId.contains("Phone", ignoreCase = true) ||
+                                stepId.contains("Storage", ignoreCase = true) ||
+                                stepId.contains("Media", ignoreCase = true) ->
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.fromParts("package", context.packageName, null)
+                                )
+                            else -> null
+                        }
+                        if (intent != null) {
+                            runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                                .onFailure { navController.navigate("settings") }
+                        } else {
+                            navController.navigate("settings")
+                        }
+                    },
                     appExperienceMode = uiState.dataPlanSettings.appExperienceMode,
                     onSelectAppExperienceMode = viewModel::setAppExperienceMode
                 )
@@ -566,7 +591,13 @@ fun OmniMonitorApp(
                     onLoadLogs = viewModel::loadSystemLogs
                 )
             }
-            composable(MonitorCategory.SENSORS.route) { SensorsScreen(uiState) }
+            composable(MonitorCategory.SENSORS.route) {
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    viewModel.setSensorsActive(true)
+                    onDispose { viewModel.setSensorsActive(false) }
+                }
+                SensorsScreen(uiState)
+            }
             composable(MonitorCategory.HARDWARE_INFO.route) { HardwareInfoScreen(uiState) }
             composable(MonitorCategory.BLUETOOTH_RF.route) {
                 BluetoothRfScreen(
