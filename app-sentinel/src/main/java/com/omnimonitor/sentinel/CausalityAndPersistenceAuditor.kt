@@ -98,25 +98,68 @@ object CausalityAndPersistenceAuditor {
             }
 
             val hasLauncher = runCatching { pm.getLaunchIntentForPackage(app.packageName) != null }.getOrDefault(true)
-            if (!hasLauncher) {
-                val pkgInfo = runCatching { pm.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS) }.getOrNull()
-                val reqPerms = pkgInfo?.requestedPermissions ?: emptyArray()
-                val reqFlags = pkgInfo?.requestedPermissionsFlags ?: IntArray(0)
-                val grantedSensitive = reqPerms.indices.mapNotNull { i ->
-                    val perm = reqPerms[i]
-                    val granted = i < reqFlags.size && (reqFlags[i] and android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
-                    if (granted && perm in sensitivePerms) perm.substringAfterLast('.') else null
-                }
-                if (grantedSensitive.isNotEmpty()) {
-                    risks += PersistenceRiskItem(
-                        category = "HIDDEN_ICON_SURVEILLANCE",
-                        subject = app.packageName,
-                        detail = "$appLabel has no launcher icon and holds ${grantedSensitive.joinToString(", ")}",
-                        severity = if (isSideloaded) SurveillanceSeverity.CRITICAL else SurveillanceSeverity.WARNING,
-                        appLabel = appLabel
-                    )
-                }
+            val pkgInfo = runCatching { pm.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS) }.getOrNull()
+            val reqPerms = pkgInfo?.requestedPermissions ?: emptyArray()
+            val reqFlags = pkgInfo?.requestedPermissionsFlags ?: IntArray(0)
+            val grantedPerms = reqPerms.indices.mapNotNull { i ->
+                val granted = i < reqFlags.size && (reqFlags[i] and android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+                if (granted) reqPerms[i] else null
+            }.toSet()
+            val grantedSensitive = grantedPerms.filter { it in sensitivePerms }.map { it.substringAfterLast('.') }
+            if (!hasLauncher && grantedSensitive.isNotEmpty()) {
+                risks += PersistenceRiskItem(
+                    category = "HIDDEN_ICON_SURVEILLANCE",
+                    subject = app.packageName,
+                    detail = "$appLabel has no launcher icon and holds ${grantedSensitive.joinToString(", ")}",
+                    severity = if (isSideloaded) SurveillanceSeverity.CRITICAL else SurveillanceSeverity.WARNING,
+                    appLabel = appLabel
+                )
             }
+            if (android.Manifest.permission.CAMERA in grantedPerms &&
+                android.Manifest.permission.RECORD_AUDIO in grantedPerms &&
+                android.Manifest.permission.ACCESS_FINE_LOCATION in grantedPerms
+            ) {
+                risks += PersistenceRiskItem(
+                    category = "SURVEILLANCE_PERM_COMBO",
+                    subject = app.packageName,
+                    detail = "$appLabel holds Camera + Microphone + Fine Location simultaneously",
+                    severity = if (isSideloaded) SurveillanceSeverity.CRITICAL else SurveillanceSeverity.WARNING,
+                    appLabel = appLabel
+                )
+            }
+        }
+
+        // 1b. Non-system AccessibilityServices capable of performing UI gestures (auto-click risk)
+        val a11yMgr = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager
+        runCatching {
+            a11yMgr?.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK).orEmpty()
+        }.getOrDefault(emptyList()).forEach { info ->
+            val svcApp = info.resolveInfo?.serviceInfo?.applicationInfo ?: return@forEach
+            val isSys = (svcApp.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            if (!isSys && svcApp.packageName != context.packageName &&
+                (info.capabilities and android.accessibilityservice.AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0
+            ) {
+                val label = runCatching { pm.getApplicationLabel(svcApp).toString() }.getOrDefault(svcApp.packageName)
+                risks += PersistenceRiskItem(
+                    category = "GESTURE_CAPABLE_A11Y",
+                    subject = svcApp.packageName,
+                    detail = "$label has Accessibility gesture-injection capability",
+                    severity = SurveillanceSeverity.WARNING,
+                    appLabel = label
+                )
+            }
+        }
+
+        // 1c. Secondary User Profiles (Work Profile / Dual Apps / Android 15 Private Space)
+        val userMgr = context.getSystemService(Context.USER_SERVICE) as? android.os.UserManager
+        val profileCount = runCatching { userMgr?.userProfiles?.size ?: 1 }.getOrDefault(1)
+        if (profileCount > 1) {
+            risks += PersistenceRiskItem(
+                category = "SECONDARY_USER_PROFILE",
+                subject = "UserManager",
+                detail = "$profileCount active user profiles detected (Work Profile / Dual Apps / Private Space); apps inside other profiles are isolated from primary-user scans",
+                severity = SurveillanceSeverity.INFO
+            )
         }
 
         // 2. Active Device Admins

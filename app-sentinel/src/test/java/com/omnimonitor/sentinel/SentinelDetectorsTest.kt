@@ -73,6 +73,17 @@ class SentinelDetectorsTest {
         )
         assertEquals(SurveillanceSeverity.WARNING, isolated.severity)
         assertTrue(isolated.cellSummary.contains("0 neighbor cells"))
+
+        val strong2g = RfAndGnssIntegrityMonitor.evaluateCellTransition(
+            previousGen = "2G",
+            currentGen = "2G",
+            previousCellKey = "GSM:100:1",
+            currentCellKey = "GSM:100:1",
+            neighborCount = 2,
+            registered2gDbm = -42
+        )
+        assertEquals(SurveillanceSeverity.WARNING, strong2g.severity)
+        assertTrue(strong2g.cellSummary.contains("-42 dBm"))
     }
 
     @Test

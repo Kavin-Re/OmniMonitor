@@ -160,7 +160,9 @@ object RfAndGnssIntegrityMonitor {
         val gen = networkGenLabel(netType)
         val allCells = if (hasLoc) runCatching { tm.allCellInfo.orEmpty() }.getOrDefault(emptyList()) else emptyList()
         val neighborCount = if (hasLoc && allCells.isNotEmpty()) allCells.count { !it.isRegistered } else null
-        val currentCellKey = allCells.firstOrNull { it.isRegistered }?.let { info ->
+        val registeredCell = allCells.firstOrNull { it.isRegistered }
+        val registered2gDbm = (registeredCell as? CellInfoGsm)?.cellSignalStrength?.dbm
+        val currentCellKey = registeredCell?.let { info ->
             when (info) {
                 is CellInfoNr -> (info.cellIdentity as? CellIdentityNr)?.let { "NR:${it.nci}:${it.pci}" }
                 is CellInfoLte -> (info.cellIdentity as? CellIdentityLte)?.let { "LTE:${it.ci}:${it.pci}" }
@@ -174,7 +176,8 @@ object RfAndGnssIntegrityMonitor {
             currentGen = gen,
             previousCellKey = lastCellKey,
             currentCellKey = currentCellKey,
-            neighborCount = neighborCount
+            neighborCount = neighborCount,
+            registered2gDbm = registered2gDbm
         )
         lastGeneration = gen
         if (currentCellKey != null) lastCellKey = currentCellKey
@@ -190,7 +193,8 @@ object RfAndGnssIntegrityMonitor {
         currentGen: String,
         previousCellKey: String?,
         currentCellKey: String?,
-        neighborCount: Int? = null
+        neighborCount: Int? = null,
+        registered2gDbm: Int? = null
     ): RfIntegrityResult {
         val downgradedTo2G = (previousGen == "5G" || previousGen == "4G LTE") && currentGen == "2G"
         val cellJump = previousCellKey != null && currentCellKey != null &&
@@ -198,10 +202,11 @@ object RfAndGnssIntegrityMonitor {
             previousCellKey != currentCellKey &&
             currentGen == "2G"
         val isolated2gTower = currentGen == "2G" && neighborCount == 0
+        val strong2gSignal = currentGen == "2G" && registered2gDbm != null && registered2gDbm in -49..-1
 
         val severity = when {
             downgradedTo2G || cellJump -> SurveillanceSeverity.CRITICAL
-            currentGen == "2G" || isolated2gTower -> SurveillanceSeverity.WARNING
+            currentGen == "2G" || isolated2gTower || strong2gSignal -> SurveillanceSeverity.WARNING
             else -> SurveillanceSeverity.INFO
         }
         val summary = buildString {
@@ -210,6 +215,7 @@ object RfAndGnssIntegrityMonitor {
             if (downgradedTo2G) append(" • ALERT: $previousGen -> 2G downgrade (IMSI-catcher signature)")
             if (cellJump) append(" • ALERT: Unexpected 2G CellIdentity jump")
             if (isolated2gTower) append(" • ALERT: 0 neighbor cells visible (isolated 2G tower)")
+            if (strong2gSignal) append(" • ALERT: Abnormally strong 2G signal (${registered2gDbm} dBm)")
         }
         return RfIntegrityResult(currentGen, downgradedTo2G, cellJump, summary, severity)
     }
