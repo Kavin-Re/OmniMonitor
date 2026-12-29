@@ -293,8 +293,8 @@ fun SentinelHomeScreen() {
             integritySnap = sysInt
             hardeningItems = guide
             appIdentities = apps
-            val dangerousCount = priv.sumOf { it.dangerousPermissions.size }
-            privacySummary = "$dangerousCount sensitive permission grants across ${priv.size} apps"
+            val userAppsWithSensitive = apps.count { it.grantedSensitivePermissions.isNotEmpty() || it.specialAccessGrants.isNotEmpty() }
+            privacySummary = "$userAppsWithSensitive of ${apps.size} user apps hold mic/cam/location"
             deepSleep = ds
             exitReasons = exits
             elfReport = elf
@@ -528,15 +528,19 @@ fun SentinelHomeScreen() {
                                     )
                                     KeyValueRow("Permissions Audit", privacySummary)
                                     KeyValueRow(
-                                        "Deep App Attribution (Shizuku)",
-                                        if (shizukuAttr.shizukuAvailable) "Connected — can see which app used mic/camera" else "Off — Android hides other apps' names"
+                                        "App Attribution (Shizuku)",
+                                        if (shizukuAttr.shizukuAvailable) "Connected (app names visible)" else "Off (Android hides app names)"
                                     )
                                 }
                             }
                             item {
-                                GroupedSection(title = "Why Samsung's Green Dot Differs from ATIS") {
+                                val isSamsung = integritySnap?.isSamsungDevice == true
+                                GroupedSection(
+                                    title = if (isSamsung) "Why Samsung's Green Dot Differs from ATIS"
+                                    else "Why Android's Green Dot Differs from ATIS"
+                                ) {
                                     Text(
-                                        "Samsung's green dot shows when a mic or camera is open right now, and Quick Panel only keeps a short recent list. ATIS logs timestamps locally 24/7, flags screen-off opens, and checks call-tapping, certificates, and GPS/cell signals together.",
+                                        "Android's green privacy dot shows when a mic or camera is open right now, and Quick Settings only keeps a short recent list. ATIS logs timestamps locally 24/7, flags screen-off opens, and checks call-tapping, certificates, and GPS/cell signals together.",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
@@ -587,6 +591,17 @@ fun SentinelHomeScreen() {
                                         Text(f.detail, style = MaterialTheme.typography.bodySmall)
                                         Spacer(Modifier.height(6.dp))
                                     }
+                                }
+                            }
+                        }
+                        if (classifiedLive.isEmpty()) {
+                            item {
+                                GroupedSection(title = "Live Sensor Activity") {
+                                    Text(
+                                        "No live camera, microphone, or screen-capture opens observed in this session yet. Keep 24/7 Watchdog on to catch background or screen-off opens.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -653,33 +668,39 @@ fun SentinelHomeScreen() {
                                     ) { Text("Clear History (${persistedEvents.size})") }
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                OutlinedTextField(
-                                    value = backupPass,
-                                    onValueChange = { backupPass = it },
-                                    label = { Text("Passphrase (6+ chars) for encrypted .ombk backup/restore") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (backupPass.length < 6) {
-                                                exportStatus = "Enter at least 6 characters for backup passphrase."
-                                                return@OutlinedButton
+                                var showBackupBox by remember { mutableStateOf(false) }
+                                TextButton(onClick = { showBackupBox = !showBackupBox }) {
+                                    Text(if (showBackupBox) "Hide Encrypted Backup (.ombk) ▴" else "Encrypted Backup & Restore (.ombk) ▾")
+                                }
+                                if (showBackupBox) {
+                                    OutlinedTextField(
+                                        value = backupPass,
+                                        onValueChange = { backupPass = it },
+                                        label = { Text("Backup passphrase (6+ chars)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (backupPass.length < 6) {
+                                                    exportStatus = "Enter at least 6 characters for backup passphrase."
+                                                    return@OutlinedButton
+                                                }
+                                                saveBackupLauncher.launch("atis_backup_${System.currentTimeMillis()}.ombk")
                                             }
-                                            saveBackupLauncher.launch("atis_backup_${System.currentTimeMillis()}.ombk")
-                                        }
-                                    ) { Text("Save Backup (.ombk)") }
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (backupPass.length < 6) {
-                                                exportStatus = "Enter the backup passphrase (6+ chars) first."
-                                                return@OutlinedButton
+                                        ) { Text("Save Backup (.ombk)") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (backupPass.length < 6) {
+                                                    exportStatus = "Enter the backup passphrase (6+ chars) first."
+                                                    return@OutlinedButton
+                                                }
+                                                restoreBackupLauncher.launch(arrayOf("*/*"))
                                             }
-                                            restoreBackupLauncher.launch(arrayOf("*/*"))
-                                        }
-                                    ) { Text("Restore Backup (.ombk)") }
+                                        ) { Text("Restore Backup (.ombk)") }
+                                    }
                                 }
                                 exportStatus?.let {
                                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -701,6 +722,18 @@ fun SentinelHomeScreen() {
                                 ev.detail.contains(historyQuery, ignoreCase = true) ||
                                 (ev.packageName?.contains(historyQuery, ignoreCase = true) == true) ||
                                 ev.classification.contains(historyQuery, ignoreCase = true)
+                        }
+                        if (filteredHistory.isEmpty()) {
+                            item {
+                                GroupedSection(title = "No Saved Events Yet") {
+                                    Text(
+                                        if (historyQuery.isBlank()) "Events from live sensors, calls, and 2G tower checks will appear here as they happen."
+                                        else "No saved events match \"$historyQuery\".",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
                         items(filteredHistory, key = { it.id }) { ev ->
                             val (tone, icon, shortLabel) = when (ev.classification) {
@@ -729,16 +762,33 @@ fun SentinelHomeScreen() {
 
                     3 -> {
                         item {
-                            GroupedSection(title = "RF & Live GNSS Integrity") {
+                            GroupedSection(title = "Cell Tower & GPS Spoof Check") {
                                 rfResult?.let { rf ->
-                                    KeyValueRow("Network Generation", rf.networkGeneration)
+                                    KeyValueRow("Cellular Network", rf.networkGeneration)
                                     KeyValueRow("2G Downgrade Alert", if (rf.downgradedTo2G) "DETECTED" else "None")
-                                    KeyValueRow("CellIdentity Jump", if (rf.cellIdentityJump) "DETECTED" else "None")
-                                    Text(rf.cellSummary, style = MaterialTheme.typography.bodySmall)
+                                    KeyValueRow("Tower Jump Alert", if (rf.cellIdentityJump) "DETECTED" else "None")
+                                    Text(
+                                        if (rf.networkGeneration == "Permission Needed") "Grant Phone & Location permission so ATIS can check for 2G downgrades and GPS spoofing."
+                                        else rf.cellSummary,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                if (!capStatus.hasPhoneState || !capStatus.hasLocation) {
+                                    Spacer(Modifier.height(6.dp))
+                                    OutlinedButton(onClick = {
+                                        val reqs = mutableListOf(
+                                            Manifest.permission.READ_PHONE_STATE,
+                                            Manifest.permission.ACCESS_FINE_LOCATION
+                                        )
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            reqs += Manifest.permission.POST_NOTIFICATIONS
+                                        }
+                                        permLauncher.launch(reqs.toTypedArray())
+                                    }) { Text("Grant Phone & Location") }
                                 }
                                 liveGnss?.let { g ->
                                     Spacer(Modifier.height(6.dp))
-                                    KeyValueRow("Live GNSS Probe", g.summary)
+                                    KeyValueRow("Live GPS Check", g.summary)
                                 }
                             }
                         }
@@ -797,9 +847,9 @@ fun SentinelHomeScreen() {
                                 pillTone = if (app.installerPackage == "com.android.vending" || app.installerPackage == "com.sec.android.app.samsungapps") StatusTone.GOOD else StatusTone.INFO,
                                 pillIcon = null,
                                 contextSummary = if (app.grantedSensitivePermissions.isEmpty()) {
-                                    "No sensitive mic/camera/location permissions granted."
+                                    "No sensitive mic, camera, or location permissions."
                                 } else {
-                                    "Permissions: ${app.grantedSensitivePermissions.joinToString()}"
+                                    "Access: ${app.grantedSensitivePermissions.joinToString { AppIdentityInspector.humanPermissionLabel(it) }}"
                                 },
                                 technicalProof = listOfNotNull(
                                     "Package: ${app.packageName}",
@@ -813,14 +863,22 @@ fun SentinelHomeScreen() {
 
                     else -> {
                         item {
-                            GroupedSection(title = "Samsung / Android Hardening Guide") {
+                            val guideTitle = if (integritySnap?.isSamsungDevice == true) "Samsung Hardening Guide" else "Android Hardening Guide"
+                            GroupedSection(title = guideTitle) {
                                 hardeningItems.forEach { item ->
                                     Text(item.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                                     Text(item.guidance, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    val btnLabel = when (item.settingsAction) {
+                                        Settings.ACTION_PRIVACY_SETTINGS -> "Open Privacy Settings"
+                                        Settings.ACTION_ACCESSIBILITY_SETTINGS -> "Open Accessibility"
+                                        Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS -> "Open Developer Options"
+                                        Settings.ACTION_SECURITY_SETTINGS -> "Open Security Settings"
+                                        else -> "Open Settings"
+                                    }
                                     OutlinedButton(
                                         onClick = { SystemIntegrityInspector.openSettingsSafely(context, item.settingsAction) }
                                     ) {
-                                        Text("Open Settings")
+                                        Text(btnLabel)
                                     }
                                     Spacer(Modifier.height(6.dp))
                                 }

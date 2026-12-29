@@ -68,6 +68,17 @@ object AppIdentityInspector {
         }.sortedByDescending { it.grantedSensitivePermissions.size + it.specialAccessGrants.size }
     }
 
+    fun humanPermissionLabel(perm: String): String = when (perm.substringAfterLast(".")) {
+        "CAMERA" -> "Camera"
+        "RECORD_AUDIO" -> "Microphone"
+        "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION" -> "Location"
+        "READ_CONTACTS" -> "Contacts"
+        "READ_SMS" -> "SMS"
+        "READ_CALL_LOG" -> "Call Log"
+        "READ_PHONE_STATE" -> "Phone"
+        else -> perm.substringAfterLast(".")
+    }
+
     fun humanInstallerLabel(installerPackage: String?): String = when (installerPackage) {
         "com.android.vending" -> "Google Play Store"
         "com.sec.android.app.samsungapps" -> "Samsung Galaxy Store"

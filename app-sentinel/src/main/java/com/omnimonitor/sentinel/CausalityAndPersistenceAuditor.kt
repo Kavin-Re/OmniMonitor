@@ -66,7 +66,7 @@ object CausalityAndPersistenceAuditor {
                 risks += PersistenceRiskItem(
                     category = "DEBUGGABLE_APP",
                     subject = app.packageName,
-                    detail = "$appLabel has debug mode (FLAG_DEBUGGABLE) turned on",
+                    detail = "$appLabel has developer debug mode enabled",
                     severity = SurveillanceSeverity.WARNING,
                     appLabel = appLabel
                 )
