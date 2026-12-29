@@ -30,6 +30,7 @@ data class RadioSnapshot(
     val wifiFrequencyMhz: Int = 0,
     val cellularOperator: String = "Unknown",
     val cellularNetworkType: String = "Unknown",
+    val privateDnsMode: String = "Off",
     val internetHealth: InternetHealthResult = InternetHealthResult()
 )
 
@@ -96,6 +97,14 @@ class RadioTelemetry(private val context: Context) {
             "Permission required"
         }
 
+        val lp = cm?.getLinkProperties(cm.activeNetwork)
+        val privateDns = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && lp != null && lp.isPrivateDnsActive) {
+            val host = lp.privateDnsServerName
+            if (!host.isNullOrBlank()) "Strict ($host)" else "Opportunistic"
+        } else {
+            "Off"
+        }
+
         return RadioSnapshot(
             activeTransport = transport,
             wifiRssiDbm = wifiInfo?.rssi ?: 0,
@@ -103,6 +112,7 @@ class RadioTelemetry(private val context: Context) {
             wifiFrequencyMhz = wifiInfo?.frequency ?: 0,
             cellularOperator = operator,
             cellularNetworkType = cellType,
+            privateDnsMode = privateDns,
             internetHealth = existingHealth
         )
     }

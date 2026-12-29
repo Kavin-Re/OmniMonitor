@@ -18,7 +18,8 @@ data class BatterySnapshot(
     val statusLabel: String = "Unknown",
     val healthLabel: String = "Unknown",
     val technology: String = "Unknown",
-    val cycleCount: Int? = null
+    val cycleCount: Int? = null,
+    val thermalHeadroom: Float? = null
 )
 
 class BatteryTelemetry(private val context: Context) {
@@ -91,6 +92,10 @@ class BatteryTelemetry(private val context: Context) {
             intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it >= 0 }
         } else null
 
+        val headroom = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            runCatching { pm.getThermalHeadroom(30).takeIf { !it.isNaN() && it >= 0f } }.getOrNull()
+        } else null
+
         return BatterySnapshot(
             levelPercent = percent,
             temperatureCelsius = tempTenths / 10f,
@@ -102,7 +107,8 @@ class BatteryTelemetry(private val context: Context) {
             statusLabel = status,
             healthLabel = health,
             technology = tech,
-            cycleCount = cycleCount
+            cycleCount = cycleCount,
+            thermalHeadroom = headroom
         )
     }
 }

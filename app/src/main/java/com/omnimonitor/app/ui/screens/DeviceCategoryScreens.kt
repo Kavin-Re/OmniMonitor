@@ -298,6 +298,9 @@ fun BatteryScreen(state: OmniUiState) {
                     KeyValueRow("Charger Quality", b.chargerQuality)
                     KeyValueRow("Power", String.format(Locale.US, "%.2f W", b.powerWatts))
                     KeyValueRow("Thermal Status", b.thermalStatus)
+                    b.thermalHeadroom?.let { hr ->
+                        KeyValueRow("Thermal Headroom (30s)", String.format(Locale.US, "%.2f", hr))
+                    }
                     KeyValueRow("Health", b.healthLabel)
                     b.cycleCount?.let { cycles ->
                         KeyValueRow("Charge Cycles", "$cycles cycles")
