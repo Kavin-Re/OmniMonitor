@@ -5,13 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
@@ -31,12 +34,27 @@ import kotlinx.coroutines.launch
 class GuardMonitorService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tickJob: Job? = null
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                SharedAppSessionManager.onScreenOff(applicationContext)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         _isRunning.value = true
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
         ensureChannel()
         ServiceCompat.startForeground(
             this,
@@ -79,6 +97,7 @@ class GuardMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenOffReceiver) }
         _isRunning.value = false
         tickJob?.cancel()
         serviceScope.cancel()

@@ -6,17 +6,38 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
@@ -24,14 +45,18 @@ import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.feature.lockout.ChildModePolicy
 import com.omnimonitor.app.feature.lockout.ChildMySpaceScreen
 import com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer
+import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.LockoutRoute
 import com.omnimonitor.app.feature.lockout.ParentCommandEngine
 import com.omnimonitor.app.feature.lockout.QrFamilyOutcome
 import com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler
+import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
 import com.omnimonitor.app.feature.lockout.TrustedTimeClock
+import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.theme.OmniMonitorTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class GuardMainActivity : ComponentActivity() {
     private var deepLinkStatus by mutableStateOf<String?>(null)
@@ -63,6 +88,13 @@ class GuardMainActivity : ComponentActivity() {
                         .fillMaxSize()
                         .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
                 ) {
+                    var showSharedSetup by remember {
+                        mutableStateOf(
+                            !isChildRestricted &&
+                                !SharedAppSessionManager.isSharedModeActive(this@GuardMainActivity) &&
+                                !ParentCommandEngine.hasLocalParentPin(this@GuardMainActivity)
+                        )
+                    }
                     if (isChildRestricted) {
                         ChildMySpaceScreen(
                             settings = settings,
@@ -74,6 +106,92 @@ class GuardMainActivity : ComponentActivity() {
                             },
                             onParentUnlocked = { isChildRestricted = false }
                         )
+                    } else if (showSharedSetup) {
+                        var quickPin by remember { mutableStateOf("") }
+                        var includeYoutube by remember { mutableStateOf(true) }
+                        var includeSpotify by remember { mutableStateOf(true) }
+                        var limitMins by remember { mutableIntStateOf(60) }
+                        var setupMsg by remember { mutableStateOf<String?>(null) }
+                        val hasRoot = remember { RootShellExecutor.hasSuBinary() }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text("OmniGuard • Shared Phone Setup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Set a Quick PIN so you can start uncounted Adult Sessions anytime, while keeping a calm daily budget for games and shared media.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            GroupedSection(title = "Shared Phone Defaults") {
+                                OutlinedTextField(
+                                    value = quickPin,
+                                    onValueChange = { quickPin = it.filter(Char::isDigit).take(8) },
+                                    label = { Text("4–8 Digit Quick PIN") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Include YouTube (App + Browser)")
+                                    Switch(checked = includeYoutube, onCheckedChange = { includeYoutube = it })
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Include Spotify")
+                                    Switch(checked = includeSpotify, onCheckedChange = { includeSpotify = it })
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(30, 60, 90).forEach { m ->
+                                        if (limitMins == m) {
+                                            Button(onClick = {}, modifier = Modifier.weight(1f)) { Text("${m}m") }
+                                        } else {
+                                            OutlinedButton(onClick = { limitMins = m }, modifier = Modifier.weight(1f)) { Text("${m}m") }
+                                        }
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        if (quickPin.length < 4) {
+                                            setupMsg = "Enter at least 4 digits for Quick PIN."
+                                            return@Button
+                                        }
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                ParentCommandEngine.setLocalParentPin(this@GuardMainActivity, quickPin)
+                                                GameLockoutCoordinator.activateSharedDeviceDefaults(
+                                                    this@GuardMainActivity,
+                                                    includeSpotify = includeSpotify,
+                                                    includeYoutube = includeYoutube
+                                                )
+                                                val dao = AppDatabase.getInstance(this@GuardMainActivity).lockDao()
+                                                dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)?.let { rule ->
+                                                    dao.upsertRule(rule.copy(dailyBudgetMs = limitMins * 60_000L, updatedAtUtc = System.currentTimeMillis()))
+                                                }
+                                                if (hasRoot) {
+                                                    RootShellExecutor.bootstrapSharedPhonePermissions(this@GuardMainActivity)
+                                                }
+                                            }
+                                            showSharedSetup = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(if (hasRoot) "Enable Shared Phone + Root Guard" else "Enable Shared Phone Mode")
+                                }
+                                setupMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(
+                                onClick = { showSharedSetup = false },
+                                modifier = Modifier.align(Alignment.End)
+                            ) { Text("Open Full Guard Console") }
+                        }
                     } else {
                         LockoutRoute(
                             usageAccessGranted = PermissionChecker.hasUsageStatsPermission(this@GuardMainActivity)

@@ -1,7 +1,7 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omniguard.app.PrivilegedShellExecutor
 import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
-import com.omnimonitor.app.core.shizuku.ShizukuShellExecutor
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -167,7 +167,7 @@ class PackageChangeReceiver : BroadcastReceiver() {
                 if (decision.shouldRelock) {
                     if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
                         DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(pkg), true)
-                    } else if (ShizukuShellExecutor.isShizukuAvailable()) {
+                    } else if (PrivilegedShellExecutor.isAvailable()) {
                         LockoutEnforcer.suspendPackageWithJournal(
                             context = context,
                             dao = dao,
@@ -175,7 +175,7 @@ class PackageChangeReceiver : BroadcastReceiver() {
                             packageName = pkg,
                             userSerial = userSerial,
                             bootId = "runtime",
-                            executor = ShizukuShellExecutor
+                            executor = PrivilegedShellExecutor
                         )
                     }
                     GameLockoutCoordinator.tickEnforcement(context)

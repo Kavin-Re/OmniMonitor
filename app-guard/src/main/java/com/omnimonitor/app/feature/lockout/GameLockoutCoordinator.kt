@@ -1,7 +1,7 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omniguard.app.PrivilegedShellExecutor
 import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
-import com.omnimonitor.app.core.shizuku.ShizukuShellExecutor
 import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -855,7 +855,7 @@ object GameLockoutCoordinator {
                 )
             }
             enforcementDetail = if (failed.isEmpty()) "T2_DEVICE_OWNER_SUSPEND" else "T2_DEVICE_OWNER_FAILED"
-        } else if (!isWebGame && ShizukuShellExecutor.isShizukuAvailable()) {
+        } else if (!isWebGame && PrivilegedShellExecutor.isAvailable()) {
             LockoutEnforcer.suspendPackageWithJournal(
                 context = context,
                 dao = dao,
@@ -863,14 +863,14 @@ object GameLockoutCoordinator {
                 packageName = packageName,
                 userSerial = userSerial,
                 bootId = "runtime",
-                executor = ShizukuShellExecutor
+                executor = PrivilegedShellExecutor
             )
-            LockoutEnforcer.forceStopAfterGrace(dao, ruleId, packageName, userSerial, "runtime", ShizukuShellExecutor)
+            LockoutEnforcer.forceStopAfterGrace(dao, ruleId, packageName, userSerial, "runtime", PrivilegedShellExecutor)
             runCatching {
                 val uid = context.packageManager.getApplicationInfo(packageName, 0).uid
-                LockoutEnforcer.ignorePipWithJournal(dao, packageName, uid, priorMode = 0, executor = ShizukuShellExecutor)
+                LockoutEnforcer.ignorePipWithJournal(dao, packageName, uid, priorMode = 0, executor = PrivilegedShellExecutor)
             }
-            enforcementDetail = "T2_SHIZUKU_SUSPEND"
+            enforcementDetail = "T2_PRIVILEGED_SUSPEND"
         } else if (Settings.canDrawOverlays(context)) {
             // T1 fallback: launch dedicated full-screen LockedAppActivity blocker
             val intent = Intent(context, LockedAppActivity::class.java).apply {
@@ -907,8 +907,8 @@ object GameLockoutCoordinator {
                 DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(susp.packageName), false)
                 dao.markSuspensionRestored(susp.packageName, susp.userSerial, System.currentTimeMillis())
                 released++
-            } else if (ShizukuShellExecutor.isShizukuAvailable()) {
-                if (LockoutEnforcer.unsuspendPackageWithJournal(dao, susp.packageName, susp.userSerial, "runtime", ShizukuShellExecutor)) {
+            } else if (PrivilegedShellExecutor.isAvailable()) {
+                if (LockoutEnforcer.unsuspendPackageWithJournal(dao, susp.packageName, susp.userSerial, "runtime", PrivilegedShellExecutor)) {
                     released++
                 }
             } else {
@@ -916,7 +916,7 @@ object GameLockoutCoordinator {
                 released++
             }
         }
-        released += LockoutEnforcer.restoreAllPipJournals(dao, ShizukuShellExecutor)
+        released += LockoutEnforcer.restoreAllPipJournals(dao, PrivilegedShellExecutor)
         NotificationSnoozeRegistry.snoozedPackages = emptySet()
         currentlyLockedPackages = emptySet()
         _liveBanner.value = null
@@ -1073,9 +1073,9 @@ object GameLockoutCoordinator {
             if (decision.shouldRelock) {
                 if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
                     DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(pkg), true)
-                } else if (ShizukuShellExecutor.isShizukuAvailable()) {
+                } else if (PrivilegedShellExecutor.isAvailable()) {
                     LockoutEnforcer.suspendPackageWithJournal(
-                        context, dao, decision.matchingRuleIds.first(), pkg, userSerial, "sync", ShizukuShellExecutor
+                        context, dao, decision.matchingRuleIds.first(), pkg, userSerial, "sync", PrivilegedShellExecutor
                     )
                 }
             }

@@ -1,7 +1,8 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omniguard.app.PrivilegedShellExecutor
+import com.omniguard.app.RootShellExecutor
 import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
-import com.omnimonitor.app.core.shizuku.ShizukuShellExecutor
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -1286,7 +1287,7 @@ fun LockoutRoute(
                             }
                             if (showTechDiagnostics) {
                                 if (healthStatus != null) {
-                                    Text("Shizuku T2: ${if (ShizukuShellExecutor.isShizukuAvailable()) "Connected" else "T1 Overlay Mode"}", style = MaterialTheme.typography.bodySmall)
+                                    Text("Privileged T2: ${PrivilegedShellExecutor.modeLabel()}", style = MaterialTheme.typography.bodySmall)
                                 }
                                 OutlinedButton(onClick = { showAdbSheet = !showAdbSheet }) {
                                     Text(if (showAdbSheet) "Hide ADB Recovery" else "ADB Emergency Recovery")

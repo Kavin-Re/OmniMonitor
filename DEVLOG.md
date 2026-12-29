@@ -992,3 +992,9 @@ PENDING DEVICE VERIFY:
 - Added Room-backed searchable event timeline (`SentinelDatabase.kt`: `AtisEventEntity`, `AtisEventDao`) and SHA-256-hashed Markdown report exporter (`EvidenceReportExporter.kt`).
 - Upgraded `SentinelMainActivity.kt` into a 5-tab ATIS dashboard (`Status`, `Live`, `History`, `Apps & RF`, `Harden`) and added `AtisEngineTest.kt`.
 - Verified `./gradlew :app:assembleDebug :app-guard:assembleDebug :app-sentinel:assembleDebug testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`).
+
+### 141. `:app-guard` Shared Phone First-Run & Root Priv-App Support
+- Added `RootShellExecutor` (`su -c` with 8s timeout + `bootstrapSharedPhonePermissions()` for `GET_USAGE_STATS`, `SYSTEM_ALERT_WINDOW`, and additive `UrlBarGamingWatcherService`) and `PrivilegedShellExecutor` (prefers `su`, falls back to `ShizukuShellExecutor`) wired into `GameLockoutCoordinator`, `ReinstallGuard`, and `LockoutScreen`.
+- Added Magisk/KernelSU systemless priv-app module template (`magisk-omniguard/`: `module.prop`, `service.sh`, `privapp-permissions-com.omniguard.app.xml`, `build_magisk_zip.sh`) installing `OmniGuard` into `/system/priv-app/OmniGuard/` so it is non-uninstallable on rooted phones.
+- Added `ACTION_SCREEN_OFF` receiver in `GuardMonitorService` for `SharedAppSessionManager.onScreenOff`, and a 1-tap **Shared Phone Setup** onboarding screen in `GuardMainActivity`.
+- Added `RootAndSharedPhoneTest` and verified `./gradlew :app-guard:testDebugUnitTest :app-guard:assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).

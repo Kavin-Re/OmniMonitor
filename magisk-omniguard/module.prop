@@ -1,0 +1,6 @@
+id=omniguard_privapp
+name=OmniGuard System Priv-App
+version=v1.0
+versionCode=1
+author=OmniMonitor
+description=Installs OmniGuard (com.omniguard.app) as a non-uninstallable system priv-app with UsageStats and WriteSecureSettings permissions for Shared Phone mode.
