@@ -305,14 +305,55 @@ class LockedAppActivity : ComponentActivity() {
                                 Spacer(Modifier.height(8.dp))
 
                                 if (!sharedZeroBudget && sharedRemainingMin > 0) {
+                                    var selectedIntentionMin by remember { mutableStateOf<Int?>(15.takeIf { sharedRemainingMin > 15 }) }
+                                    var chooserPauseSec by remember(isSharedChooser, pkgName) {
+                                        mutableIntStateOf(if (GameLockoutCoordinator.mindfulPauseEnabled) 5 else 0)
+                                    }
+                                    LaunchedEffect(chooserPauseSec) {
+                                        if (chooserPauseSec > 0) {
+                                            delay(1000L)
+                                            chooserPauseSec -= 1
+                                        }
+                                    }
+                                    Text(
+                                        "Session intention (optional limit):",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(5 to "5m", 15 to "15m", null to "Full").forEach { (mins, label) ->
+                                            val isSelected = selectedIntentionMin == mins
+                                            if (isSelected) {
+                                                Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(label) }
+                                            } else {
+                                                OutlinedButton(onClick = { selectedIntentionMin = mins }, modifier = Modifier.weight(1f)) { Text(label) }
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
                                     Button(
+                                        enabled = chooserPauseSec == 0,
                                         onClick = {
-                                            SharedAppSessionManager.startChildCountedSession(pkgName)
+                                            SharedAppSessionManager.startChildCountedSession(
+                                                targetKey = pkgName,
+                                                intentionMinutes = selectedIntentionMin
+                                            )
                                             finish()
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("Continue (uses budget • ${sharedRemainingMin}m left)")
+                                        Text(
+                                            if (chooserPauseSec > 0) {
+                                                "Take a breath (${chooserPauseSec}s)…"
+                                            } else {
+                                                val tag = selectedIntentionMin?.let { "${it}m goal" } ?: "full budget"
+                                                "Continue ($tag • ${sharedRemainingMin}m left)"
+                                            }
+                                        )
                                     }
                                 } else {
                                     val isSchedReason = reason.contains("Night Quiet", ignoreCase = true) ||

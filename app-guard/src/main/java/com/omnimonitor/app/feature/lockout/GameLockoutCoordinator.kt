@@ -215,6 +215,56 @@ object GameLockoutCoordinator {
         prefs.edit().putInt(KEY_GRANT_EPOCH, prefs.getInt(KEY_GRANT_EPOCH, 0) + 1).apply()
     }
 
+    suspend fun startStudySprint(context: Context, durationMinutes: Int): Int {
+        val safeMin = durationMinutes.coerceIn(5, 180)
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val nowUtc = TrustedTimeClock.now().trustedUtcMs
+        val nowEl = SystemClock.elapsedRealtime()
+        val durationMs = safeMin * 60_000L
+        dao.upsertTimer(
+            LockTimerEntity(
+                timerKey = "study_sprint:$DEFAULT_GAMES_POOL_ID",
+                ruleId = DEFAULT_GAMES_POOL_ID,
+                packageName = "*",
+                userSerial = ReinstallGuard.currentUserSerial(context),
+                timerType = "STUDY_SPRINT",
+                startedAtUtc = nowUtc,
+                expiresAtUtc = nowUtc + durationMs,
+                lastActiveElapsedMs = nowEl,
+                bootId = "runtime",
+                active = true
+            )
+        )
+        return safeMin
+    }
+
+    suspend fun stopStudySprint(context: Context) {
+        val dao = AppDatabase.getInstance(context).lockDao()
+        dao.deactivateTimer("study_sprint:$DEFAULT_GAMES_POOL_ID")
+    }
+
+    suspend fun grantEarnedTimeMinutes(context: Context, minutes: Int, reason: String = "earn_time"): Int {
+        val safeMin = minutes.coerceIn(1, 60)
+        val current = ParentCommandEngine.getHolidayGraceMinutes(context)
+        ParentCommandEngine.setHolidayGraceMinutes(context, current + safeMin)
+        incrementGrantEpoch(context)
+        val dao = AppDatabase.getInstance(context).lockDao()
+        dao.insertLockEvent(
+            LockEventEntity(
+                timestampUtc = TrustedTimeClock.now().trustedUtcMs,
+                elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                bootId = "runtime",
+                ruleId = DEFAULT_GAMES_POOL_ID,
+                packageName = "*",
+                userSerial = ReinstallGuard.currentUserSerial(context),
+                eventType = "EARN_TIME_GRANTED",
+                detail = "+${safeMin}m ($reason)",
+                metadataJson = null
+            )
+        )
+        return safeMin
+    }
+
     fun isCallActive(context: Context): Boolean {
         val callState = runCatching {
             val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
@@ -593,7 +643,8 @@ object GameLockoutCoordinator {
             val expiredKeys = expiredTimers.map { it.timerKey }.toSet()
             val validTimers = activeTimers.filter { it.timerKey !in expiredKeys }
             val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
-            if (hasActivePass) continue
+            val studySprintActive = validTimers.any { it.timerType == "STUDY_SPRINT" }
+            if (hasActivePass && !studySprintActive) continue
 
             val cooldownActive = validTimers.any { it.timerType == "COOLDOWN" }
             val gapSinceActive = if (lastGameActiveElapsedMs > 0L) (nowElapsed - lastGameActiveElapsedMs) else 0L
@@ -609,7 +660,9 @@ object GameLockoutCoordinator {
             } else rule
 
             val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
-            val isScheduledLock = isSleepNow || ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
+            val isScheduledLock = isSleepNow ||
+                ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc) ||
+                studySprintActive
             val remainingMsForShared = (effectiveBudgetMs - (currentUsage?.usedMs ?: 0L)).coerceAtLeast(0L)
             val sharedModeActive = SharedAppSessionManager.isSharedModeActive(context)
             var effectiveVisiblePackages = visiblePackages

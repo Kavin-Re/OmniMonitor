@@ -102,6 +102,7 @@ fun ChildMySpaceScreen(
     var tomorrowCycleKey by remember { mutableStateOf("") }
     var borrowedToday by remember { mutableStateOf(false) }
     var usageBreakdown by remember { mutableStateOf(UsageBreakdownReport(0L, emptyList(), emptyList(), emptyMap())) }
+    var recentUsages by remember { mutableStateOf<List<com.omnimonitor.app.core.database.entity.LockPoolUsageEntity>>(emptyList()) }
     var selectedFilterPkg by remember { mutableStateOf<String?>(null) }
     var showAllSessions by remember { mutableStateOf(false) }
     LaunchedEffect(mainRule) {
@@ -124,7 +125,9 @@ fun ChildMySpaceScreen(
                 holidayGraceMin = ParentCommandEngine.getHolidayGraceMinutes(context)
                 borrowAdjMin = ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, cKey)
                 borrowedToday = ParentCommandEngine.hasBorrowedToday(context, cKey)
-                val streak = FocusStreakTracker.compute(listOfNotNull(usage), r.dailyBudgetMs)
+                val history = dao.getRecentPoolUsages(r.ruleId, 7)
+                recentUsages = history
+                val streak = FocusStreakTracker.compute(history, r.dailyBudgetMs, currentCycleKey = cKey)
                 streakDays = streak.streakDays
                 streakSavedMin = streak.totalMinutesSaved
             }
@@ -427,11 +430,85 @@ fun ChildMySpaceScreen(
 
                     item {
                         GroupedSection(title = "Where Today's Time Went") {
-                            Text(
-                                text = "A clear mirror of your sessions today — tap any app to inspect when it ran.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                                Text(
+                                    text = "A clear mirror of your sessions today — tap any app to inspect when it ran.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (recentUsages.isNotEmpty()) {
+                                    val chartPrimary = MaterialTheme.colorScheme.primary
+                                    val chartSecondary = MaterialTheme.colorScheme.secondary
+                                    val ordered7d = recentUsages.sortedBy { it.cycleKey }
+                                    val avgMin7d = (ordered7d.sumOf { it.usedMs } / ordered7d.size.coerceAtLeast(1)) / 60_000L
+                                    val maxMin7d = ordered7d.maxOf { (it.usedMs / 60_000L) }.coerceAtLeast(budgetMin.coerceAtLeast(1L))
+                                    Text(
+                                        text = "7-Day Trend: Today ${usedMin}m vs ${avgMin7d}m avg",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.Bottom
+                                    ) {
+                                        ordered7d.forEach { day ->
+                                            val dayMin = (day.usedMs / 60_000L)
+                                            val frac = (dayMin.toFloat() / maxMin7d.toFloat()).coerceIn(0.08f, 1f)
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Bottom
+                                            ) {
+                                                androidx.compose.foundation.Canvas(
+                                                    modifier = Modifier.fillMaxWidth().height((28f * frac).dp)
+                                                ) {
+                                                    drawRect(
+                                                        color = if (day.cycleKey == todayCycleKey) chartPrimary else chartSecondary.copy(alpha = 0.65f)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = day.cycleKey.takeLast(2),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (usageBreakdown.appSummaries.size >= 2) {
+                                    val totalAppMs = usageBreakdown.appSummaries.sumOf { it.totalMs }.coerceAtLeast(1L)
+                                    val sliceColors = listOf(
+                                        MaterialTheme.colorScheme.primary,
+                                        MaterialTheme.colorScheme.secondary,
+                                        MaterialTheme.colorScheme.tertiary,
+                                        MaterialTheme.colorScheme.error
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        androidx.compose.foundation.Canvas(modifier = Modifier.size(56.dp)) {
+                                            var startAngle = -90f
+                                            usageBreakdown.appSummaries.take(4).forEachIndexed { idx, app ->
+                                                val sweep = (app.totalMs.toFloat() / totalAppMs.toFloat()) * 360f
+                                                drawArc(
+                                                    color = sliceColors[idx % sliceColors.size],
+                                                    startAngle = startAngle,
+                                                    sweepAngle = sweep,
+                                                    useCenter = false,
+                                                    style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Butt)
+                                                )
+                                                startAngle += sweep
+                                            }
+                                        }
+                                        Text(
+                                            text = "Top ${usageBreakdown.appSummaries.take(4).size} apps share today",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             if (usageBreakdown.appSummaries.isEmpty()) {
                                 Text(
                                     text = "No recorded sessions yet today — sessions appear here automatically as you play or watch.",

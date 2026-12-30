@@ -52,6 +52,9 @@ interface LockDao {
     @Query("SELECT * FROM lock_pool_usage WHERE cycleKey = :cycleKey")
     fun observeCycleUsage(cycleKey: String): Flow<List<LockPoolUsageEntity>>
 
+    @Query("SELECT * FROM lock_pool_usage WHERE ruleId = :ruleId AND packageName = '*' ORDER BY cycleKey DESC LIMIT :limit")
+    suspend fun getRecentPoolUsages(ruleId: String, limit: Int = 7): List<LockPoolUsageEntity>
+
     @Insert
     suspend fun insertUsageJournal(entry: LockUsageJournalEntity): Long
 

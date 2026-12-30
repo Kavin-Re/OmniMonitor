@@ -72,6 +72,7 @@ object SharedAppSessionManager {
 
     private val activeChildSessions = mutableSetOf<String>()
     private val childLeftSinceElapsedMs = mutableMapOf<String, Long>()
+    private val childIntentionExpiresByTarget = mutableMapOf<String, Long>()
 
     fun setSharedModeEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -143,16 +144,29 @@ object SharedAppSessionManager {
     }
 
     @Synchronized
-    fun startChildCountedSession(targetKey: String) {
-        activeChildSessions.add(canonicalTargetKey(targetKey))
+    fun startChildCountedSession(
+        targetKey: String,
+        intentionMinutes: Int? = null,
+        nowElapsedMs: Long = safeElapsedRealtime()
+    ) {
+        val canonical = canonicalTargetKey(targetKey)
+        activeChildSessions.add(canonical)
+        if (intentionMinutes != null && intentionMinutes > 0) {
+            childIntentionExpiresByTarget[canonical] = nowElapsedMs + (intentionMinutes * 60_000L)
+        } else {
+            childIntentionExpiresByTarget.remove(canonical)
+        }
     }
 
     @Synchronized
     fun clearChildSession(targetKey: String? = null) {
         if (targetKey == null) {
             activeChildSessions.clear()
+            childIntentionExpiresByTarget.clear()
         } else {
-            activeChildSessions.remove(canonicalTargetKey(targetKey))
+            val canonical = canonicalTargetKey(targetKey)
+            activeChildSessions.remove(canonical)
+            childIntentionExpiresByTarget.remove(canonical)
         }
     }
 
@@ -231,6 +245,13 @@ object SharedAppSessionManager {
         val childIt = activeChildSessions.iterator()
         while (childIt.hasNext()) {
             val childTarget = childIt.next()
+            val intentionExp = childIntentionExpiresByTarget[childTarget]
+            if (intentionExp != null && nowElapsedMs >= intentionExp) {
+                childIt.remove()
+                childIntentionExpiresByTarget.remove(childTarget)
+                childLeftSinceElapsedMs.remove(childTarget)
+                continue
+            }
             if (isTargetVisible(childTarget, visiblePackages, activeWebTarget)) {
                 childLeftSinceElapsedMs.remove(childTarget)
             } else {
@@ -248,6 +269,7 @@ object SharedAppSessionManager {
     fun onScreenOff(context: Context? = null): Boolean {
         activeChildSessions.clear()
         childLeftSinceElapsedMs.clear()
+        childIntentionExpiresByTarget.clear()
         val adult = getActiveAdultSession(context) ?: return false
         if (adult.duration == AdultSessionDuration.UNTIL_LOCK) {
             endAdultSession(context)

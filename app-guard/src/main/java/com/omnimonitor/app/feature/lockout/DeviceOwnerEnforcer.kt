@@ -96,6 +96,12 @@ object DeviceOwnerEnforcer {
                 if (android.os.Build.VERSION.SDK_INT >= 35) {
                     runCatching { dpm.addUserRestriction(admin, "no_add_private_profile") }
                 }
+                runCatching {
+                    dpm.setSystemUpdatePolicy(
+                        admin,
+                        android.app.admin.SystemUpdatePolicy.createWindowedInstallPolicy(120, 300)
+                    )
+                }
             }
             setTier(context, tier)
             true
@@ -132,11 +138,45 @@ object DeviceOwnerEnforcer {
             if (android.os.Build.VERSION.SDK_INT >= 35) {
                 runCatching { dpm.clearUserRestriction(admin, "no_add_private_profile") }
             }
+            runCatching { dpm.setSystemUpdatePolicy(admin, null) }
             if (clearDeviceOwner) {
                 @Suppress("DEPRECATION")
                 dpm.clearDeviceOwnerApp(context.packageName)
             }
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * F-06: Enables or disables Android grayscale Wind-Down (`accessibility_display_daltonizer_enabled`).
+     */
+    fun setGrayscaleWindDown(
+        context: Context,
+        enabled: Boolean,
+        executor: com.omnimonitor.app.core.shizuku.ShellCommandExecutor? = com.omniguard.app.PrivilegedShellExecutor
+    ): Boolean {
+        val enabledVal = if (enabled) "1" else "0"
+        if (isDeviceOwner(context)) {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            if (dpm != null) {
+                val admin = ComponentName(context, OmniDeviceAdminReceiver::class.java)
+                val ok = runCatching {
+                    dpm.setSecureSetting(admin, "accessibility_display_daltonizer_enabled", enabledVal)
+                    if (enabled) {
+                        dpm.setSecureSetting(admin, "accessibility_display_daltonizer", "0")
+                    }
+                    true
+                }.getOrDefault(false)
+                if (ok) return true
+            }
+        }
+        if (executor != null) {
+            val (c1, _) = executor.run("settings put secure accessibility_display_daltonizer_enabled $enabledVal")
+            if (enabled) {
+                executor.run("settings put secure accessibility_display_daltonizer 0")
+            }
+            return c1 == 0
+        }
+        return false
     }
 }

@@ -109,4 +109,90 @@ class ResearchHardeningFixesTest {
         UrlBarGamingWatcher.inspectUrlText("com.android.chrome", "https://en.wikipedia.org/wiki/Android", elapsedMs = 3_000L)
         assertNull(UrlBarGamingWatcher.lastMatch.value)
     }
+
+    @Test
+    fun focusStreakExcludesIncompleteTodayAndCountsZeroUsageGapDays() {
+        val usages = listOf(
+            com.omnimonitor.app.core.database.entity.LockPoolUsageEntity(
+                ruleId = "games_pool",
+                cycleKey = "2026-12-30",
+                packageName = "*",
+                userSerial = 0,
+                usedMs = 10 * 60_000L,
+                saveGraceUsed = false,
+                lastUpdatedUtc = 0L
+            ),
+            com.omnimonitor.app.core.database.entity.LockPoolUsageEntity(
+                ruleId = "games_pool",
+                cycleKey = "2026-12-29",
+                packageName = "*",
+                userSerial = 0,
+                usedMs = 30 * 60_000L,
+                saveGraceUsed = false,
+                lastUpdatedUtc = 0L
+            ),
+            com.omnimonitor.app.core.database.entity.LockPoolUsageEntity(
+                ruleId = "games_pool",
+                cycleKey = "2026-12-27",
+                packageName = "*",
+                userSerial = 0,
+                usedMs = 45 * 60_000L,
+                saveGraceUsed = false,
+                lastUpdatedUtc = 0L
+            )
+        )
+        // 2026-12-30 is today (excluded); 2026-12-29 + missing 2026-12-28 (0m) + 2026-12-27 = 3-day streak.
+        val summary = FocusStreakTracker.compute(usages, dailyBudgetMs = 60 * 60_000L, currentCycleKey = "2026-12-30")
+        assertEquals(3, summary.streakDays)
+        assertEquals(30L + 60L + 15L, summary.totalMinutesSaved)
+    }
+
+    @Test
+    fun shareLinkUtilsBuildsWebSyncLink() {
+        val url = ShareLinkUtils.buildWebSyncLink("OMNI1|PASS|games|15")
+        assertTrue(url.startsWith("https://omniguard.app/sync?t="))
+        assertTrue(url.contains("OMNI1"))
+    }
+
+    @Test
+    fun sharedIntentionTimerExpiresChildSession() {
+        SharedAppSessionManager.clearChildSession()
+        SharedAppSessionManager.startChildCountedSession(
+            targetKey = "com.google.android.youtube",
+            intentionMinutes = 5,
+            nowElapsedMs = 10_000L
+        )
+        // Before 5m expires, session stays active
+        SharedAppSessionManager.onForegroundChanged(
+            context = null,
+            visiblePackages = setOf("com.google.android.youtube"),
+            nowElapsedMs = 10_000L + 4 * 60_000L
+        )
+        assertEquals(
+            SharedGateDecision.ALLOW_CHILD_COUNTED,
+            SharedAppSessionManager.evaluateSharedTarget(
+                sharedModeActive = true,
+                targetKey = "com.google.android.youtube",
+                remainingBudgetMs = 600_000L,
+                isScheduledLock = false,
+                nowElapsedMs = 10_000L + 4 * 60_000L
+            )
+        )
+        // After 5m expires, session resets to chooser
+        SharedAppSessionManager.onForegroundChanged(
+            context = null,
+            visiblePackages = setOf("com.google.android.youtube"),
+            nowElapsedMs = 10_000L + 5 * 60_000L + 1_000L
+        )
+        assertEquals(
+            SharedGateDecision.SHOW_CHOOSER,
+            SharedAppSessionManager.evaluateSharedTarget(
+                sharedModeActive = true,
+                targetKey = "com.google.android.youtube",
+                remainingBudgetMs = 600_000L,
+                isScheduledLock = false,
+                nowElapsedMs = 10_000L + 5 * 60_000L + 1_000L
+            )
+        )
+    }
 }

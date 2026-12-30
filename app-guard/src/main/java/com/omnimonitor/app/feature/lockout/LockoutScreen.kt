@@ -1307,6 +1307,112 @@ fun LockoutRoute(
                         }
                     }
                 }
+                item {
+                    var grayscaleWindDown by remember { mutableStateOf(false) }
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Focus Sprints, Wind-Down & Earn Time", fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Grayscale Wind-Down")
+                                    Text(
+                                        "Desaturates display via Device Owner or Root/Shizuku.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = grayscaleWindDown,
+                                    onCheckedChange = { on ->
+                                        scope.launch(Dispatchers.IO) {
+                                            val ok = DeviceOwnerEnforcer.setGrayscaleWindDown(context, on)
+                                            withContext(Dispatchers.Main) {
+                                                grayscaleWindDown = if (ok) on else grayscaleWindDown
+                                                statusMessage = if (ok) "Grayscale Wind-Down ${if (on) "ON" else "OFF"}." else "Requires Device Owner, Root, or Shizuku."
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                            Text("Study Sprint Allowlist (pauses distracting apps):", style = MaterialTheme.typography.bodySmall)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(25, 45, 60).forEach { sprintMin ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val applied = withContext(Dispatchers.IO) {
+                                                    GameLockoutCoordinator.startStudySprint(context, sprintMin)
+                                                }
+                                                statusMessage = "Study Sprint active for ${applied}m."
+                                                refreshState()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("${sprintMin}m", maxLines = 1) }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { GameLockoutCoordinator.stopStudySprint(context) }
+                                            statusMessage = "Study Sprint stopped."
+                                            refreshState()
+                                        }
+                                    }
+                                ) { Text("Stop") }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val authRequired = ParentCommandEngine.hasLocalParentPin(context) ||
+                                                withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true }
+                                            if (authRequired) {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    TotpVerificationService.verifyWithPinOrTotp(
+                                                        context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+                                                    )
+                                                }
+                                                if (!ok.authorized) {
+                                                    statusMessage = "Enter Quick PIN or TOTP in Guard tab to award Earn Time."
+                                                    return@launch
+                                                }
+                                            }
+                                            withContext(Dispatchers.IO) {
+                                                GameLockoutCoordinator.grantEarnedTimeMinutes(context, 15, "chore_or_study")
+                                            }
+                                            statusMessage = "Awarded +15m Earn Time credit."
+                                            refreshState()
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Earn Time +15m") }
+                                OutlinedButton(
+                                    onClick = {
+                                        val b = ParentCommandEngine.getPairedSecretBase32(context)
+                                        if (b == null) {
+                                            statusMessage = "Pair a Primary/Household phone first to sign TapBlok check-in QR."
+                                        } else {
+                                            generatedCommandToken = ParentCommandEngine.signCommand(
+                                                TotpEngine.decodeBase32(b),
+                                                ParentCommandType.LOCK_NOW,
+                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                0,
+                                                ParentCommandEngine.nextParentSequence(context),
+                                                TrustedTimeClock.now().trustedUtcMs
+                                            ).toTokenString()
+                                            statusMessage = "Household TapBlok Check-In QR ready in Family tab."
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("TapBlok QR") }
+                            }
+                        }
+                    }
+                }
             }
 
             // TAB 3: SECURITY, TOTP & RECOVERY

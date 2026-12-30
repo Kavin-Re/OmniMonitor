@@ -33,6 +33,7 @@ class TotpVerificationServiceTest {
         override suspend fun upsertPoolUsage(usage: LockPoolUsageEntity) {}
         override suspend fun getPoolUsage(ruleId: String, cycleKey: String, packageName: String, userSerial: Int): LockPoolUsageEntity? = null
         override fun observeCycleUsage(cycleKey: String) = flowOf(emptyList<LockPoolUsageEntity>())
+        override suspend fun getRecentPoolUsages(ruleId: String, limit: Int) = emptyList<LockPoolUsageEntity>()
         override suspend fun insertUsageJournal(entry: LockUsageJournalEntity) = 1L
         override suspend fun getUsageJournal(ruleId: String, cycleKey: String) = emptyList<LockUsageJournalEntity>()
         override suspend fun insertLockEvent(event: LockEventEntity): Long { events += event; return events.size.toLong() }
