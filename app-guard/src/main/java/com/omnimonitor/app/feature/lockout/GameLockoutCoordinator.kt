@@ -1270,12 +1270,26 @@ object GameLockoutCoordinator {
     }
 
     private fun launchBlockerIntent(context: Context, intent: Intent) {
-        if (Settings.canDrawOverlays(context)) {
-            context.startActivity(intent)
-            return
+        val startedWithOverlay = if (Settings.canDrawOverlays(context)) {
+            runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    val opts = android.app.ActivityOptions.makeBasic().apply {
+                        setPendingIntentBackgroundActivityStartMode(
+                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        )
+                    }.toBundle()
+                    context.startActivity(intent, opts)
+                } else {
+                    context.startActivity(intent)
+                }
+                true
+            }.getOrDefault(false)
+        } else {
+            false
         }
+        if (startedWithOverlay) return
         if (!UrlBarGamingWatcherService.launchOrGoHome(intent)) {
-            context.startActivity(intent)
+            runCatching { context.startActivity(intent) }
         }
     }
 

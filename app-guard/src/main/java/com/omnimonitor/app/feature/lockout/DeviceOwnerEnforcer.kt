@@ -92,6 +92,7 @@ object DeviceOwnerEnforcer {
                 dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
                 dpm.addUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
                 dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_VPN)
                 if (android.os.Build.VERSION.SDK_INT >= 35) {
                     runCatching { dpm.addUserRestriction(admin, "no_add_private_profile") }
                 }
@@ -127,6 +128,7 @@ object DeviceOwnerEnforcer {
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_VPN)
             if (android.os.Build.VERSION.SDK_INT >= 35) {
                 runCatching { dpm.clearUserRestriction(admin, "no_add_private_profile") }
             }

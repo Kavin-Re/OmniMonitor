@@ -133,13 +133,86 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         fun launchOrGoHome(intent: android.content.Intent): Boolean {
             val svc = activeInstance ?: return false
             val started = runCatching {
-                svc.startActivity(intent)
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    val opts = android.app.ActivityOptions.makeBasic().apply {
+                        setPendingIntentBackgroundActivityStartMode(
+                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        )
+                    }.toBundle()
+                    svc.startActivity(intent, opts)
+                } else {
+                    svc.startActivity(intent)
+                }
                 true
             }.getOrDefault(false)
             if (!started) {
+                svc.showAccessibilityOverlayShield(
+                    intent.getStringExtra(LockedAppActivity.EXTRA_REASON) ?: "App paused by OmniGuard"
+                )
                 svc.performGlobalAction(GLOBAL_ACTION_HOME)
             }
             return true
+        }
+    }
+
+    private var accessibilityShieldView: android.view.View? = null
+
+    private fun showAccessibilityOverlayShield(reasonText: String) {
+        val wm = getSystemService(WINDOW_SERVICE) as? android.view.WindowManager ?: return
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        mainHandler.post {
+            runCatching {
+                accessibilityShieldView?.let { existing ->
+                    runCatching { wm.removeViewImmediate(existing) }
+                    accessibilityShieldView = null
+                }
+                val container = android.widget.LinearLayout(this).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    gravity = android.view.Gravity.CENTER
+                    setBackgroundColor(android.graphics.Color.parseColor("#EE10141C"))
+                    setPadding(64, 64, 64, 64)
+                }
+                val title = android.widget.TextView(this).apply {
+                    text = "OmniGuard Focus Pause"
+                    setTextColor(android.graphics.Color.WHITE)
+                    textSize = 20f
+                    gravity = android.view.Gravity.CENTER
+                }
+                val body = android.widget.TextView(this).apply {
+                    text = reasonText
+                    setTextColor(android.graphics.Color.LTGRAY)
+                    textSize = 14f
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(0, 24, 0, 36)
+                }
+                val homeBtn = android.widget.Button(this).apply {
+                    text = "Return Home"
+                    setOnClickListener {
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                        runCatching { wm.removeViewImmediate(container) }
+                        if (accessibilityShieldView === container) accessibilityShieldView = null
+                    }
+                }
+                container.addView(title)
+                container.addView(body)
+                container.addView(homeBtn)
+                val params = android.view.WindowManager.LayoutParams(
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                    android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    android.graphics.PixelFormat.TRANSLUCENT
+                )
+                wm.addView(container, params)
+                accessibilityShieldView = container
+                mainHandler.postDelayed({
+                    if (accessibilityShieldView === container) {
+                        runCatching { wm.removeViewImmediate(container) }
+                        accessibilityShieldView = null
+                    }
+                }, 2_800L)
+            }
         }
     }
 

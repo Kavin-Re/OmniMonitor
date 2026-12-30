@@ -12,6 +12,8 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -91,6 +93,18 @@ fun LockoutRoute(
     val rules by dao.observeRules().collectAsState(initial = emptyList())
     val events by dao.observeLockEvents(30).collectAsState(initial = emptyList())
     var gamingDomainPackEnabled by remember { mutableStateOf(DnsDomainRuleRegistry.blockGamingDomains) }
+    var vpnDnsSinkholeActive by remember { mutableStateOf(false) }
+    val vpnPrepareLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == android.app.Activity.RESULT_OK) {
+            val vpnIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
+                action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
+            }
+            androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
+            vpnDnsSinkholeActive = true
+        }
+    }
     val liveBanner by GameLockoutCoordinator.liveBanner.collectAsState()
     val liveServiceRunning by GuardMonitorService.isRunning.collectAsState()
 
@@ -701,6 +715,52 @@ fun LockoutRoute(
                                     onCheckedChange = {
                                         gamingDomainPackEnabled = it
                                         DnsDomainRuleRegistry.blockGamingDomains = it
+                                        DnsDomainRuleRegistry.customDomainMatcher = if (it) {
+                                            { domain -> GamingDomainPack.matchesGamingDomain(domain) != null }
+                                        } else null
+                                    }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Local DNS Sinkhole (In-App WebViews)")
+                                    Text(
+                                        "Blocks web games & YouTube embeds inside Telegram/WhatsApp/Discord.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = vpnDnsSinkholeActive,
+                                    onCheckedChange = { enable ->
+                                        if (enable) {
+                                            DnsDomainRuleRegistry.blockGamingDomains = true
+                                            gamingDomainPackEnabled = true
+                                            DnsDomainRuleRegistry.customDomainMatcher = { domain ->
+                                                GamingDomainPack.matchesGamingDomain(domain) != null ||
+                                                    SharedAppSessionManager.isSharedTarget("webgame:$domain")
+                                            }
+                                            val prep = android.net.VpnService.prepare(context)
+                                            if (prep != null) {
+                                                vpnPrepareLauncher.launch(prep)
+                                            } else {
+                                                val vpnIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
+                                                    action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
+                                                }
+                                                androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
+                                                vpnDnsSinkholeActive = true
+                                            }
+                                        } else {
+                                            val stopIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
+                                                action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_STOP
+                                            }
+                                            context.startService(stopIntent)
+                                            vpnDnsSinkholeActive = false
+                                        }
                                     }
                                 )
                             }
@@ -1949,7 +2009,7 @@ fun LockoutRoute(
                                     }
                                 } else {
                                     Text(
-                                        "Provision once via PC ADB (accounts temporarily removed):\nadb shell dpm set-device-owner ${context.packageName}/.feature.lockout.OmniDeviceAdminReceiver",
+                                        "Provision once via PC ADB (remove Google/Samsung accounts, Dual Apps & secondary users first):\nadb shell dpm set-device-owner ${context.packageName}/.feature.lockout.OmniDeviceAdminReceiver",
                                         fontFamily = FontFamily.Monospace,
                                         style = MaterialTheme.typography.bodySmall
                                     )
