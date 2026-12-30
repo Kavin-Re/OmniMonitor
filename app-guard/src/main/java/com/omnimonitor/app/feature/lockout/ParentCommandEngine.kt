@@ -417,6 +417,24 @@ object ParentCommandEngine {
             .apply()
     }
 
+    fun getLastChildStatusUtc(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_stat_utc", 0L)
+
+    fun getLastRestrictedAppsUtc(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_apps_utc", 0L)
+
+    fun saveLastRestrictedAppsUtc(context: Context, issuedAtUtc: Long) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong("last_apps_utc", issuedAtUtc)
+            .apply()
+    }
+
+    fun getPairedSecretForPeer(context: Context, peerId: String): String? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val perPeer = if (peerId.isNotBlank()) prefs.getString("peer_secret_$peerId", null)?.takeIf { it.isNotBlank() } else null
+        return perPeer ?: getPairedSecretBase32(context)
+    }
+
     fun getLastChildStatusSummary(context: Context): String? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val ts = prefs.getLong("last_stat_utc", 0L)

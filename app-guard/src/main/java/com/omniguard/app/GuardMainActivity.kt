@@ -69,6 +69,7 @@ import kotlinx.coroutines.withContext
 
 class GuardMainActivity : ComponentActivity() {
     private var deepLinkStatus by mutableStateOf<String?>(null)
+    private var initialTabIndexState by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -154,6 +155,7 @@ class GuardMainActivity : ComponentActivity() {
                         var includeSpotify by remember { mutableStateOf(true) }
                         var limitMins by remember { mutableIntStateOf(60) }
                         var setupMsg by remember { mutableStateOf<String?>(null) }
+                        var createdRecoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
                         val hasRoot = remember { RootShellExecutor.hasSuBinary() }
 
                         Column(
@@ -166,6 +168,26 @@ class GuardMainActivity : ComponentActivity() {
                         ) {
                             Text("OmniGuard • Shared Phone Setup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(6.dp))
+                            if (createdRecoveryCodes.isNotEmpty()) {
+                                Text(
+                                    "Save these emergency recovery codes (each can unlock once if PIN is forgotten):",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                GroupedSection(title = "Emergency Recovery Codes") {
+                                    Text(
+                                        createdRecoveryCodes.joinToString("  •  "),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Button(
+                                    onClick = { showSharedSetup = false },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Saved — Open OmniGuard") }
+                            } else {
                             Text(
                                 "Set a Quick PIN so you can start uncounted Adult Sessions anytime, while keeping a calm daily budget for games and shared media.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -206,7 +228,7 @@ class GuardMainActivity : ComponentActivity() {
                                             return@Button
                                         }
                                         scope.launch {
-                                            withContext(Dispatchers.IO) {
+                                            val codes: List<String> = withContext(Dispatchers.IO) {
                                                 ParentCommandEngine.setLocalParentPin(this@GuardMainActivity, quickPin)
                                                 GameLockoutCoordinator.activateSharedDeviceDefaults(
                                                     this@GuardMainActivity,
@@ -220,8 +242,23 @@ class GuardMainActivity : ComponentActivity() {
                                                 if (hasRoot) {
                                                     RootShellExecutor.bootstrapSharedPhonePermissions(this@GuardMainActivity)
                                                 }
+                                                if (dao.getUnusedRecoveryCodes().isEmpty()) {
+                                                    val (plainCodes, entities) = com.omnimonitor.app.feature.lockout.TotpEngine.generateRecoveryCodes(
+                                                        count = 6,
+                                                        nowUtcMs = TrustedTimeClock.now().trustedUtcMs
+                                                    )
+                                                    dao.clearRecoveryCodes()
+                                                    dao.insertRecoveryCodes(entities)
+                                                    plainCodes
+                                                } else {
+                                                    emptyList()
+                                                }
                                             }
-                                            showSharedSetup = false
+                                            if (codes.isNotEmpty()) {
+                                                createdRecoveryCodes = codes
+                                            } else {
+                                                showSharedSetup = false
+                                            }
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth()
@@ -235,10 +272,12 @@ class GuardMainActivity : ComponentActivity() {
                                 onClick = { showSharedSetup = false },
                                 modifier = Modifier.align(Alignment.End)
                             ) { Text("Open Full Guard Console") }
+                            }
                         }
                     } else {
                         LockoutRoute(
-                            usageAccessGranted = usageAccessGranted
+                            usageAccessGranted = usageAccessGranted,
+                            initialTabIndex = initialTabIndexState
                         )
                     }
                     }
@@ -262,9 +301,16 @@ class GuardMainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        when (intent?.getStringExtra("navigate_to")?.lowercase()) {
+            "lockout", "overview" -> initialTabIndexState = 0
+            "apps", "games" -> initialTabIndexState = 1
+            "rules" -> initialTabIndexState = 2
+            "guard" -> initialTabIndexState = 3
+            "family" -> if (!com.omniguard.app.BuildConfig.SHARED_PHONE_ONLY) initialTabIndexState = 4
+        }
         val uri = intent?.data ?: return
-        if (uri.scheme == "omnimonitor" && uri.host == "sync") {
-            val token = uri.getQueryParameter("t") ?: return
+        val token = com.omnimonitor.app.feature.lockout.ShareLinkUtils.extractTokenFromUri(uri) ?: return
+        run {
             val db = AppDatabase.getInstance(applicationContext)
             kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs

@@ -385,7 +385,10 @@ fun ChildMySpaceScreen(
                                         GameLockoutCoordinator.sleepSchedule,
                                         TrustedTimeClock.now().trustedUtcMs
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
                                         StatusPill(
                                             text = if (isNightQuiet) "Night Quiet" else if (inGraceNow) "In Holiday Grace" else "Ready",
                                             tone = if (isNightQuiet) StatusTone.WARNING else StatusTone.GOOD

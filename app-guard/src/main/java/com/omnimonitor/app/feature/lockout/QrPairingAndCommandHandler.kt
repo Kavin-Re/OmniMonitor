@@ -133,10 +133,14 @@ object QrPairingAndCommandHandler {
 
         // 3b. Signed Status Receipt (OMNI_STAT1|...)
         if (trimmed.startsWith("OMNI_STAT1|")) {
-            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+            val peerIdHint = trimmed.split('|').getOrNull(1).orEmpty()
+            val b32 = ParentCommandEngine.getPairedSecretForPeer(context, peerIdHint)
                 ?: return QrFamilyOutcome.Rejected("Pair devices first.")
             val stat = ParentCommandEngine.verifyChildStatus(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid status receipt.")
+            if (stat.issuedAtUtc <= ParentCommandEngine.getLastChildStatusUtc(context)) {
+                return QrFamilyOutcome.Rejected("Status receipt already processed (replay rejected).")
+            }
             ParentCommandEngine.saveLastChildStatus(context, stat)
             runCatching {
                 val meshDao = com.omnimonitor.app.core.database.AppDatabase.getInstance(context).meshDao()
@@ -165,10 +169,15 @@ object QrPairingAndCommandHandler {
 
         // 3c. Signed Restricted Apps Snapshot (OMNI_APPS1|...)
         if (trimmed.startsWith("OMNI_APPS1|")) {
-            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+            val peerIdHint = trimmed.split('|').getOrNull(1).orEmpty()
+            val b32 = ParentCommandEngine.getPairedSecretForPeer(context, peerIdHint)
                 ?: return QrFamilyOutcome.Rejected("Pair devices first.")
             val apps = ParentCommandEngine.verifyRestrictedApps(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid restricted apps snapshot.")
+            if (apps.issuedAtUtc <= ParentCommandEngine.getLastRestrictedAppsUtc(context)) {
+                return QrFamilyOutcome.Rejected("Apps snapshot already processed (replay rejected).")
+            }
+            ParentCommandEngine.saveLastRestrictedAppsUtc(context, apps.issuedAtUtc)
             ParentCommandEngine.saveLastRestrictedApps(context, apps.appsCsv)
             return QrFamilyOutcome.CommandApplied("Synced restricted apps list.")
         }

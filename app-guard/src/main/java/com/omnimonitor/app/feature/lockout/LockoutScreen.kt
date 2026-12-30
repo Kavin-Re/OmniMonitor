@@ -84,6 +84,7 @@ import kotlinx.coroutines.withContext
 fun LockoutRoute(
     usageAccessGranted: Boolean,
     modifier: Modifier = Modifier,
+    initialTabIndex: Int = 0,
     onOpenDevices: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -108,7 +109,8 @@ fun LockoutRoute(
     val liveBanner by GameLockoutCoordinator.liveBanner.collectAsState()
     val liveServiceRunning by GuardMonitorService.isRunning.collectAsState()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(initialTabIndex) { mutableIntStateOf(initialTabIndex) }
+    val safeModeActive = remember { com.omnimonitor.app.core.resilience.SelfCrashGuard.safeModeActive }
     val sharedOnly = com.omniguard.app.BuildConfig.SHARED_PHONE_ONLY
     val tabs = if (sharedOnly) {
         listOf("Overview", "Apps", "Rules", "Guard")
@@ -140,6 +142,54 @@ fun LockoutRoute(
     var customRuleName by remember { mutableStateOf("") }
     var customRuleMins by remember { mutableStateOf("30") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var backupPassphrase by remember { mutableStateOf("") }
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        if (uri != null && backupPassphrase.length >= 6) {
+            scope.launch(Dispatchers.IO) {
+                val res = runCatching {
+                    val dbFile = context.getDatabasePath("omniguard.db")
+                    AppDatabase.getInstance(context).openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        java.io.FileInputStream(dbFile).use { inp ->
+                            com.omnimonitor.app.core.resilience.EncryptedBackupEngine.encryptChunked(inp, out, backupPassphrase.toCharArray())
+                        }
+                    }
+                    "Encrypted backup exported."
+                }.getOrElse { "Backup export failed: ${it.message}" }
+                withContext(Dispatchers.Main) { statusMessage = res }
+            }
+        } else if (uri != null) {
+            statusMessage = "Enter a backup passphrase (6+ chars) first."
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null && backupPassphrase.length >= 6) {
+            scope.launch(Dispatchers.IO) {
+                val res = runCatching {
+                    val tmpFile = java.io.File(context.cacheDir, "restore_omniguard.tmp.db")
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        java.io.FileOutputStream(tmpFile).use { out ->
+                            com.omnimonitor.app.core.resilience.EncryptedBackupEngine.decryptChunked(inp, out, backupPassphrase.toCharArray())
+                        }
+                    }
+                    val dbFile = context.getDatabasePath("omniguard.db")
+                    AppDatabase.getInstance(context).close()
+                    java.io.File(dbFile.absolutePath + "-wal").delete()
+                    java.io.File(dbFile.absolutePath + "-shm").delete()
+                    tmpFile.copyTo(dbFile, overwrite = true)
+                    tmpFile.delete()
+                    "Backup restored cleanly — restart OmniGuard to reload."
+                }.getOrElse { "Backup restore failed: ${it.message}" }
+                withContext(Dispatchers.Main) { statusMessage = res }
+            }
+        } else if (uri != null) {
+            statusMessage = "Enter the backup passphrase (6+ chars) first."
+        }
+    }
     var showAdbSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var autoSetChildAfterScan by remember { mutableStateOf(false) }
@@ -2013,6 +2063,39 @@ fun LockoutRoute(
                                         fontFamily = FontFamily.Monospace,
                                         style = MaterialTheme.typography.bodySmall
                                     )
+                                }
+                                androidx.compose.material3.HorizontalDivider()
+                                Text("Encrypted Settings & Rules Backup (.ombk)", fontWeight = FontWeight.Medium)
+                                if (safeModeActive) {
+                                    Text(
+                                        "Safe Mode Notice: Recent crash loop detected; heavy watchers are throttled for stability.",
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = backupPassphrase,
+                                    onValueChange = { backupPassphrase = it },
+                                    label = { Text("Backup Passphrase (6+ chars)") },
+                                    singleLine = true,
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = {
+                                        if (backupPassphrase.length < 6) {
+                                            statusMessage = "Enter a passphrase (6+ chars) before exporting."
+                                        } else {
+                                            exportBackupLauncher.launch("omniguard_backup.ombk")
+                                        }
+                                    }) { Text("Export .ombk") }
+                                    OutlinedButton(onClick = {
+                                        if (backupPassphrase.length < 6) {
+                                            statusMessage = "Enter the passphrase (6+ chars) before restoring."
+                                        } else {
+                                            importBackupLauncher.launch(arrayOf("*/*"))
+                                        }
+                                    }) { Text("Restore .ombk") }
                                 }
                             }
                         }

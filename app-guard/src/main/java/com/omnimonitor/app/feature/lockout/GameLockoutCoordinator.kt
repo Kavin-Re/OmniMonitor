@@ -177,6 +177,10 @@ object GameLockoutCoordinator {
     private const val LIVE_TIMER_CHANNEL_ID = "omnimonitor_live_timer"
     private const val LIVE_TIMER_NOTIF_ID = 4209
 
+    private val countOnlyWindowStartByPkg = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val countOnlyAccMsByPkg = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val countOnlyLastSeenByPkg = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun isCountOnlyYoutubeEnabled(context: Context): Boolean {
         val set = context.getSharedPreferences(PREF_SYNC, Context.MODE_PRIVATE)
             .getStringSet(KEY_COUNT_ONLY_PACKAGES, emptySet()) ?: emptySet()
@@ -617,20 +621,36 @@ object GameLockoutCoordinator {
             if (countOnlyActive.isNotEmpty()) {
                 if (isInteractive && !isKeyguardLocked && deltaMs > 0L) {
                     countOnlyActive.forEach { countPkg ->
-                        dao.insertUsageJournal(
-                            LockUsageJournalEntity(
-                                ruleId = rule.ruleId,
-                                cycleKey = cycleKey,
-                                packageName = countPkg,
-                                userSerial = ReinstallGuard.currentUserSerial(context),
-                                bootId = "runtime",
-                                startElapsedMs = (nowElapsed - deltaMs).coerceAtLeast(0L),
-                                endElapsedMs = nowElapsed,
-                                deltaMs = deltaMs,
-                                source = "COUNT_ONLY",
-                                recordedAtUtc = nowUtc
+                        val key = "${rule.ruleId}|$cycleKey|$countPkg"
+                        val prevSeen = countOnlyLastSeenByPkg[key] ?: 0L
+                        val startMs = if (prevSeen == 0L || (nowElapsed - prevSeen) > 10_000L) {
+                            (nowElapsed - deltaMs).coerceAtLeast(0L)
+                        } else {
+                            countOnlyWindowStartByPkg[key] ?: (nowElapsed - deltaMs).coerceAtLeast(0L)
+                        }
+                        countOnlyWindowStartByPkg[key] = startMs
+                        countOnlyLastSeenByPkg[key] = nowElapsed
+                        val accumulated = (countOnlyAccMsByPkg[key] ?: 0L) + deltaMs
+                        if (accumulated >= 30_000L) {
+                            countOnlyAccMsByPkg[key] = 0L
+                            countOnlyWindowStartByPkg[key] = nowElapsed
+                            dao.insertUsageJournal(
+                                LockUsageJournalEntity(
+                                    ruleId = rule.ruleId,
+                                    cycleKey = cycleKey,
+                                    packageName = countPkg,
+                                    userSerial = ReinstallGuard.currentUserSerial(context),
+                                    bootId = "runtime",
+                                    startElapsedMs = startMs,
+                                    endElapsedMs = nowElapsed,
+                                    deltaMs = accumulated,
+                                    source = "COUNT_ONLY",
+                                    recordedAtUtc = nowUtc
+                                )
                             )
-                        )
+                        } else {
+                            countOnlyAccMsByPkg[key] = accumulated
+                        }
                     }
                 }
                 effectiveVisiblePackages = effectiveVisiblePackages - countOnlyActive.toSet()
@@ -879,7 +899,13 @@ object GameLockoutCoordinator {
             LockoutEnforcer.forceStopAfterGrace(dao, ruleId, packageName, userSerial, "runtime", PrivilegedShellExecutor)
             runCatching {
                 val uid = context.packageManager.getApplicationInfo(packageName, 0).uid
-                LockoutEnforcer.ignorePipWithJournal(dao, packageName, uid, priorMode = 0, executor = PrivilegedShellExecutor)
+                val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager
+                val priorMode = if (appOps != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    appOps.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_PICTURE_IN_PICTURE, uid, packageName)
+                } else {
+                    0
+                }
+                LockoutEnforcer.ignorePipWithJournal(dao, packageName, uid, priorMode = priorMode, executor = PrivilegedShellExecutor)
             }
             enforcementDetail = "T2_PRIVILEGED_SUSPEND"
         } else if (Settings.canDrawOverlays(context)) {

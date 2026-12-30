@@ -85,4 +85,23 @@ object GameClassifier {
             GameClassification.NON_GAME -> false
         }
     }
+
+    /**
+     * Discovers package names across all accessible user profiles (Work Profile, Dual Apps, Private Space)
+     * using LauncherApps.getProfiles().
+     */
+    fun discoverCrossProfilePackages(context: android.content.Context): Set<String> {
+        val la = context.getSystemService(android.content.Context.LAUNCHER_APPS_SERVICE) as? android.content.pm.LauncherApps
+            ?: return emptySet()
+        val found = linkedSetOf<String>()
+        runCatching {
+            for (profile in la.profiles) {
+                for (activity in la.getActivityList(null, profile)) {
+                    val pkg = activity.applicationInfo.packageName
+                    if (pkg.isNotBlank()) found += pkg
+                }
+            }
+        }
+        return found
+    }
 }

@@ -19,12 +19,27 @@ object RootShellExecutor : ShellCommandExecutor {
         "/data/adb/magisk/su"
     )
 
+    @Volatile
+    private var cachedRootAvailable: Boolean = false
+    @Volatile
+    private var cachedRootCheckedAtMs: Long = 0L
+
     fun hasSuBinary(): Boolean = SU_PATHS.any { File(it).exists() }
 
     fun isRootAvailable(): Boolean {
-        if (!hasSuBinary()) return false
-        val (code, out) = run("id")
-        return code == 0 && out.contains("uid=0")
+        val now = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
+        if (cachedRootCheckedAtMs > 0L && (now - cachedRootCheckedAtMs) < 10_000L) {
+            return cachedRootAvailable
+        }
+        val available = if (!hasSuBinary()) {
+            false
+        } else {
+            val (code, out) = run("id")
+            code == 0 && out.contains("uid=0")
+        }
+        cachedRootAvailable = available
+        cachedRootCheckedAtMs = now
+        return available
     }
 
     override fun run(command: String): Pair<Int, String> {
@@ -57,15 +72,16 @@ object RootShellExecutor : ShellCommandExecutor {
         run("appops set $pkg GET_USAGE_STATS allow")
         run("appops set $pkg SYSTEM_ALERT_WINDOW allow")
         val a11yComp = "$pkg/com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService"
+        val safeCompRegex = Regex("^[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+$")
         val (_, currentRaw) = run("settings get secure enabled_accessibility_services")
-        val current = currentRaw.trim().takeIf { it != "null" && it.isNotBlank() }
-        val updated = if (current == null) {
-            a11yComp
-        } else if (current.split(":").contains(a11yComp)) {
-            current
-        } else {
-            "$current:$a11yComp"
-        }
+        val safeExisting = currentRaw.trim()
+            .takeIf { it != "null" && it.isNotBlank() }
+            ?.split(":")
+            ?.map { it.trim() }
+            ?.filter { safeCompRegex.matches(it) }
+            ?: emptyList()
+        val updatedList = (safeExisting + a11yComp).distinct()
+        val updated = updatedList.joinToString(":")
         run("settings put secure enabled_accessibility_services '$updated'")
         run("settings put secure accessibility_enabled 1")
         return "Root permissions & Accessibility watcher enabled."
