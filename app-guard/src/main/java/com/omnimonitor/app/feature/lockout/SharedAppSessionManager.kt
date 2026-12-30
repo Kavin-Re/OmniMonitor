@@ -59,7 +59,11 @@ object SharedAppSessionManager {
     val SHARED_WEB_DOMAINS: Set<String> = setOf(
         "youtube.com",
         "m.youtube.com",
-        "youtu.be"
+        "youtu.be",
+        "youtube-nocookie.com",
+        "yewtu.be",
+        "piped.video",
+        "invidious.io"
     )
 
     @Volatile
@@ -97,7 +101,7 @@ object SharedAppSessionManager {
     }
 
     fun matchesSharedWebDomain(hostOrUrl: String): String? {
-        val cleaned = hostOrUrl.trim()
+        val rawHost = hostOrUrl.trim()
             .lowercase()
             .removePrefix("https://")
             .removePrefix("http://")
@@ -105,7 +109,12 @@ object SharedAppSessionManager {
             .substringBefore("/")
             .substringBefore("?")
             .substringBefore(":")
-        if (cleaned.isBlank()) return null
+        if (rawHost.isBlank()) return null
+        val cleaned = if (rawHost.endsWith(".translate.goog")) {
+            rawHost.removeSuffix(".translate.goog").replace('-', '.')
+        } else {
+            rawHost
+        }
         return SHARED_WEB_DOMAINS.firstOrNull { cleaned == it }
             ?: SHARED_WEB_DOMAINS.firstOrNull { cleaned.endsWith(".$it") }
     }
@@ -266,6 +275,9 @@ object SharedAppSessionManager {
 
     private fun isTransientSystemOrIme(pkg: String, selfPackage: String): Boolean {
         return pkg == selfPackage ||
+            pkg == "com.omniguard.app" ||
+            pkg == "com.omniguard.shared" ||
+            pkg == "com.omnimonitor.app" ||
             pkg == "com.android.systemui" ||
             pkg.contains("inputmethod", ignoreCase = true) ||
             pkg.contains("keyboard", ignoreCase = true) ||

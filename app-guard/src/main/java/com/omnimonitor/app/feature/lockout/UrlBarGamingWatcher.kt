@@ -23,10 +23,15 @@ data class UrlMatchObservation(
 object UrlBarGamingWatcher {
     val BROWSER_PACKAGES = setOf(
         "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
         "org.mozilla.firefox",
+        "org.mozilla.fenix",
+        "org.mozilla.focus",
         "com.brave.browser",
         "com.microsoft.emmx",
         "com.opera.browser",
+        "com.opera.gx",
         "com.sec.android.app.sbrowser",
         "com.sec.android.app.sbrowser.beta",
         "com.duckduckgo.mobile.android",
@@ -34,8 +39,12 @@ object UrlBarGamingWatcher {
         "com.android.browser",
         "com.vivaldi.browser",
         "com.kiwibrowser.browser",
-        "com.yandex.browser"
+        "com.yandex.browser",
+        "org.torproject.torbrowser",
+        "com.google.android.googlequicksearchbox"
     )
+
+    private val DOMAIN_OR_URL_REGEX = Regex("^(https?://)?[a-z0-9-]+(\\.[a-z]{2,})+(/.*)?$", RegexOption.IGNORE_CASE)
 
     private val _lastMatch = MutableStateFlow<UrlMatchObservation?>(null)
     val lastMatch: StateFlow<UrlMatchObservation?> = _lastMatch.asStateFlow()
@@ -45,6 +54,19 @@ object UrlBarGamingWatcher {
 
     @Volatile
     var blockYoutubeShortsEnabled: Boolean = false
+
+    fun loadShortsBlockingPref(context: android.content.Context): Boolean {
+        val enabled = context.getSharedPreferences("omni_url_watcher_prefs", android.content.Context.MODE_PRIVATE)
+            .getBoolean("block_youtube_shorts", false)
+        blockYoutubeShortsEnabled = enabled
+        return enabled
+    }
+
+    fun setShortsBlockingEnabled(context: android.content.Context, enabled: Boolean) {
+        blockYoutubeShortsEnabled = enabled
+        context.getSharedPreferences("omni_url_watcher_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean("block_youtube_shorts", enabled).apply()
+    }
 
     fun inspectUrlText(
         browserPackage: String,
@@ -59,8 +81,7 @@ object UrlBarGamingWatcher {
             val prev = _lastMatch.value
             if (prev?.browserPackage == browserPackage) {
                 val trimmed = text.toString().trim()
-                val looksLikeNavigatedUrl = !trimmed.contains(' ') &&
-                    (trimmed.contains('.') || trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true))
+                val looksLikeNavigatedUrl = !trimmed.contains(' ') && DOMAIN_OR_URL_REGEX.matches(trimmed)
                 val graceExpired = elapsedMs - prev.observedAtElapsedMs > 15_000L
                 if (looksLikeNavigatedUrl || graceExpired) {
                     _lastMatch.value = null
@@ -105,25 +126,49 @@ object UrlBarGamingWatcher {
 }
 
 class UrlBarGamingWatcherService : AccessibilityService() {
+    companion object {
+        @Volatile
+        private var activeInstance: UrlBarGamingWatcherService? = null
+
+        fun launchOrGoHome(intent: android.content.Intent): Boolean {
+            val svc = activeInstance ?: return false
+            val started = runCatching {
+                svc.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                svc.performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+            return true
+        }
+    }
+
+    private val serviceScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
     private var lastTamperLogMs: Long = 0L
     private var lastInterceptedPkg: String? = null
     private var lastInterceptedAtMs: Long = 0L
     private var lastShortsBackAtMs: Long = 0L
 
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        activeInstance = this
+        UrlBarGamingWatcher.loadShortsBlockingPref(applicationContext)
+    }
+
+    override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).run { }
+        serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        super.onDestroy()
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        runCatching {
-            UrlBarGamingWatcher.interactiveWindowPackages = windows
-                .mapNotNull { it.root?.packageName?.toString() }
-                .toSet()
-        }
         val pkg = event.packageName?.toString() ?: return
         if (pkg == applicationContext.packageName) return
 
-        val isChildDevice = ChildModePolicy.isChildRestricted(
-            ParentCommandEngine.getRole(applicationContext),
-            DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
-        )
         val watchedSystemPkgs = setOf(
             "com.android.settings",
             "com.android.packageinstaller",
@@ -131,7 +176,31 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             "com.samsung.android.packageinstaller",
             "com.samsung.android.securefolder",
             "com.sec.android.app.launcher",
-            "com.samsung.android.lool"
+            "com.samsung.android.lool",
+            "com.miui.securitycenter",
+            "com.miui.apppredict",
+            "com.oplus.safecenter",
+            "com.coloros.safecenter"
+        )
+        // Green-team guard: skip Binder `windows` IPC on high-frequency content changes for unrelated apps.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            pkg !in UrlBarGamingWatcher.BROWSER_PACKAGES &&
+            pkg !in watchedSystemPkgs &&
+            pkg != "com.google.android.youtube" &&
+            pkg !in GameLockoutCoordinator.currentlyLockedPackages
+        ) {
+            return
+        }
+
+        runCatching {
+            UrlBarGamingWatcher.interactiveWindowPackages = windows
+                .mapNotNull { it.root?.packageName?.toString() }
+                .toSet()
+        }
+
+        val isChildDevice = ChildModePolicy.isChildRestricted(
+            ParentCommandEngine.getRole(applicationContext),
+            DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
         )
         val watchedVisible = (UrlBarGamingWatcher.interactiveWindowPackages + pkg).filter { it in watchedSystemPkgs }
         if (watchedVisible.isNotEmpty() &&
@@ -219,9 +288,17 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 val root = rootInActiveWindow
                 if (root != null) {
                     val isShorts = runCatching {
-                        root.findAccessibilityNodeInfosByViewId("com.google.android.youtube:id/shorts_player_view").isNotEmpty() ||
-                            root.findAccessibilityNodeInfosByViewId("com.google.android.youtube:id/reel_player_page_container").isNotEmpty()
+                        val shortsNodes = root.findAccessibilityNodeInfosByViewId("com.google.android.youtube:id/shorts_player_view").orEmpty()
+                        val reelNodes = root.findAccessibilityNodeInfosByViewId("com.google.android.youtube:id/reel_player_page_container").orEmpty()
+                        val found = shortsNodes.isNotEmpty() || reelNodes.isNotEmpty()
+                        @Suppress("DEPRECATION")
+                        shortsNodes.forEach { runCatching { it.recycle() } }
+                        @Suppress("DEPRECATION")
+                        reelNodes.forEach { runCatching { it.recycle() } }
+                        found
                     }.getOrDefault(false)
+                    @Suppress("DEPRECATION")
+                    runCatching { root.recycle() }
                     if (isShorts) {
                         lastShortsBackAtMs = nowMs
                         performGlobalAction(GLOBAL_ACTION_BACK)
@@ -275,12 +352,26 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             viewId.contains("search_box") ||
             viewId.contains("toolbar_title")
         ) {
-            val matched = UrlBarGamingWatcher.inspectUrlText(pkg, node.text)
-                ?: UrlBarGamingWatcher.inspectUrlText(pkg, node.contentDescription)
-            if (matched != null) {
-                val appCtx = applicationContext
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                    runCatching { GameLockoutCoordinator.tickEnforcement(appCtx) }
+            if (!node.isFocused) {
+                val urlStr = node.text?.toString() ?: node.contentDescription?.toString()
+                if (UrlBarGamingWatcher.blockYoutubeShortsEnabled &&
+                    urlStr != null &&
+                    urlStr.contains("youtube.com/shorts/", ignoreCase = true)
+                ) {
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (nowMs - lastShortsBackAtMs >= 1200L) {
+                        lastShortsBackAtMs = nowMs
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    }
+                    return
+                }
+                val matched = UrlBarGamingWatcher.inspectUrlText(pkg, node.text)
+                    ?: UrlBarGamingWatcher.inspectUrlText(pkg, node.contentDescription)
+                if (matched != null) {
+                    val appCtx = applicationContext
+                    serviceScope.launch {
+                        runCatching { GameLockoutCoordinator.tickEnforcement(appCtx) }
+                    }
                 }
             }
             return

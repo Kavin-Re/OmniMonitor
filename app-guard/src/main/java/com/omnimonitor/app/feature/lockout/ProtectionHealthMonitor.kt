@@ -41,10 +41,29 @@ object ProtectionHealthMonitor {
             runCatching {
                 val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                 val recentExit = am?.getHistoricalProcessExitReasons(context.packageName, 0, 1)?.firstOrNull()
-                if (recentExit != null && recentExit.reason == android.app.ApplicationExitInfo.REASON_LOW_MEMORY) {
-                    degraded += "RECENT_LMK_KILL"
+                when (recentExit?.reason) {
+                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> degraded += "RECENT_LMK_KILL"
+                    android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> degraded += "RECENT_FORCE_STOP"
+                    android.app.ApplicationExitInfo.REASON_USER_STOPPED -> degraded += "RECENT_USER_STOPPED"
+                    android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE -> degraded += "RECENT_PERMISSION_REVOKED"
+                    android.app.ApplicationExitInfo.REASON_CRASH,
+                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE,
+                    android.app.ApplicationExitInfo.REASON_ANR -> degraded += "RECENT_CRASH_OR_ANR"
+                }
+                if (am?.isBackgroundRestricted == true) {
+                    degraded += "BACKGROUND_RESTRICTED"
                 }
             }
+        }
+        if (ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED) {
+            val adbOn = runCatching {
+                android.provider.Settings.Global.getInt(
+                    context.contentResolver,
+                    android.provider.Settings.Global.ADB_ENABLED,
+                    0
+                ) == 1
+            }.getOrDefault(false)
+            if (adbOn) degraded += "ADB_DEBUGGING_ENABLED"
         }
 
         val um = context.getSystemService(Context.USER_SERVICE) as? UserManager

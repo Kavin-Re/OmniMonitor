@@ -69,16 +69,20 @@ object PermissionChecker {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    fun isNotificationServiceEnabled(context: Context): Boolean {
+    fun isNotificationServiceEnabled(
+        context: Context,
+        serviceClassName: String? = null
+    ): Boolean {
         val flat = Settings.Secure.getString(
             context.contentResolver,
             "enabled_notification_listeners"
         ) ?: return false
-        val expected = ComponentName(
-            context,
-            "com.omnimonitor.app.telemetry.notifications.NotificationHistoryService"
-        ).flattenToString()
-        return flat.split(":").any { it.equals(expected, ignoreCase = true) }
+        if (serviceClassName != null) {
+            val expected = ComponentName(context, serviceClassName).flattenToString()
+            return flat.split(":").any { it.equals(expected, ignoreCase = true) }
+        }
+        val pkgPrefix = "${context.packageName}/"
+        return flat.split(":").any { it.startsWith(pkgPrefix, ignoreCase = true) }
     }
 
     fun openUsageAccessSettings(context: Context) {

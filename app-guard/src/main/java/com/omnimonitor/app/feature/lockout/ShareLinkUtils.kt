@@ -25,7 +25,7 @@ object ShareLinkUtils {
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, "$title\nTap link in OmniMonitor:\n$link")
+            putExtra(Intent.EXTRA_TEXT, "$title\nTap link in OmniGuard:\n$link")
         }
         val chooser = Intent.createChooser(shareIntent, title).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

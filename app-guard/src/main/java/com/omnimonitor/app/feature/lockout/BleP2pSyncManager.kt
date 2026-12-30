@@ -61,17 +61,28 @@ object BleChunkCodec {
 
 class BleChunkAssembler {
     private var expectedTotal = -1
+    private var lastActivityMs = 0L
     private val chunks = mutableMapOf<Int, ByteArray>()
+
+    @Synchronized
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        lastActivityMs > 0L && (nowMs - lastActivityMs) > 30_000L
 
     @Synchronized
     fun reset() {
         expectedTotal = -1
+        lastActivityMs = 0L
         chunks.clear()
     }
 
     @Synchronized
     fun offer(packet: ByteArray): ByteArray? {
         if (packet.size < 3) return null
+        val nowMs = System.currentTimeMillis()
+        if (isExpired(nowMs)) {
+            reset()
+        }
+        lastActivityMs = nowMs
         val seq = packet[0].toInt() and 0xFF
         val total = packet[1].toInt() and 0xFF
         if (total !in 1..BleChunkCodec.MAX_CHUNKS || seq !in 0 until total) {
@@ -178,6 +189,11 @@ class BleP2pSyncManager(private val context: Context) {
                     value: ByteArray?
                 ) {
                     if (characteristic.uuid == CHAR_TX_UUID && value != null) {
+                        val nowMs = System.currentTimeMillis()
+                        serverAssemblers.entries.removeIf { it.value.isExpired(nowMs) }
+                        if (serverAssemblers.size >= 8 && !serverAssemblers.containsKey(device.address)) {
+                            serverAssemblers.keys.firstOrNull()?.let { serverAssemblers.remove(it) }
+                        }
                         val assembler = serverAssemblers.getOrPut(device.address) { BleChunkAssembler() }
                         val merged = assembler.offer(value)
                         if (merged != null) {
@@ -234,11 +250,18 @@ class BleP2pSyncManager(private val context: Context) {
             val advData = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
                 .addServiceUuid(ParcelUuid(SERVICE_UUID))
+                .build()
+            val scanResponse = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
                 .addServiceData(ParcelUuid(SERVICE_UUID), pairTag)
                 .build()
-            val cb = object : AdvertiseCallback() {}
+            val cb = object : AdvertiseCallback() {
+                override fun onStartFailure(errorCode: Int) {
+                    onStatus("BLE advertise failed (code=$errorCode)")
+                }
+            }
             advertiseCallback = cb
-            bt.bluetoothLeAdvertiser?.startAdvertising(advSettings, advData, cb)
+            bt.bluetoothLeAdvertiser?.startAdvertising(advSettings, advData, scanResponse, cb)
         }
 
         // 3. Scan for paired peer advertising the same SERVICE_UUID + pairTag
@@ -273,7 +296,7 @@ class BleP2pSyncManager(private val context: Context) {
         onStatus: (String) -> Unit
     ) {
         runCatching {
-            activeGatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
+            val gattCallback = object : BluetoothGattCallback() {
                 private var chunks: List<ByteArray> = emptyList()
                 private var chunkIdx = 0
                 private var negotiatedPayloadSize = BleChunkCodec.DEFAULT_CHUNK_PAYLOAD
@@ -388,7 +411,12 @@ class BleP2pSyncManager(private val context: Context) {
                     }
                     gatt.disconnect()
                 }
-            })
+            }
+            activeGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            } else {
+                device.connectGatt(context, false, gattCallback)
+            }
         }
     }
 

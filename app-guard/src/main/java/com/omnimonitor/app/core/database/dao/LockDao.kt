@@ -121,6 +121,9 @@ interface LockDao {
     @Query("DELETE FROM lock_rule_members WHERE ruleId = :ruleId")
     suspend fun deleteMembersForRule(ruleId: String)
 
+    @Query("DELETE FROM lock_rule_members WHERE source IN (:sources)")
+    suspend fun deleteMembersBySources(sources: List<String>)
+
     @Transaction
     suspend fun deleteCustomRuleWithMembers(ruleId: String) {
         deleteMembersForRule(ruleId)
@@ -132,4 +135,10 @@ interface LockDao {
         clearRecoveryCodes()
         if (codes.isNotEmpty()) insertRecoveryCodes(codes)
     }
+
+    @Query("DELETE FROM lock_usage_journal WHERE recordedAtUtc < :cutoffUtc")
+    suspend fun pruneOldUsageJournal(cutoffUtc: Long)
+
+    @Query("DELETE FROM lock_events WHERE timestampUtc < :cutoffUtc")
+    suspend fun pruneOldLockEvents(cutoffUtc: Long)
 }

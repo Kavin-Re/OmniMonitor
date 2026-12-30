@@ -788,6 +788,32 @@ fun LockoutRoute(
                                     }
                                 )
                             }
+                            var blockShorts by remember {
+                                mutableStateOf(UrlBarGamingWatcher.loadShortsBlockingPref(context))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Block YouTube Shorts (App + Browser)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = blockShorts,
+                                    onCheckedChange = { on ->
+                                        blockShorts = on
+                                        UrlBarGamingWatcher.setShortsBlockingEnabled(context, on)
+                                        statusMessage = if (on) {
+                                            "YouTube Shorts guard enabled (App + Browser /shorts/)."
+                                        } else {
+                                            "YouTube Shorts guard disabled."
+                                        }
+                                    }
+                                )
+                            }
                             OutlinedTextField(
                                 value = sharedPinInput,
                                 onValueChange = { sharedPinInput = it.filter { c -> c.isDigit() }.take(8) },
@@ -1825,7 +1851,7 @@ fun LockoutRoute(
                             )
                         }
                         Text(
-                            text = "Hard Lock (Device Owner, optional): adb shell dpm set-device-owner com.omnimonitor.app/.feature.lockout.OmniDeviceAdminReceiver (then turn Developer Options OFF).",
+                            text = "Hard Lock (Device Owner, optional): adb shell dpm set-device-owner ${context.packageName}/.feature.lockout.OmniDeviceAdminReceiver (then turn Developer Options OFF).",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

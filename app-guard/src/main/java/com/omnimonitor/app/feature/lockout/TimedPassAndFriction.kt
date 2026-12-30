@@ -7,11 +7,15 @@ object TimedPassAndFriction {
     const val ASYMMETRIC_HOLD_REQUIRED_MS = 10_000L
     const val REQUIRED_LOOSENING_PHRASE = "I CHOOSE TO LOOSEN THIS RULE"
 
+    private fun safeElapsed(): Long =
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+
     fun createTimedPass(
         ruleId: String,
         durationMinutes: Int,
         nowUtcMs: Long,
-        bootId: String
+        bootId: String,
+        nowElapsedMs: Long = safeElapsed()
     ): LockTimerEntity {
         val boundedMs = durationMinutes.coerceIn(5, 120) * 60_000L
         return LockTimerEntity(
@@ -22,7 +26,7 @@ object TimedPassAndFriction {
             timerType = "PASS",
             startedAtUtc = nowUtcMs,
             expiresAtUtc = nowUtcMs + boundedMs,
-            lastActiveElapsedMs = 0L,
+            lastActiveElapsedMs = if (nowElapsedMs > 0L) nowElapsedMs + boundedMs else 0L,
             bootId = bootId,
             active = true
         )
@@ -31,7 +35,8 @@ object TimedPassAndFriction {
     fun createBreakGlassTimer(
         ruleId: String,
         nowUtcMs: Long,
-        bootId: String
+        bootId: String,
+        nowElapsedMs: Long = safeElapsed()
     ): LockTimerEntity {
         return LockTimerEntity(
             timerKey = "$ruleId:BREAK_GLASS",
@@ -41,7 +46,7 @@ object TimedPassAndFriction {
             timerType = "BREAK_GLASS",
             startedAtUtc = nowUtcMs,
             expiresAtUtc = nowUtcMs + BREAK_GLASS_DURATION_MS,
-            lastActiveElapsedMs = 0L,
+            lastActiveElapsedMs = if (nowElapsedMs > 0L) nowElapsedMs + BREAK_GLASS_DURATION_MS else 0L,
             bootId = bootId,
             active = true
         )

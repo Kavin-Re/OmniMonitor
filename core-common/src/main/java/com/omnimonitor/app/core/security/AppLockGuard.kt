@@ -61,6 +61,36 @@ object AppLockGuard {
         return bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
+    private const val OWNER_BIO_KEY_ALIAS = "omni_owner_biometric_v1"
+
+    private fun buildOwnerCryptoObject(): BiometricPrompt.CryptoObject? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        var key = ks.getKey(OWNER_BIO_KEY_ALIAS, null) as? javax.crypto.SecretKey
+        if (key == null) {
+            val gen = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+                "AndroidKeyStore"
+            )
+            gen.init(
+                android.security.keystore.KeyGenParameterSpec.Builder(
+                    OWNER_BIO_KEY_ALIAS,
+                    android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                        android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setUserAuthenticationRequired(true)
+                    .setInvalidatedByBiometricEnrollment(true)
+                    .build()
+            )
+            key = gen.generateKey()
+        }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key)
+        return BiometricPrompt.CryptoObject(cipher)
+    }
+
     fun promptBiometricOwnerOnly(
         activity: Activity,
         onUnlocked: () -> Unit,
@@ -71,6 +101,12 @@ object AppLockGuard {
             return
         }
         runCatching {
+            val crypto = try {
+                buildOwnerCryptoObject()
+            } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+                onError("Biometric enrollment changed — unlock with Quick PIN / Parent TOTP.")
+                return
+            }
             val builder = BiometricPrompt.Builder(activity)
                 .setTitle("Phone Owner Unlock")
                 .setSubtitle("Verify with hardware fingerprint")
@@ -80,18 +116,20 @@ object AppLockGuard {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             }
-            builder.build().authenticate(
-                CancellationSignal(),
-                activity.mainExecutor,
-                object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                        onUnlocked()
-                    }
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                        onError(errString?.toString() ?: "Biometric failed")
-                    }
+            val callback = object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                    onUnlocked()
                 }
-            )
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    onError(errString?.toString() ?: "Biometric failed")
+                }
+            }
+            val prompt = builder.build()
+            if (crypto != null) {
+                prompt.authenticate(crypto, CancellationSignal(), activity.mainExecutor, callback)
+            } else {
+                prompt.authenticate(CancellationSignal(), activity.mainExecutor, callback)
+            }
         }.onFailure { err ->
             onError(err.message ?: "Biometric prompt unavailable")
         }

@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.SystemClock
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.LockEventEntity
+import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
 
@@ -19,8 +20,10 @@ object OtaUpdateManager {
     private const val KEY_PENDING_VER = "pending_version_code"
 
     fun stageMetadata(context: Context, apkUrl: String, sha256Hex: String, versionCode: Long) {
+        val cleanUrl = apkUrl.trim()
+        if (!cleanUrl.startsWith("https://")) return
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_PENDING_URL, apkUrl.trim())
+            .putString(KEY_PENDING_URL, cleanUrl)
             .putString(KEY_PENDING_SHA, sha256Hex.trim().lowercase())
             .putLong(KEY_PENDING_VER, versionCode)
             .apply()
@@ -70,14 +73,66 @@ object OtaUpdateManager {
         return currentSigners.isNotEmpty() && currentSigners == archiveSigners
     }
 
+    fun downloadAndInstallPendingIfAny(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val url = prefs.getString(KEY_PENDING_URL, null)?.trim()?.takeIf { it.startsWith("https://") } ?: return false
+        val sha = prefs.getString(KEY_PENDING_SHA, null)?.trim()?.lowercase()?.takeIf { it.length == 64 } ?: return false
+        val targetVer = prefs.getLong(KEY_PENDING_VER, 0L)
+        if (targetVer <= 0L) return false
+
+        val otaDir = File(context.filesDir, "ota").apply { mkdirs() }
+        val apkFile = File(otaDir, "pending_ota.apk")
+        val downloaded = runCatching {
+            val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                instanceFollowRedirects = false
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return@runCatching false
+            }
+            val maxBytes = 120L * 1024L * 1024L
+            var total = 0L
+            conn.inputStream.use { ins ->
+                apkFile.outputStream().use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) {
+                            conn.disconnect()
+                            return@runCatching false
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            conn.disconnect()
+            true
+        }.getOrDefault(false)
+
+        if (!downloaded || !verifyDownloadedApk(context, apkFile, sha)) {
+            apkFile.delete()
+            return false
+        }
+        prefs.edit().clear().apply()
+        return installVerifiedApk(context, apkFile)
+    }
+
     fun installVerifiedApk(context: Context, apkFile: File): Boolean {
         if (!apkFile.exists()) return false
-        if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
+        val isOwner = DeviceOwnerEnforcer.isDeviceOwner(context)
+        if (isOwner || context.packageManager.canRequestPackageInstalls()) {
             return runCatching {
                 val pi = context.packageManager.packageInstaller
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                        setRequireUserAction(
+                            if (isOwner) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                            else PackageInstaller.SessionParams.USER_ACTION_REQUIRED
+                        )
                     }
                 }
                 val sessionId = pi.createSession(params)
@@ -88,7 +143,8 @@ object OtaUpdateManager {
                             session.fsync(out)
                         }
                     }
-                    val statusIntent = Intent("com.omnimonitor.app.OTA_STATUS").setPackage(context.packageName)
+                    val statusIntent = Intent("${context.packageName}.OTA_STATUS")
+                        .setComponent(android.content.ComponentName(context, OtaStatusReceiver::class.java))
                     val pending = PendingIntent.getBroadcast(
                         context,
                         sessionId,
@@ -100,21 +156,7 @@ object OtaUpdateManager {
                 true
             }.getOrDefault(false)
         }
-        return if (context.packageManager.canRequestPackageInstalls()) {
-            runCatching {
-                val contentUri = androidx.core.content.FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    apkFile
-                )
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(contentUri, "application/vnd.android.package-archive")
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-                }
-                context.startActivity(intent)
-                true
-            }.getOrDefault(false)
-        } else false
+        return false
     }
 
     suspend fun onPackageReplacedCleanup(context: Context) {
@@ -135,6 +177,46 @@ object OtaUpdateManager {
                     metadataJson = null
                 )
             )
+        }
+    }
+}
+
+class OtaStatusReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        intent ?: return
+        when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                @Suppress("DEPRECATION")
+                val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                if (confirm != null) {
+                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(confirm) }
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> Unit
+            else -> {
+                val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+                val pending = goAsync()
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    try {
+                        AppDatabase.getInstance(context).lockDao().insertLockEvent(
+                            LockEventEntity(
+                                timestampUtc = System.currentTimeMillis(),
+                                elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                                bootId = "ota",
+                                ruleId = null,
+                                packageName = context.packageName,
+                                userSerial = 0,
+                                eventType = "OTA_FAILED",
+                                detail = "PackageInstaller status=$status $msg".take(160),
+                                metadataJson = null
+                            )
+                        )
+                    } finally {
+                        pending.finish()
+                    }
+                }
+            }
         }
     }
 }

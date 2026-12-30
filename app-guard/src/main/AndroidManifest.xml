@@ -15,8 +15,10 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
@@ -29,6 +31,7 @@
         android:allowBackup="false"
         android:icon="@android:drawable/ic_lock_lock"
         android:label="@string/app_name"
+        android:manageSpaceActivity="com.omnimonitor.app.feature.lockout.GuardManageSpaceActivity"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
@@ -49,10 +52,16 @@
         </activity>
 
         <activity
+            android:name="com.omnimonitor.app.feature.lockout.GuardManageSpaceActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <activity
             android:name="com.omnimonitor.app.feature.lockout.LockedAppActivity"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTask"
+            android:resizeableActivity="false"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
@@ -79,6 +88,16 @@
         </service>
 
         <service
+            android:name="com.omniguard.app.GuardNotificationListenerService"
+            android:exported="true"
+            android:label="OmniGuard Notification &amp; Media Guard"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name="com.omnimonitor.app.feature.lockout.LockoutTileService"
             android:exported="true"
             android:icon="@android:drawable/ic_lock_lock"
@@ -102,6 +121,10 @@
         </receiver>
 
         <receiver
+            android:name="com.omnimonitor.app.feature.lockout.OtaStatusReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name="com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver"
             android:exported="false" />
 
@@ -110,6 +133,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>

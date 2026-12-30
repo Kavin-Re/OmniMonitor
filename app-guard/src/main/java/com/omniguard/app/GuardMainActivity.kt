@@ -13,11 +13,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -25,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,6 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
@@ -88,6 +97,19 @@ class GuardMainActivity : ComponentActivity() {
                         .fillMaxSize()
                         .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
                 ) {
+                    var usageAccessGranted by remember {
+                        mutableStateOf(PermissionChecker.hasUsageStatsPermission(this@GuardMainActivity))
+                    }
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    DisposableEffect(lifecycleOwner) {
+                        val obs = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                usageAccessGranted = PermissionChecker.hasUsageStatsPermission(this@GuardMainActivity)
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(obs)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                    }
                     var showSharedSetup by remember {
                         mutableStateOf(
                             !isChildRestricted &&
@@ -95,7 +117,27 @@ class GuardMainActivity : ComponentActivity() {
                                 !ParentCommandEngine.hasLocalParentPin(this@GuardMainActivity)
                         )
                     }
-                    if (isChildRestricted) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        deepLinkStatus?.let { msg ->
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { deepLinkStatus = null }) { Text("Dismiss") }
+                                }
+                            }
+                        }
+                        if (isChildRestricted) {
                         ChildMySpaceScreen(
                             settings = settings,
                             onSelectThemeMode = { mode ->
@@ -117,6 +159,8 @@ class GuardMainActivity : ComponentActivity() {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .imePadding()
                                 .padding(20.dp),
                             verticalArrangement = Arrangement.Center
                         ) {
@@ -194,8 +238,9 @@ class GuardMainActivity : ComponentActivity() {
                         }
                     } else {
                         LockoutRoute(
-                            usageAccessGranted = PermissionChecker.hasUsageStatsPermission(this@GuardMainActivity)
+                            usageAccessGranted = usageAccessGranted
                         )
+                    }
                     }
                 }
             }

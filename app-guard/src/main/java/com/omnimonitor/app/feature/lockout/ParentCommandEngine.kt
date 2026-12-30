@@ -533,13 +533,24 @@ object ParentCommandEngine {
     fun verifyLocalParentPinWithGuard(
         context: Context,
         candidate: String,
-        nowUtcMs: Long = TrustedTimeClock.now().trustedUtcMs
+        nowUtcMs: Long = TrustedTimeClock.now(context = context).trustedUtcMs,
+        nowElapsedMs: Long = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
     ): LocalPinCheckResult {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val lockoutUntil = prefs.getLong("local_pin_lockout_until", 0L)
-        if (nowUtcMs < lockoutUntil) {
-            val waitSec = ((lockoutUntil - nowUtcMs) / 1000L).coerceAtLeast(1L)
-            return LocalPinCheckResult(false, "Locked for ${waitSec}s after failed PIN attempts", lockoutUntil)
+        val lockoutUntilElapsed = prefs.getLong("local_pin_lockout_until_elapsed", 0L)
+        val savedBoot = prefs.getInt("local_pin_lockout_boot", -1)
+        val currentBoot = runCatching {
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0)
+        }.getOrDefault(0)
+        val wallRemMs = (lockoutUntil - nowUtcMs).coerceAtLeast(0L)
+        val elapsedRemMs = if (savedBoot == currentBoot && nowElapsedMs > 0L && lockoutUntilElapsed > 0L) {
+            (lockoutUntilElapsed - nowElapsedMs).coerceAtLeast(0L)
+        } else 0L
+        val remMs = maxOf(wallRemMs, elapsedRemMs)
+        if (remMs > 0L) {
+            val waitSec = (remMs / 1000L).coerceAtLeast(1L)
+            return LocalPinCheckResult(false, "Locked for ${waitSec}s after failed PIN attempts", maxOf(lockoutUntil, nowUtcMs + remMs))
         }
         val stored = prefs.getString("local_parent_pin_hash", null)
             ?: return LocalPinCheckResult(false, "No Quick PIN configured")
@@ -551,7 +562,8 @@ object ParentCommandEngine {
             prefs.edit()
                 .putInt("local_pin_fails", 0)
                 .putLong("local_pin_lockout_until", 0L)
-                .apply()
+                .putLong("local_pin_lockout_until_elapsed", 0L)
+                .commit()
             return LocalPinCheckResult(true, "Quick PIN accepted")
         }
         val fails = prefs.getInt("local_pin_fails", 0) + 1
@@ -562,10 +574,13 @@ object ParentCommandEngine {
             else -> 0L
         }
         val nextLockUntil = if (cooldownMs > 0L) nowUtcMs + cooldownMs else 0L
+        val nextLockUntilElapsed = if (cooldownMs > 0L && nowElapsedMs > 0L) nowElapsedMs + cooldownMs else 0L
         prefs.edit()
             .putInt("local_pin_fails", fails)
             .putLong("local_pin_lockout_until", nextLockUntil)
-            .apply()
+            .putLong("local_pin_lockout_until_elapsed", nextLockUntilElapsed)
+            .putInt("local_pin_lockout_boot", currentBoot)
+            .commit()
         val msg = if (cooldownMs > 0L) {
             "Invalid Quick PIN ($fails fails) — locked for ${cooldownMs / 60_000L}m"
         } else {

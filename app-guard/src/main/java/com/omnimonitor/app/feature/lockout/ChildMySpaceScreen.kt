@@ -656,7 +656,7 @@ fun ChildMySpaceScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Privacy Promise: OmniMonitor only tracks your agreed game pool and Night Quiet. It never reads messages, DMs, photos, or schoolwork.",
+                                text = "Privacy Promise: OmniGuard only tracks your agreed focus pool and Night Quiet. It never reads messages, DMs, photos, or schoolwork.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -880,7 +880,7 @@ fun ChildMySpaceScreen(
             item {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "OmniMonitor • Calm Space v1.0",
+                    text = "OmniGuard • Calm Space",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier

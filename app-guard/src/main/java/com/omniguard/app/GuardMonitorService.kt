@@ -18,8 +18,10 @@ import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.feature.lockout.BleP2pSyncManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.PackageChangeReceiver
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
 import com.omnimonitor.app.feature.lockout.WifiP2pSyncManager
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,14 +33,31 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class GuardMonitorService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tickJob: Job? = null
-    private val screenOffReceiver = object : BroadcastReceiver() {
+    private var relayJob: Job? = null
+    @Volatile
+    private var screenInteractive = true
+    @Volatile
+    private var wasAccessibilityEnabled = false
+    @Volatile
+    private var wakeSignal = CompletableDeferred<Unit>()
+    private val packageChangeReceiver = PackageChangeReceiver()
+    private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                SharedAppSessionManager.onScreenOff(applicationContext)
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenInteractive = false
+                    SharedAppSessionManager.onScreenOff(applicationContext)
+                }
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT -> {
+                    screenInteractive = true
+                    wakeSignal.complete(Unit)
+                }
             }
         }
     }
@@ -49,10 +68,28 @@ class GuardMonitorService : Service() {
         super.onCreate()
         _isRunning.value = true
         runCatching {
+            val screenFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
             ContextCompat.registerReceiver(
                 this,
-                screenOffReceiver,
-                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                screenReceiver,
+                screenFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+        runCatching {
+            val pkgFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(
+                this,
+                packageChangeReceiver,
+                pkgFilter,
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
         }
@@ -90,19 +127,68 @@ class GuardMonitorService : Service() {
     }
 
     private fun startLoop() {
-        if (tickJob?.isActive == true) return
-        tickJob = serviceScope.launch {
-            while (isActive) {
-                runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
-                delay(1_500L)
+        if (tickJob?.isActive != true) {
+            wasAccessibilityEnabled = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isServiceEnabled(applicationContext)
+            tickJob = serviceScope.launch {
+                while (isActive) {
+                    val a11yNow = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isServiceEnabled(applicationContext)
+                    if (wasAccessibilityEnabled && !a11yNow &&
+                        (com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext) ==
+                            com.omnimonitor.app.feature.lockout.DeviceRole.CHILD_MANAGED ||
+                            GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty())
+                    ) {
+                        com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+                            context = applicationContext,
+                            tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
+                            notificationId = 9421,
+                            dedupKey = "a11y_revoked",
+                            cooldownMs = 120_000L,
+                            title = "OmniGuard Accessibility Guard stopped",
+                            body = "Tap to re-enable browser & settings protection.",
+                            targetRoute = "lockout"
+                        )
+                    }
+                    wasAccessibilityEnabled = a11yNow
+                    runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
+                    if (screenInteractive) {
+                        delay(1_500L)
+                    } else {
+                        if (wakeSignal.isCompleted) wakeSignal = CompletableDeferred()
+                        withTimeoutOrNull(30_000L) { wakeSignal.await() }
+                    }
+                }
+            }
+        }
+        if (relayJob?.isActive != true) {
+            relayJob = serviceScope.launch {
+                while (isActive) {
+                    if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(applicationContext)) {
+                        runCatching {
+                            val tokens = com.omnimonitor.app.feature.lockout.RemoteRelayClient.pollTokens(applicationContext)
+                            tokens.forEach { tok ->
+                                GameLockoutCoordinator.applySignedParentCommand(applicationContext, tok)
+                            }
+                        }
+                        delay(15_000L)
+                    } else {
+                        delay(60_000L)
+                    }
+                }
             }
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        GuardSyncWorker.enqueueImmediate(applicationContext)
+    }
+
     override fun onDestroy() {
-        runCatching { unregisterReceiver(screenOffReceiver) }
+        runCatching { unregisterReceiver(screenReceiver) }
+        runCatching { unregisterReceiver(packageChangeReceiver) }
         _isRunning.value = false
         tickJob?.cancel()
+        relayJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }

@@ -35,7 +35,7 @@ import com.omnimonitor.app.core.database.entity.TotpRecoveryCodeEntity
         MeshOutboxEntity::class
     ],
     version = 1,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun lockDao(): LockDao
@@ -51,7 +51,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "omniguard.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                ).build().also { INSTANCE = it }
             }
         }
     }

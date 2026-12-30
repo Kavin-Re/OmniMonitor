@@ -30,6 +30,8 @@ object GameClassifier {
 
     private val PWA_PREFIXES = listOf(
         "org.chromium.webapk.",
+        "com.sec.android.app.sbrowser.webapk.",
+        "com.microsoft.emmx.webapk.",
         "com.google.android.instantapps."
     )
 
@@ -60,7 +62,7 @@ object GameClassifier {
             "INCLUDE" -> return GameClassification.MANUAL_INCLUDE
             "EXCLUDE" -> return GameClassification.MANUAL_EXCLUDE
         }
-        if (info.category == ApplicationInfo.CATEGORY_GAME) {
+        if (info.category == ApplicationInfo.CATEGORY_GAME || isSuggestedGame(info.packageName)) {
             return GameClassification.AUTO_CATEGORY_GAME
         }
         if (PWA_PREFIXES.any { info.packageName.startsWith(it) }) {

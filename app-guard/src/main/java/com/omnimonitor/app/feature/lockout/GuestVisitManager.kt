@@ -21,7 +21,12 @@ object GuestVisitManager {
         "com.google.android.youtube",
         "com.google.android.apps.youtube.music",
         "app.revanced.android.youtube",
+        "app.revanced.android.apps.youtube.music",
+        "com.vanced.android.youtube",
         "org.schabi.newpipe",
+        "InfinityLoop1309.NewPipeEnhanced",
+        "com.github.libretube",
+        "com.futo.platformplayer",
         "com.samsung.android.game.gamehome"
     )
 
@@ -104,19 +109,20 @@ object GuestVisitManager {
     suspend fun endGuestVisit(context: Context, dao: LockDao) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         dao.deactivateTimer(GUEST_TIMER_KEY)
+        dao.deleteMembersBySources(listOf("GUEST_VISIT", "GUEST_VISIT_WEBAPK"))
         GameLockoutCoordinator.releaseAllLocks(context)
     }
 
     /**
-     * Monotonic expiry check: requires elapsedRealtime expiry (same boot) OR network-synced UTC expiry
-     * so offline forward-clocking cannot auto-expire a Guest Visit early.
+     * Monotonic expiry check: requires elapsedRealtime expiry (same boot) OR network-synced / auto-time UTC expiry
+     * so offline forward-clocking cannot auto-expire a Guest Visit early, while offline reboots still terminate.
      */
     suspend fun isGuestVisitActive(
         context: Context,
         dao: LockDao,
         nowUtc: Long,
         nowElapsed: Long = SystemClock.elapsedRealtime(),
-        isNetworkSynced: Boolean = TrustedTimeClock.now().isNetworkSynced
+        isNetworkSynced: Boolean = TrustedTimeClock.now(context = context).isNetworkSynced
     ): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ACTIVE, false)) return false
@@ -128,7 +134,7 @@ object GuestVisitManager {
         val expired = if (sameBoot && endElapsed > 0L) {
             nowElapsed >= endElapsed
         } else {
-            isNetworkSynced && endUtc > 0L && nowUtc >= endUtc
+            (isNetworkSynced || TrustedTimeClock.isAutoTimeEnabled(context)) && endUtc > 0L && nowUtc >= endUtc
         }
         if (expired) {
             endGuestVisit(context, dao)

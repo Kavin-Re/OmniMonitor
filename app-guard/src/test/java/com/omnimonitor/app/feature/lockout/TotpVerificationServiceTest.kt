@@ -58,7 +58,10 @@ class TotpVerificationServiceTest {
         }
         override suspend fun deleteRule(ruleId: String) {}
         override suspend fun deleteMembersForRule(ruleId: String) {}
+        override suspend fun deleteMembersBySources(sources: List<String>) {}
         override suspend fun clearRecoveryCodes() { codes.clear() }
+        override suspend fun pruneOldUsageJournal(cutoffUtc: Long) {}
+        override suspend fun pruneOldLockEvents(cutoffUtc: Long) {}
     }
 
     @Test

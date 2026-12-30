@@ -136,6 +136,7 @@ object P2pSyncProtocol {
 object P2pSyncQueue {
     private const val PREFS = "omni_p2p_queue"
 
+    @Synchronized
     fun enqueue(context: Context, token: String) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val list = peekAll(context).toMutableList()
@@ -149,11 +150,13 @@ object P2pSyncQueue {
         }
     }
 
+    @Synchronized
     fun peekAll(context: Context): List<String> {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("queued_lines", "") ?: ""
         return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
     }
 
+    @Synchronized
     fun clear(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("queued_lines").apply()
     }
@@ -171,6 +174,7 @@ class WifiP2pSyncManager(private val context: Context) {
     private var registeredServiceName: String? = null
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
     private var isResolving = false
+    private val resolveTimeoutHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val activeInfoCallbacks = mutableListOf<Any>()
 
     private val running = AtomicBoolean(false)
@@ -323,12 +327,24 @@ class WifiP2pSyncManager(private val context: Context) {
             isResolving = true
             resolveQueue.removeFirst()
         }
+        val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val timeoutRunnable = Runnable {
+            if (completed.compareAndSet(false, true)) {
+                drainResolveQueue(nsdMgr, localPairId, onState, onStatusUpdated)
+            }
+        }
+        resolveTimeoutHandler.postDelayed(timeoutRunnable, 4_000L)
         nsdMgr.resolveService(next, object : NsdManager.ResolveListener {
             override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                drainResolveQueue(nsdMgr, localPairId, onState, onStatusUpdated)
+                resolveTimeoutHandler.removeCallbacks(timeoutRunnable)
+                if (completed.compareAndSet(false, true)) {
+                    drainResolveQueue(nsdMgr, localPairId, onState, onStatusUpdated)
+                }
             }
 
             override fun onServiceResolved(info: NsdServiceInfo) {
+                resolveTimeoutHandler.removeCallbacks(timeoutRunnable)
+                if (!completed.compareAndSet(false, true)) return
                 val host = info.host
                 val peerPair = info.attributes["pairId"]?.let { String(it, Charsets.UTF_8) }
                 if (host != null && (peerPair == null || peerPair == localPairId)) {

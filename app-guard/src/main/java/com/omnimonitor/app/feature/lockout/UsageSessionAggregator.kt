@@ -40,45 +40,45 @@ object UsageSessionAggregator {
         if (entries.isEmpty()) {
             return UsageBreakdownReport(0L, emptyList(), emptyList(), emptyMap())
         }
-        val sorted = entries.sortedBy { it.recordedAtUtc }
         val sessions = mutableListOf<UsageSessionBlock>()
+        entries.groupBy { it.packageName }.forEach { (pkg, pkgEntries) ->
+            val sorted = pkgEntries.sortedBy { it.recordedAtUtc }
+            var curStart = (sorted.first().recordedAtUtc - sorted.first().deltaMs).coerceAtLeast(0L)
+            var curEnd = sorted.first().recordedAtUtc
+            var curDur = sorted.first().deltaMs.coerceAtLeast(0L)
 
-        var curPkg = sorted.first().packageName
-        var curStart = (sorted.first().recordedAtUtc - sorted.first().deltaMs).coerceAtLeast(0L)
-        var curEnd = sorted.first().recordedAtUtc
-        var curDur = sorted.first().deltaMs.coerceAtLeast(0L)
-
-        for (i in 1 until sorted.size) {
-            val e = sorted[i]
-            val gap = e.recordedAtUtc - curEnd
-            if (e.packageName == curPkg && gap in 0L..MERGE_GAP_MS) {
-                curEnd = e.recordedAtUtc
-                curDur += e.deltaMs.coerceAtLeast(0L)
-            } else {
-                if (curDur > 0L) {
-                    sessions += UsageSessionBlock(
-                        packageName = curPkg,
-                        startUtcMs = curStart,
-                        endUtcMs = curEnd,
-                        durationMs = curDur,
-                        timeOfDay = bucketForTime(curStart, zoneId)
-                    )
+            for (i in 1 until sorted.size) {
+                val e = sorted[i]
+                val gap = e.recordedAtUtc - curEnd
+                if (gap in 0L..MERGE_GAP_MS) {
+                    curEnd = e.recordedAtUtc
+                    curDur += e.deltaMs.coerceAtLeast(0L)
+                } else {
+                    if (curDur > 0L) {
+                        sessions += UsageSessionBlock(
+                            packageName = pkg,
+                            startUtcMs = curStart,
+                            endUtcMs = curEnd,
+                            durationMs = curDur,
+                            timeOfDay = bucketForTime(curStart, zoneId)
+                        )
+                    }
+                    curStart = (e.recordedAtUtc - e.deltaMs).coerceAtLeast(0L)
+                    curEnd = e.recordedAtUtc
+                    curDur = e.deltaMs.coerceAtLeast(0L)
                 }
-                curPkg = e.packageName
-                curStart = (e.recordedAtUtc - e.deltaMs).coerceAtLeast(0L)
-                curEnd = e.recordedAtUtc
-                curDur = e.deltaMs.coerceAtLeast(0L)
+            }
+            if (curDur > 0L) {
+                sessions += UsageSessionBlock(
+                    packageName = pkg,
+                    startUtcMs = curStart,
+                    endUtcMs = curEnd,
+                    durationMs = curDur,
+                    timeOfDay = bucketForTime(curStart, zoneId)
+                )
             }
         }
-        if (curDur > 0L) {
-            sessions += UsageSessionBlock(
-                packageName = curPkg,
-                startUtcMs = curStart,
-                endUtcMs = curEnd,
-                durationMs = curDur,
-                timeOfDay = bucketForTime(curStart, zoneId)
-            )
-        }
+        sessions.sortBy { it.startUtcMs }
 
         val totalMs = sessions.sumOf { it.durationMs }.coerceAtLeast(1L)
         val byPkg = sessions.groupBy { it.packageName }

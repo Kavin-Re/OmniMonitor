@@ -36,7 +36,7 @@ object OemCompatibilityRegistry {
                 manufacturer = manufacturer.ifBlank { "Samsung" },
                 apiLevel = apiLevel,
                 quirkSummary = "One UI Sleeping/Deep Sleeping Apps can pause UsageStats & Accessibility watchers.",
-                recommendedAction = "Add OmniMonitor to Never Sleeping Apps and set Battery to Unrestricted.",
+                recommendedAction = "Add this app to Never Sleeping Apps and set Battery to Unrestricted.",
                 needsAutostartSetting = false,
                 supportsRestrictedSettingsRescue = restrictedRescue
             )
@@ -60,7 +60,7 @@ object OemCompatibilityRegistry {
                 manufacturer = manufacturer.ifBlank { "Motorola" },
                 apiLevel = apiLevel,
                 quirkSummary = "Near-stock Android with Moto Adaptive Battery throttling.",
-                recommendedAction = "Set OmniMonitor Battery usage to Unrestricted for reliable 1.5s lockout checks.",
+                recommendedAction = "Set app Battery usage to Unrestricted for reliable lockout checks.",
                 needsAutostartSetting = false,
                 supportsRestrictedSettingsRescue = restrictedRescue
             )
@@ -76,11 +76,19 @@ object OemCompatibilityRegistry {
     }
 
     fun openOemAutostartOrBatterySettings(context: Context): Boolean {
+        val appLabel = runCatching {
+            context.applicationInfo.loadLabel(context.packageManager).toString()
+        }.getOrDefault("OmniGuard")
         val candidates = listOf(
             Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
             Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"))
                 .putExtra("package_name", context.packageName)
-                .putExtra("package_label", "OmniMonitor"),
+                .putExtra("package_label", appLabel),
+            Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
+            Intent().setComponent(ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity")),
+            Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")),
+            Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")),
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
         )
         for (intent in candidates) {

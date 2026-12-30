@@ -40,8 +40,7 @@ class TimeRequestActionReceiver : BroadcastReceiver() {
                     P2pSyncQueue.enqueue(appCtx, tok)
                     ParentCommandEngine.clearPendingChildRequest(appCtx)
                     runCatching { RemoteRelayClient.pushToken(appCtx, tok) }
-                    runCatching { WifiP2pSyncManager(appCtx).startSyncSession(onState = { _, _ -> }, onStatusUpdated = {}) }
-                    runCatching { BleP2pSyncManager(appCtx).startSyncSession(lowLatency = true) }
+                    com.omniguard.app.GuardSyncWorker.enqueueExpeditedFlush(appCtx)
                 } else {
                     ParentCommandEngine.clearPendingChildRequest(appCtx)
                 }

@@ -6,6 +6,6 @@ import android.content.Intent
 
 class OmniDeviceAdminReceiver : DeviceAdminReceiver() {
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-        return "Disabling OmniMonitor Device Admin removes uninstall friction for your lockout rules."
+        return "Disabling OmniGuard Device Admin removes uninstall friction for your lockout rules."
     }
 }

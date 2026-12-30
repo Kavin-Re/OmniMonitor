@@ -14,7 +14,18 @@ object ChildModePolicy {
         "secure folder",
         "dual messenger",
         "uninstall",
-        "force stop"
+        "force stop",
+        "private space",
+        "multiple users",
+        "display over other apps",
+        "special app access",
+        "reset options",
+        "erase all data",
+        "battery optimization",
+        "clear storage",
+        "clear data",
+        "manage space",
+        "accessibility shortcut"
     )
 
     private val PACKAGE_INSTALLER_PACKAGES = setOf(
@@ -61,7 +72,12 @@ object ChildModePolicy {
                     "restricted" in lower
                 )
         }
-        if (packageName != "com.android.settings") return false
+        if (packageName != "com.android.settings" &&
+            packageName != "com.miui.securitycenter" &&
+            packageName != "com.miui.apppredict" &&
+            packageName != "com.oplus.safecenter" &&
+            packageName != "com.coloros.safecenter"
+        ) return false
         if (isSelfAppLabel && ("notification" in lower || "notifications" in lower)) {
             return false
         }

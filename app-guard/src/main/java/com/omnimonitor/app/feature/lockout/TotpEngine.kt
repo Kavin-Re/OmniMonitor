@@ -129,7 +129,8 @@ object TotpEngine {
         lockoutUntilUtc: Long,
         periodSeconds: Int = 30,
         digits: Int = 6,
-        algorithm: TotpAlgorithm = TotpAlgorithm.SHA1
+        algorithm: TotpAlgorithm = TotpAlgorithm.SHA1,
+        allowClockRollbackReset: Boolean = false
     ): TotpVerifyResult {
         if (nowUtcMs < lockoutUntilUtc) {
             return TotpVerifyResult.BruteForceLocked(lockoutUntilUtc)
@@ -139,7 +140,8 @@ object TotpEngine {
         val currentExpected = generateCodeForStep(secret, currentStep, digits, algorithm)
 
         if (constantTimeEquals(normalized, currentExpected)) {
-            if (currentStep <= lastAcceptedStep) {
+            val largeFutureRollback = allowClockRollbackReset && (lastAcceptedStep - currentStep > 10L)
+            if (currentStep <= lastAcceptedStep && !largeFutureRollback) {
                 return TotpVerifyResult.ReplayRejected(currentStep)
             }
             return TotpVerifyResult.Accepted(currentStep)

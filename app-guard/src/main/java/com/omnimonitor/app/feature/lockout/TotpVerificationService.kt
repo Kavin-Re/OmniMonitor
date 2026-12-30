@@ -129,7 +129,8 @@ object TotpVerificationService {
             lockoutUntilUtc = config.lockoutUntilUtc,
             periodSeconds = config.periodSeconds,
             digits = config.digits,
-            algorithm = algo
+            algorithm = algo,
+            allowClockRollbackReset = runCatching { TrustedTimeClock.now().isNetworkSynced }.getOrDefault(false)
         )
 
         return when (res) {

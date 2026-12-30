@@ -27,7 +27,7 @@ object GamingDomainPack {
     val ALL_GAMING_DOMAINS: Set<String> = CLOUD_GAMING_DOMAINS + WEB_GAME_DOMAINS
 
     fun matchesGamingDomain(hostOrUrl: String, customDomains: Set<String> = emptySet()): String? {
-        val cleaned = hostOrUrl.trim()
+        val rawHost = hostOrUrl.trim()
             .lowercase()
             .removePrefix("https://")
             .removePrefix("http://")
@@ -35,7 +35,12 @@ object GamingDomainPack {
             .substringBefore("/")
             .substringBefore("?")
             .substringBefore(":")
-        if (cleaned.isBlank()) return null
+        if (rawHost.isBlank()) return null
+        val cleaned = if (rawHost.endsWith(".translate.goog")) {
+            rawHost.removeSuffix(".translate.goog").replace('-', '.')
+        } else {
+            rawHost
+        }
 
         val pool = ALL_GAMING_DOMAINS + customDomains.map { it.lowercase() }
         return pool.firstOrNull { domain ->

@@ -21,6 +21,8 @@ data class ProtectionCheckResult(
 object ProtectedPackageGuard {
     val STATIC_CRITICAL_PACKAGES: Set<String> = setOf(
         "com.omnimonitor.app",
+        "com.omniguard.app",
+        "com.omniguard.shared",
         "android",
         "com.android.systemui",
         "com.android.settings",

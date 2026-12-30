@@ -39,4 +39,7 @@ interface MeshDao {
 
     @Query("UPDATE mesh_outbox SET sent = 1 WHERE id = :id")
     suspend fun markOutboxSent(id: Long)
+
+    @Query("DELETE FROM mesh_outbox WHERE sent = 1 AND createdAtUtc < :cutoffUtc")
+    suspend fun pruneSentOutbox(cutoffUtc: Long)
 }

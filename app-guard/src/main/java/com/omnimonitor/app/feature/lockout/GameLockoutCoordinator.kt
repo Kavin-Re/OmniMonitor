@@ -538,7 +538,10 @@ object GameLockoutCoordinator {
         val isKeyguardLocked = km?.isKeyguardLocked ?: false
         val interruptionFilter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
-        val (foregroundPkg, multiWindowPkgs) = queryVisiblePackages(context, nowUtc)
+        val (foregroundPkg, rawMultiWindowPkgs) = queryVisiblePackages(context, nowUtc)
+        val mediaPlayingShared = com.omniguard.app.GuardNotificationListenerService.activePlayingPackages
+            .filter { it in SharedAppSessionManager.SHARED_APP_PACKAGES }
+        val multiWindowPkgs = rawMultiWindowPkgs + mediaPlayingShared
         val urlMatch = UrlBarGamingWatcher.lastMatch.value
         val activeWebGameTag = if (urlMatch != null &&
             (foregroundPkg == urlMatch.browserPackage || urlMatch.browserPackage in multiWindowPkgs)
@@ -576,8 +579,15 @@ object GameLockoutCoordinator {
 
             val currentUsage = dao.getPoolUsage(rule.ruleId, cycleKey)
             val activeTimers = dao.getActiveTimers().filter { it.ruleId == rule.ruleId }
-            activeTimers.filter { it.expiresAtUtc <= nowUtc }.forEach { dao.deactivateTimer(it.timerKey) }
-            val validTimers = activeTimers.filter { it.expiresAtUtc > nowUtc }
+            val expiredTimers = activeTimers.filter { t ->
+                val wallExpired = t.expiresAtUtc <= nowUtc
+                val elapsedExpired = t.lastActiveElapsedMs > 0L && nowElapsed >= t.lastActiveElapsedMs &&
+                    (t.timerType == "PASS" || t.timerType == "BREAK_GLASS")
+                wallExpired || elapsedExpired
+            }
+            expiredTimers.forEach { dao.deactivateTimer(it.timerKey) }
+            val expiredKeys = expiredTimers.map { it.timerKey }.toSet()
+            val validTimers = activeTimers.filter { it.timerKey !in expiredKeys }
             val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             if (hasActivePass) continue
 
@@ -651,7 +661,7 @@ object GameLockoutCoordinator {
                     SharedGateDecision.SHOW_CHOOSER_LOCKED_AT_ZERO -> {
                         val remMin = (remainingMsForShared / 60_000L).toInt().coerceAtLeast(0)
                         val zeroBudget = isScheduledLock || remainingMsForShared <= 0L
-                        if (!drillModeEnabled && Settings.canDrawOverlays(context)) {
+                        if (!drillModeEnabled && (Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isServiceEnabled(context))) {
                             val reasonText = when {
                                 isScheduledLock -> "Night Quiet / Study active — Adult Session (Quick PIN) available"
                                 zeroBudget -> "Daily budget reached — Adult Session (Quick PIN) available"
@@ -666,7 +676,7 @@ object GameLockoutCoordinator {
                                 putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, remMin)
                                 putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, zeroBudget)
                             }
-                            runCatching { context.startActivity(chooserIntent) }
+                            runCatching { launchBlockerIntent(context, chooserIntent) }
                             val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
                             effectiveVisiblePackages = visiblePackages.filterNot { pkg ->
                                 SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
@@ -883,7 +893,17 @@ object GameLockoutCoordinator {
             runCatching { context.startActivity(intent) }
             enforcementDetail = "T1_REDIRECT"
         } else {
-            enforcementDetail = "NO_OVERLAY_OR_SHIZUKU"
+            val intent = Intent(context, LockedAppActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(LockedAppActivity.EXTRA_RULE_ID, ruleId)
+                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
+                putExtra(LockedAppActivity.EXTRA_REASON, reasonOverride ?: "Budget or schedule limit reached")
+            }
+            enforcementDetail = if (UrlBarGamingWatcherService.launchOrGoHome(intent)) {
+                "T1_A11Y_FALLBACK"
+            } else {
+                "NO_OVERLAY_OR_SHIZUKU"
+            }
         }
         dao.insertLockEvent(
             LockEventEntity(
@@ -1234,6 +1254,12 @@ object GameLockoutCoordinator {
                         if (set.isEmpty()) activeClassesByPkg.remove(t.packageName)
                     }
                 }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN,
+                UsageEvents.Event.DEVICE_SHUTDOWN -> {
+                    activeClassesByPkg.clear()
+                    latestPkg = null
+                }
             }
         }
         val activeSet = linkedSetOf<String>()
@@ -1243,28 +1269,47 @@ object GameLockoutCoordinator {
         return latestPkg to activeSet.toSet()
     }
 
+    private fun launchBlockerIntent(context: Context, intent: Intent) {
+        if (Settings.canDrawOverlays(context)) {
+            context.startActivity(intent)
+            return
+        }
+        if (!UrlBarGamingWatcherService.launchOrGoHome(intent)) {
+            context.startActivity(intent)
+        }
+    }
+
     private fun queryVisiblePackages(context: Context, nowUtc: Long): Pair<String?, Set<String>> {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null to emptySet()
         val wallNow = System.currentTimeMillis()
-        val queryStart = minOf(wallNow, nowUtc) - 1_800_000L
+        // 4h lookback prevents >30m continuous YouTube/game sessions from aging out of queryEvents.
+        val queryStart = minOf(wallNow, nowUtc) - 14_400_000L
         val queryEnd = maxOf(wallNow, nowUtc)
         return runCatching {
             val events = usm.queryEvents(queryStart, queryEnd)
             val event = UsageEvents.Event()
             val transitions = mutableListOf<UsageTransition>()
+            val seen = HashSet<String>()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
-                val pkg = event.packageName ?: continue
-                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
-                    event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
-                    event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
+                val type = event.eventType
+                if (type == UsageEvents.Event.ACTIVITY_RESUMED ||
+                    type == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    type == UsageEvents.Event.ACTIVITY_STOPPED ||
+                    type == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
+                    type == UsageEvents.Event.KEYGUARD_SHOWN ||
+                    type == UsageEvents.Event.DEVICE_SHUTDOWN
                 ) {
-                    transitions += UsageTransition(
-                        packageName = pkg,
-                        className = event.className ?: "",
-                        eventType = event.eventType,
-                        timestampMs = event.timeStamp
-                    )
+                    val pkg = event.packageName ?: ""
+                    val key = "${event.timeStamp}|$pkg|$type"
+                    if (seen.add(key)) {
+                        transitions += UsageTransition(
+                            packageName = pkg,
+                            className = event.className ?: "",
+                            eventType = type,
+                            timestampMs = event.timeStamp
+                        )
+                    }
                 }
             }
             resolveActivePackagesFromTransitions(transitions, UrlBarGamingWatcher.interactiveWindowPackages)

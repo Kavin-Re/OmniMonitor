@@ -105,6 +105,25 @@ class LockedAppActivity : ComponentActivity() {
         applyIntentExtras(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (isInMultiWindowMode) {
+            UrlBarGamingWatcherService.launchOrGoHome(
+                Intent(this, LockedAppActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+            )
+        }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode)
+        if (isInMultiWindowMode) {
+            goHome()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -350,7 +369,10 @@ class LockedAppActivity : ComponentActivity() {
                                                     if (req != null) {
                                                         P2pSyncQueue.enqueue(applicationContext, req)
                                                         WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
-                                                        chooserError = "Sent +15m request over Wi-Fi."
+                                                        runCatching {
+                                                            BleP2pSyncManager(applicationContext).startSyncSession(lowLatency = true)
+                                                        }
+                                                        chooserError = "Sent +15m request over Wi-Fi, BLE & Relay."
                                                     }
                                                 },
                                                 modifier = Modifier.weight(1f)
@@ -639,7 +661,7 @@ class LockedAppActivity : ComponentActivity() {
                                 if (askQrToken != null) {
                                     OutlinedButton(
                                         onClick = {
-                                            ShareLinkUtils.shareTokenLink(applicationContext, "OmniMonitor Time Request (+${askMinutes}m)", askQrToken!!)
+                                            ShareLinkUtils.shareTokenLink(applicationContext, "OmniGuard Time Request (+${askMinutes}m)", askQrToken!!)
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("Share Link via WhatsApp / SMS") }
