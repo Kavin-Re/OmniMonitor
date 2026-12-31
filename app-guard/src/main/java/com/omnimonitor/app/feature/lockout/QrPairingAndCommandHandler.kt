@@ -88,25 +88,25 @@ object QrPairingAndCommandHandler {
             // Zero-friction: also initialize Keystore-wrapped TOTP config + recovery codes if not already configured
             if (dao.getTotpConfig() == null) {
                 val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
-                    // Written-down codes stay valid. New ones wait in the console for the owner to save.
-                    OwnerSetupSecrets.ensureRecoveryCodes(dao)
-                    dao.upsertTotpConfig(
-                        TotpConfigEntity(
-                            id = 1,
-                            enabled = true,
-                            partnerMode = true,
-                            algorithm = "SHA1",
-                            digits = 6,
-                            periodSeconds = 30,
-                            keystoreAlias = TotpEngine.KEYSTORE_ALIAS,
-                            encryptedSecretBase64 = enc,
-                            ivBase64 = iv,
-                            lastAcceptedStep = -1L,
-                            failedAttempts = 0,
-                            lockoutUntilUtc = 0L,
-                            updatedAtUtc = nowUtcMs
-                        )
+                // Written-down codes stay valid. New ones wait in the console for the owner to save.
+                OwnerSetupSecrets.ensureRecoveryCodes(dao)
+                dao.upsertTotpConfig(
+                    TotpConfigEntity(
+                        id = 1,
+                        enabled = true,
+                        partnerMode = true,
+                        algorithm = "SHA1",
+                        digits = 6,
+                        periodSeconds = 30,
+                        keystoreAlias = TotpEngine.KEYSTORE_ALIAS,
+                        encryptedSecretBase64 = enc,
+                        ivBase64 = iv,
+                        lastAcceptedStep = -1L,
+                        failedAttempts = 0,
+                        lockoutUntilUtc = 0L,
+                        updatedAtUtc = nowUtcMs
                     )
+                )
             }
             val agreement = FamilyTrustAndPairing.loadAgreement(context)
             FamilyTrustAndPairing.saveAgreement(context, agreement.copy(lastSyncedUtc = nowUtcMs))
