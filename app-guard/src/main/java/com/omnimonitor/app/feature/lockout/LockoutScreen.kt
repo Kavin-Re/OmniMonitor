@@ -238,7 +238,7 @@ fun LockoutRoute(
             noUnlockNeeded = OwnerAuth.needsNoUnlock(context, dao)
             val nowUtc = TrustedTimeClock.now().trustedUtcMs
             ruleUsage = dao.observeRules().first().associate { it.ruleId to FocusStreakTracker.load(dao, it, nowUtc) }
-            val a11yExpected = ParentCommandEngine.hasLocalParentPin(context) || defaultRule.enabled
+            val a11yExpected = ParentCommandEngine.hasLocalParentPin(context) || defaultRule.enabled || SelfProtection.isGuarding(context)
             healthStatus = ProtectionHealthMonitor.evaluate(
                 context = context,
                 usageAccessGranted = usageNow,
@@ -1017,7 +1017,11 @@ fun LockoutRoute(
                                             pinConfigured = false
                                             sharedPinInput = ""
                                             statusMessage = "Quick PIN cleared."
-                                            scope.launch { refreshState() }
+                                            scope.launch {
+                                                // Without any code left, nobody could get past the protection.
+                                                withContext(Dispatchers.IO) { SelfProtection.reconcile(context, dao) }
+                                                refreshState()
+                                            }
                                         }
                                     }) { Text("Clear PIN") }
                                 }
@@ -1389,6 +1393,18 @@ fun LockoutRoute(
 
             // TAB 3: SECURITY, TOTP & RECOVERY
             3 -> {
+                item {
+                    SelfProtectionCard(
+                        gate = gate,
+                        dao = dao,
+                        refreshKey = Triple(resumeTick, totpConfig, noUnlockNeeded),
+                        onMessage = { statusMessage = it },
+                        onChanged = {
+                            deviceRole = ParentCommandEngine.getRole(context)
+                            scope.launch { refreshState() }
+                        }
+                    )
+                }
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2165,19 +2181,31 @@ fun LockoutRoute(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = {
                                             gate.require("Turn on Device Owner protection") {
-                                                val ok = DeviceOwnerEnforcer.applyChildHardening(context)
-                                                statusMessage = if (ok) "Applied uninstall/SafeBoot/ADB blocks." else "Failed."
+                                                scope.launch {
+                                                    statusMessage = withContext(Dispatchers.IO) { switchProtection(context, dao, on = true) }
+                                                    refreshState()
+                                                }
                                             }
                                         }) { Text("Enable Guard") }
                                         OutlinedButton(onClick = {
                                             gate.require("Release Device Owner protection") {
                                                 scope.launch {
-                                                    DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = false)
-                                                    statusMessage = "Released Device Owner restrictions."
+                                                    statusMessage = withContext(Dispatchers.IO) { switchProtection(context, dao, on = false) }
+                                                    refreshState()
                                                 }
                                             }
                                         }) { Text("Release Hardening") }
                                     }
+                                    OutlinedButton(onClick = {
+                                        gate.require("Turn on full lockdown") {
+                                            val ok = DeviceOwnerEnforcer.applyChildHardening(context, DeviceOwnerTier.FULL_KIOSK_CHILD)
+                                            statusMessage = if (ok) {
+                                                "Full lockdown is on: no factory reset, USB debugging, new users or VPN changes."
+                                            } else {
+                                                "Set a Quick PIN or pair a phone first, so that this can be undone."
+                                            }
+                                        }
+                                    }) { Text("Full Lockdown") }
                                 } else {
                                     Text(
                                         "Provision once via PC ADB (remove Google/Samsung accounts, Dual Apps & secondary users first):\n${DeviceOwnerEnforcer.provisioningCommand(context)}",

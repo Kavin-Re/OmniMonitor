@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -67,6 +68,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import com.omnimonitor.app.feature.lockout.OwnerAuth
 import com.omnimonitor.app.feature.lockout.OwnerSession
 import com.omnimonitor.app.feature.lockout.OwnerSetupSecrets
+import com.omnimonitor.app.feature.lockout.OwnerWindow
+import com.omnimonitor.app.feature.lockout.SelfProtection
 import com.omnimonitor.app.feature.lockout.rememberOwnerSessionSeconds
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.theme.OmniMonitorTheme
@@ -77,6 +80,16 @@ import kotlinx.coroutines.withContext
 class GuardMainActivity : ComponentActivity() {
     private var deepLinkStatus by mutableStateOf<String?>(null)
     private var initialTabIndexState by mutableIntStateOf(0)
+    private val deviceAdminRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        OwnerSession.onPickerResult()
+    }
+
+    private fun askForDeviceAdminIfProtected() {
+        if (!SelfProtection.isEnabled(this) || SelfProtection.isAdminActive(this)) return
+        OwnerSession.keepThroughPicker()
+        runCatching { deviceAdminRequest.launch(SelfProtection.requestAdminIntent(this)) }
+            .onFailure { OwnerSession.onPickerResult() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -161,6 +174,7 @@ class GuardMainActivity : ComponentActivity() {
                         var includeYoutube by remember { mutableStateOf(true) }
                         var includeSpotify by remember { mutableStateOf(true) }
                         var limitMins by remember { mutableIntStateOf(60) }
+                        var protectItself by remember { mutableStateOf(true) }
                         var setupMsg by remember { mutableStateOf<String?>(null) }
                         val createdRecoveryCodes by OwnerSetupSecrets.recoveryCodes.collectAsState()
                         val hasRoot = remember { RootShellExecutor.hasSuBinary() }
@@ -197,6 +211,7 @@ class GuardMainActivity : ComponentActivity() {
                                     onClick = {
                                         OwnerSetupSecrets.markRecoveryCodesSaved()
                                         showSharedSetup = false
+                                        askForDeviceAdminIfProtected()
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) { Text("Saved — Open OmniGuard") }
@@ -222,6 +237,9 @@ class GuardMainActivity : ComponentActivity() {
                                 }
                                 SwitchRow(checked = includeSpotify, onCheckedChange = { includeSpotify = it }) {
                                     Text("Include Spotify")
+                                }
+                                SwitchRow(checked = protectItself, onCheckedChange = { protectItself = it }) {
+                                    Text("Ask for the PIN before OmniGuard can be removed")
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf(30, 60, 90).forEach { m ->
@@ -266,8 +284,15 @@ class GuardMainActivity : ComponentActivity() {
                                                 }
                                                 OwnerSession.open()
                                                 OwnerSetupSecrets.ensureRecoveryCodes(dao)
+                                                if (protectItself) {
+                                                    SelfProtection.setEnabled(this@GuardMainActivity, true)
+                                                    SelfProtection.reconcile(this@GuardMainActivity, dao)
+                                                }
                                             }
-                                            if (OwnerSetupSecrets.recoveryCodes.value.isEmpty()) showSharedSetup = false
+                                            if (OwnerSetupSecrets.recoveryCodes.value.isEmpty()) {
+                                                showSharedSetup = false
+                                                askForDeviceAdminIfProtected()
+                                            }
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth()
@@ -298,6 +323,12 @@ class GuardMainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Coming back means that the owner is done with the system pages.
+        OwnerWindow.close()
     }
 
     override fun onStop() {

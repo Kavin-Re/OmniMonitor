@@ -34,7 +34,10 @@ object BlockerLauncher {
 
     fun onLockScreenVisible(visible: Boolean) {
         lockScreenVisible = visible
-        if (visible) cancelCheck()
+        if (visible) {
+            cancelCheck()
+            UrlBarGamingWatcherService.hideShield()
+        }
     }
 
     /** Returns how the lock screen was asked for. [Route.NONE] means that neither permission is available. */

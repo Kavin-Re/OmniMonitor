@@ -597,6 +597,9 @@ object GameLockoutCoordinator {
         }
     }
 
+    /** Runs [block] while no tick can suspend an app again. */
+    internal suspend fun <T> withoutEnforcement(block: () -> T): T = tickMutex.withLock { block() }
+
     private suspend fun tickEnforcementLocked(context: Context) {
         loadPersistedState(context)
         val db = AppDatabase.getInstance(context)

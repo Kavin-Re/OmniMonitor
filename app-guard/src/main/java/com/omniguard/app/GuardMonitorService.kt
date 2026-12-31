@@ -16,9 +16,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.feature.lockout.AccessibilityKeeper
 import com.omnimonitor.app.feature.lockout.BleP2pSyncManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.OwnerWindow
 import com.omnimonitor.app.feature.lockout.PackageChangeReceiver
+import com.omnimonitor.app.feature.lockout.SelfProtection
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
 import com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService
 import com.omnimonitor.app.feature.lockout.WifiP2pSyncManager
@@ -52,6 +55,7 @@ class GuardMonitorService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
                     SharedAppSessionManager.onScreenOff(applicationContext)
+                    OwnerWindow.close()
                 }
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_USER_PRESENT -> {
@@ -114,6 +118,7 @@ class GuardMonitorService : Service() {
         GuardServiceStarter.clearStoppedNotice(applicationContext)
         _isRunning.value = true
         com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.resumeIfEnabled(applicationContext)
+        serviceScope.launch { runCatching { SelfProtection.reconcile(applicationContext) } }
         startLoop()
     }
 
@@ -143,9 +148,11 @@ class GuardMonitorService : Service() {
             tickJob = serviceScope.launch {
                 while (isActive) {
                     val a11yNow = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isServiceEnabled(applicationContext)
-                    if (wasAccessibilityEnabled && !a11yNow &&
+                    val turnedOnAgain = AccessibilityKeeper.restoreIfStopped(applicationContext)
+                    if (wasAccessibilityEnabled && !a11yNow && !turnedOnAgain &&
                         (com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext) ==
                             com.omnimonitor.app.feature.lockout.DeviceRole.CHILD_MANAGED ||
+                            SelfProtection.mustBlock(applicationContext) ||
                             GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty())
                     ) {
                         com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(

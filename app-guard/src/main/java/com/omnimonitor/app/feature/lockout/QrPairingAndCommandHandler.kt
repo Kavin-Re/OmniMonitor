@@ -307,8 +307,9 @@ object QrPairingAndCommandHandler {
                 if (cmd.valueMinutes > 0) "Holiday Grace (+${cmd.valueMinutes}m a day) enabled for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "Holiday Grace turned off."
             }
             ParentCommandType.RELEASE_DEVICE_OWNER -> {
-                val ok = DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = cmd.valueMinutes == 1)
-                if (ok) "Device Owner protections released." else "Device Owner not active."
+                val ok = DeviceOwnerEnforcer.isDeviceOwner(context) &&
+                    SelfProtection.release(context, giveUpAdmin = cmd.valueMinutes == 1)
+                if (ok) "Device Owner protections released." else "Device Owner is not active, or an app could not be unsuspended."
             }
             ParentCommandType.START_GUEST_VISIT -> {
                 GuestVisitManager.startGuestVisit(context, dao, cmd.valueMinutes, nowUtcMs)

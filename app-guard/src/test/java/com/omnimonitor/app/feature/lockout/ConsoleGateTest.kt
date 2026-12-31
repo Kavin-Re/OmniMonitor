@@ -131,10 +131,11 @@ class ConsoleGateTest {
             "showA11yPrePrompt", "OwnerSession.clear()", "markRecoveryCodesSaved", "cancelTotpSetup",
             "confirmTotpSetup", "includeYoutube = it", "includeSpotify = it", "useShuffledKeypad", "sharedPinInput",
             "shuffledDigits", "expandedRuleApps = !", "setPrimaryClip", "shareTokenLink", "showTechDiagnostics = !",
-            "showAdbSheet = !", "confirmChildSwitch = false }", "showMoreControls = !", "applySignedParentCommand"
+            "showAdbSheet = !", "showComputerSetup = !", "adminRequest.launch(", "copy(\"", "confirmRemoval = false }", "confirmChildSwitch = false }", "showMoreControls = !", "applySignedParentCommand"
         )
-        val source = File("src/main/java/com/omnimonitor/app/feature/lockout/LockoutScreen.kt").readText()
-            .substringBefore("fun LockoutScreen(")
+        val folder = File("src/main/java/com/omnimonitor/app/feature/lockout")
+        val source = File(folder, "LockoutScreen.kt").readText().substringBefore("fun LockoutScreen(") +
+            File(folder, "SelfProtectionCard.kt").readText()
         val ungated = Regex("(onClick|onCheckedChange) = \\{").findAll(source).map { match ->
             var depth = 0
             var end = match.range.last

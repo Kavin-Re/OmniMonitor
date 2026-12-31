@@ -25,6 +25,8 @@ object OwnerSession {
     private var awaitingPickerResult = false
 
     fun open(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        // A picker that never reported back must not keep this session open after the app is left.
+        awaitingPickerResult = false
         _expiresAtElapsedMs.value = nowElapsedMs + TTL_MS
     }
 

@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -151,6 +152,10 @@ class LockedAppActivity : ComponentActivity() {
             ) {
                 if (isSelfTest) {
                     SelfTestScreen(onDone = ::finish)
+                    return@OmniMonitorTheme
+                }
+                guardSurface(intentState)?.let { surface ->
+                    OwnerPageScreen(surface, onAllowed = ::finish, onLeave = ::goHome)
                     return@OmniMonitorTheme
                 }
                 val scope = rememberCoroutineScope()
@@ -666,7 +671,7 @@ class LockedAppActivity : ComponentActivity() {
                                 }
                                 val isManagedChild = remember {
                                     ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
-                                        DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
+                                        SelfProtection.isChildPhone(applicationContext)
                                 }
                                 if (!isManagedChild && com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)) {
                                     OutlinedButton(
@@ -796,6 +801,20 @@ class LockedAppActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_GUARD_SURFACE = "extra_guard_surface"
+
+        /** Puts the owner check in front of a system page. */
+        fun ownerPageIntent(context: Context, surface: GuardSurface, packageName: String): Intent =
+            Intent(context, LockedAppActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_GUARD_SURFACE, surface.name)
+                putExtra(EXTRA_PACKAGE_NAME, packageName)
+                putExtra(EXTRA_REASON, surface.explanation)
+            }
+
+        private fun guardSurface(intent: Intent?): GuardSurface? =
+            intent?.getStringExtra(EXTRA_GUARD_SURFACE)?.let { name -> GuardSurface.entries.firstOrNull { it.name == name } }
+
         const val EXTRA_RULE_ID = "extra_rule_id"
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
         const val EXTRA_REASON = "extra_reason"

@@ -1,5 +1,6 @@
 package com.omniguard.app
 
+import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.os.UserManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.OtaUpdateManager
 import com.omnimonitor.app.feature.lockout.ProtectionHeartbeat
+import com.omnimonitor.app.feature.lockout.SelfProtection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -15,6 +17,17 @@ import kotlinx.coroutines.launch
 class GuardBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
+        if (action == DevicePolicyManager.ACTION_DEVICE_OWNER_CHANGED) {
+            val pending = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    runCatching { SelfProtection.onDeviceOwnerChanged(context.applicationContext) }
+                } finally {
+                    pending?.finish()
+                }
+            }
+            return
+        }
         if (action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == Intent.ACTION_USER_UNLOCKED

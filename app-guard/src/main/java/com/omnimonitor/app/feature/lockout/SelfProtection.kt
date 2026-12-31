@@ -1,0 +1,223 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.Manifest
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import android.provider.Settings
+import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.database.dao.LockDao
+import com.omnimonitor.app.core.notifications.NotificationTier
+import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+
+/**
+ * The owner's choice to protect OmniGuard itself: its app info, its device admin entry, its accessibility service and
+ * its permissions. It is separate from the phone mode, because the owner of a shared phone is an adult who keeps
+ * every other settings page.
+ *
+ * It only counts while there is a PIN or code to unlock with. Without one nobody could get past it.
+ */
+object SelfProtection {
+    private const val PREFS = "omni_self_protection"
+    private const val KEY_ENABLED = "enabled"
+
+    fun isEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
+
+    /** Turn on only when [OwnerAuth.isCredentialConfigured]. Written at once, because the process may be killed next. */
+    fun setEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).commit()
+    }
+
+    /** True on a protected phone and on a child's phone. */
+    fun isGuarding(context: Context): Boolean = isEnabled(context) || isChildPhone(context)
+
+    /** True when pages that weaken the guard must be closed right now. */
+    fun mustBlock(context: Context): Boolean = isGuarding(context) && !OwnerWindow.isOpen()
+
+    fun isChildPhone(context: Context): Boolean = ChildModePolicy.isChildRestricted(
+        ParentCommandEngine.getRole(context), DeviceOwnerEnforcer.isDeviceOwner(context)
+    )
+
+    fun adminComponent(context: Context) = ComponentName(context, OmniDeviceAdminReceiver::class.java)
+
+    fun isAdminActive(context: Context): Boolean = runCatching {
+        context.getSystemService(DevicePolicyManager::class.java).isAdminActive(adminComponent(context))
+    }.getOrDefault(false)
+
+    /** Start this for a result from an activity. Android ignores it when it opens as a new task. */
+    fun requestAdminIntent(context: Context): Intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+        .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent(context))
+        .putExtra(
+            DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+            "While this is on, OmniGuard cannot be uninstalled or force stopped. " +
+                "You can turn it off in OmniGuard with your PIN."
+        )
+
+    /**
+     * Brings the phone in line with the owner's choice. Safe to call often.
+     * Protection ends when the last PIN or code is gone, so that it can never lock everybody out.
+     */
+    suspend fun reconcile(context: Context, dao: LockDao = AppDatabase.getInstance(context).lockDao()) {
+        if (!isEnabled(context)) return
+        if (!OwnerAuth.isCredentialConfigured(context, dao)) {
+            setEnabled(context, false)
+            DeviceOwnerEnforcer.releaseChildHardening(context)
+            OwnerAuth.recordEvent(dao, "SELF_PROTECTION_OFF", "No PIN or code is left to unlock with")
+            return
+        }
+        if (DeviceOwnerEnforcer.isDeviceOwner(context) && !DeviceOwnerEnforcer.isHardened(context)) {
+            DeviceOwnerEnforcer.applyChildHardening(context)
+        }
+    }
+
+    /** Setting a Device Owner needs a computer, so it is a clear wish for protection. */
+    suspend fun onDeviceOwnerChanged(context: Context, dao: LockDao = AppDatabase.getInstance(context).lockDao()) {
+        if (DeviceOwnerEnforcer.isDeviceOwner(context) && OwnerAuth.isCredentialConfigured(context, dao)) {
+            setEnabled(context, true)
+            reconcile(context, dao)
+        }
+    }
+
+    /**
+     * Turns protection off and lets go of everything Android would keep: suspended apps, Device Owner and device
+     * admin. Returns false, and keeps Device Owner, when an app could not be unsuspended: nobody else could do it.
+     */
+    suspend fun release(context: Context, giveUpAdmin: Boolean): Boolean {
+        releasedAtMs = SystemClock.elapsedRealtime()
+        val wasEnabled = isEnabled(context)
+        setEnabled(context, false)
+        val released = if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
+            if (giveUpAdmin) GameLockoutCoordinator.releaseAllLocks(context)
+            GameLockoutCoordinator.withoutEnforcement {
+                DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = giveUpAdmin)
+            }
+        } else {
+            if (giveUpAdmin && isAdminActive(context)) {
+                runCatching {
+                    context.getSystemService(DevicePolicyManager::class.java).removeActiveAdmin(adminComponent(context))
+                }.isSuccess
+            } else true
+        }
+        if (!released) setEnabled(context, wasEnabled)
+        return released
+    }
+
+    @Volatile
+    private var releasedAtMs = Long.MIN_VALUE / 2
+
+    /** Android reports the end of device admin a moment after [release]. That report is not tampering. */
+    fun wasJustReleased(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
+        nowElapsedMs - releasedAtMs in 0 until 10_000L
+
+    internal fun resetForTest() {
+        releasedAtMs = Long.MIN_VALUE / 2
+    }
+
+    /** What to do when protection was weakened without the owner. */
+    suspend fun reportTampering(context: Context, eventType: String, title: String, body: String, notificationId: Int) {
+        runCatching { OwnerAuth.recordEvent(AppDatabase.getInstance(context).lockDao(), eventType, title) }
+        OmniNotificationRouter.post(
+            context = context,
+            tier = NotificationTier.P1_ACTION_REQUIRED,
+            notificationId = notificationId,
+            dedupKey = eventType,
+            cooldownMs = 120_000L,
+            title = title,
+            body = body,
+            targetRoute = "guard"
+        )
+    }
+}
+
+/**
+ * A short time in which the owner may open the guarded system pages. It lives in memory, uses the monotonic clock and
+ * ends after [TTL_MS], when the screen turns off, when OmniGuard opens again, or when the owner leaves for another app.
+ */
+object OwnerWindow {
+    const val TTL_MS = 2 * 60_000L
+
+    private data class State(val openedAtMs: Long, val endsOnLeave: Boolean)
+
+    @Volatile
+    private var state: State? = null
+
+    /** [endsOnLeave]: false when the owner still has to find the page, for example through the power menu. */
+    fun open(endsOnLeave: Boolean, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        state = State(nowElapsedMs, endsOnLeave)
+    }
+
+    fun close() {
+        state = null
+    }
+
+    fun isOpen(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
+        state?.let { nowElapsedMs - it.openedAtMs in 0 until TTL_MS } == true
+
+    fun onLeftForAnotherApp() {
+        if (state?.endsOnLeave == true) close()
+    }
+}
+
+/**
+ * Turns the accessibility service back on after somebody turned it off. Android allows this only when the owner
+ * granted WRITE_SECURE_SETTINGS from a computer.
+ */
+object AccessibilityKeeper {
+    private const val PREFS = "omni_self_protection"
+    private const val KEY_WAS_ON = "watcher_was_on"
+    private const val MAX_PER_HOUR = 5
+
+    private val attempts = ArrayDeque<Long>()
+
+    fun grantCommand(context: Context): String =
+        "adb shell pm grant ${context.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS}"
+
+    fun canRestore(context: Context): Boolean =
+        context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+
+    fun wasOn(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WAS_ON, false)
+
+    fun onServiceStarted(context: Context) {
+        // Whoever turned it on for the first time is still on its page, which must not close in front of them.
+        if (!wasOn(context)) OwnerWindow.open(endsOnLeave = true)
+        remember(context, true)
+    }
+
+    /** An owner who turns the service off with the pages open means it. */
+    fun onServiceStopped(context: Context) {
+        if (OwnerWindow.isOpen()) remember(context, false)
+    }
+
+    private fun remember(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WAS_ON, on).commit()
+    }
+
+    /** Returns true when the service was turned on again. Gives up for an hour if Android keeps turning it off. */
+    @Synchronized
+    fun restoreIfStopped(context: Context, nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        if (!SelfProtection.mustBlock(context) || !wasOn(context) || !canRestore(context)) return false
+        val component = ComponentName(context, UrlBarGamingWatcherService::class.java)
+        val resolver = context.contentResolver
+        val listed = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+            .split(':').filter { it.isNotBlank() && it != "null" }
+        val masterOn = Settings.Secure.getInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+        if (masterOn && listed.any { ComponentName.unflattenFromString(it) == component }) return false
+        while (attempts.isNotEmpty() && nowElapsedMs - attempts.first() >= 60 * 60_000L) attempts.removeFirst()
+        if (attempts.size >= MAX_PER_HOUR) return false
+        attempts += nowElapsedMs
+        return runCatching {
+            val others = listed.filter { ComponentName.unflattenFromString(it) != component }
+            Settings.Secure.putString(
+                resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, (others + component.flattenToString()).joinToString(":")
+            )
+            Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+        }.isSuccess
+    }
+
+    internal fun resetForTest() = attempts.clear()
+}

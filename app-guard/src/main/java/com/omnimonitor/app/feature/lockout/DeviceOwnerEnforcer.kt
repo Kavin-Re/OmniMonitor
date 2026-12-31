@@ -1,8 +1,10 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.app.admin.DevicePolicyManager
+import android.app.admin.SystemUpdatePolicy
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.os.UserManager
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -29,7 +31,7 @@ object DeviceOwnerEnforcer {
     }
 
     fun setTier(context: Context, tier: DeviceOwnerTier) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TIER, tier.name).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TIER, tier.name).commit()
     }
 
     fun setMasterBreakGlassCode(context: Context, code: String) {
@@ -74,44 +76,68 @@ object DeviceOwnerEnforcer {
         return runCatching { dpm.isDeviceOwnerApp(context.packageName) }.getOrDefault(false)
     }
 
+    /** True when this app cannot be uninstalled or force stopped, as far as Device Owner decides that. */
+    fun isHardened(context: Context): Boolean = isDeviceOwner(context) && runCatching {
+        policyManager(context).isUninstallBlocked(admin(context), context.packageName)
+    }.getOrDefault(false)
+
+    /** An adult uses a shared phone too, so only a child's phone may lose the factory reset, debugging and VPN pages. */
+    fun effectiveTier(
+        requested: DeviceOwnerTier,
+        sharedPhoneOnly: Boolean = com.omniguard.app.BuildConfig.SHARED_PHONE_ONLY
+    ): DeviceOwnerTier = if (sharedPhoneOnly) DeviceOwnerTier.UNINSTALL_GUARD_ONLY else requested
+
+    /**
+     * Full lockdown also blocks the factory reset, so it needs a way back: pass [hasUnlockPath] only when a PIN,
+     * code or paired phone exists. Every rule is applied on its own, so one a maker refuses does not stop the rest.
+     */
     fun applyChildHardening(
         context: Context,
         tier: DeviceOwnerTier = getTier(context),
-        hasRecoveryOrPairing: Boolean = true
+        hasUnlockPath: Boolean = ParentCommandEngine.hasLocalParentPin(context) ||
+            ParentCommandEngine.getPairedSecretBase32(context) != null,
+        sharedPhoneOnly: Boolean = com.omniguard.app.BuildConfig.SHARED_PHONE_ONLY
     ): Boolean {
         if (!isDeviceOwner(context)) return false
-        if (tier == DeviceOwnerTier.FULL_KIOSK_CHILD && !hasRecoveryOrPairing) {
-            return false
+        val effective = effectiveTier(tier, sharedPhoneOnly)
+        val full = effective == DeviceOwnerTier.FULL_KIOSK_CHILD
+        if (full && !hasUnlockPath) return false
+        val dpm = policyManager(context)
+        val admin = admin(context)
+        val guarded = runCatching { dpm.setUninstallBlocked(admin, context.packageName, true) }.isSuccess
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Keeps what is already protected, for example by a later version of this app.
+            runCatching {
+                dpm.setUserControlDisabledPackages(
+                    admin, (dpm.getUserControlDisabledPackages(admin) + context.packageName).distinct()
+                )
+            }
         }
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
-        val admin = ComponentName(context, OmniDeviceAdminReceiver::class.java)
-        return runCatching {
-            dpm.setUninstallBlocked(admin, context.packageName, true)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                dpm.setUserControlDisabledPackages(admin, listOf(context.packageName))
-            }
-            dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
-            if (tier == DeviceOwnerTier.FULL_KIOSK_CHILD) {
-                dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
-                dpm.addUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET)
-                dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
-                dpm.addUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
-                dpm.addUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
-                dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_VPN)
-                if (android.os.Build.VERSION.SDK_INT >= 35) {
-                    runCatching { dpm.addUserRestriction(admin, "no_add_private_profile") }
-                }
-                runCatching {
-                    dpm.setSystemUpdatePolicy(
-                        admin,
-                        android.app.admin.SystemUpdatePolicy.createWindowedInstallPolicy(120, 300)
-                    )
-                }
-            }
-            setTier(context, tier)
-            true
-        }.getOrDefault(false)
+        runCatching { dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT) }
+        // Going back from full lockdown lifts what only full lockdown sets.
+        for (restriction in fullLockdownRestrictions()) runCatching {
+            if (full) dpm.addUserRestriction(admin, restriction) else dpm.clearUserRestriction(admin, restriction)
+        }
+        runCatching {
+            dpm.setSystemUpdatePolicy(admin, if (full) SystemUpdatePolicy.createWindowedInstallPolicy(120, 300) else null)
+        }
+        if (guarded) setTier(context, effective)
+        return guarded
     }
+
+    private fun fullLockdownRestrictions(): List<String> = listOfNotNull(
+        UserManager.DISALLOW_DEBUGGING_FEATURES,
+        UserManager.DISALLOW_FACTORY_RESET,
+        UserManager.DISALLOW_CONFIG_DATE_TIME,
+        UserManager.DISALLOW_APPS_CONTROL,
+        UserManager.DISALLOW_ADD_USER,
+        UserManager.DISALLOW_CONFIG_VPN,
+        "no_add_private_profile".takeIf { Build.VERSION.SDK_INT >= 35 }
+    )
+
+    private fun policyManager(context: Context) = context.getSystemService(DevicePolicyManager::class.java)
+
+    private fun admin(context: Context) = SelfProtection.adminComponent(context)
 
     /** Returns the packages that were not changed, including protected ones that are never suspended. */
     fun suspendPackagesNative(context: Context, packages: List<String>, suspended: Boolean): List<String> {
@@ -129,32 +155,37 @@ object DeviceOwnerEnforcer {
         }.getOrDefault(safePkgs)
     }
 
+    /**
+     * Lifts every rule. With [clearDeviceOwner] it also gives up Device Owner, but only after every app that it
+     * suspended runs again: Android does not undo that itself, and no other app is able to.
+     */
     fun releaseChildHardening(context: Context, clearDeviceOwner: Boolean = false): Boolean {
         if (!isDeviceOwner(context)) return false
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
-        val admin = ComponentName(context, OmniDeviceAdminReceiver::class.java)
-        return runCatching {
-            dpm.setUninstallBlocked(admin, context.packageName, false)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                dpm.setUserControlDisabledPackages(admin, emptyList())
+        val dpm = policyManager(context)
+        val admin = admin(context)
+        if (clearDeviceOwner && !unsuspendEverything(context)) return false
+        val lifted = runCatching { dpm.setUninstallBlocked(admin, context.packageName, false) }.isSuccess
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                dpm.setUserControlDisabledPackages(admin, dpm.getUserControlDisabledPackages(admin) - context.packageName)
             }
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET)
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL)
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_ADD_USER)
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_VPN)
-            if (android.os.Build.VERSION.SDK_INT >= 35) {
-                runCatching { dpm.clearUserRestriction(admin, "no_add_private_profile") }
-            }
-            runCatching { dpm.setSystemUpdatePolicy(admin, null) }
-            if (clearDeviceOwner) {
-                @Suppress("DEPRECATION")
-                dpm.clearDeviceOwnerApp(context.packageName)
-            }
-            true
-        }.getOrDefault(false)
+        }
+        for (restriction in fullLockdownRestrictions() + UserManager.DISALLOW_SAFE_BOOT) {
+            runCatching { dpm.clearUserRestriction(admin, restriction) }
+        }
+        runCatching { dpm.setSystemUpdatePolicy(admin, null) }
+        setTier(context, DeviceOwnerTier.UNINSTALL_GUARD_ONLY)
+        if (!clearDeviceOwner) return lifted
+        @Suppress("DEPRECATION")
+        return runCatching { dpm.clearDeviceOwnerApp(context.packageName) }.isSuccess
+    }
+
+    private fun unsuspendEverything(context: Context): Boolean {
+        val dpm = policyManager(context)
+        val admin = admin(context)
+        val suspended = context.packageManager.getInstalledApplications(0).map { it.packageName }
+            .filter { pkg -> runCatching { dpm.isPackageSuspended(admin, pkg) }.getOrDefault(false) }
+        return suspended.isEmpty() || suspendPackagesNative(context, suspended, false).isEmpty()
     }
 
     /** Needs root or Shizuku. Device Owner may not change this setting. */

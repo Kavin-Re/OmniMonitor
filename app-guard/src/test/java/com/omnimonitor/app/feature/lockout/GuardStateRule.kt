@@ -27,6 +27,10 @@ class GuardStateRule : ExternalResource() {
         AppDatabase.replaceWhileClosed { }
         PrivilegedShellExecutor.testExecutor = null
         OwnerSession.clear()
+        OwnerWindow.close()
+        AccessibilityKeeper.resetForTest()
+        SelfProtection.resetForTest()
+        OmniDeviceAdminReceiver.leaveSettings = UrlBarGamingWatcherService::shieldAndGoHome
         OwnerSetupSecrets.cancelTotpSetup()
         OwnerSetupSecrets.markRecoveryCodesSaved()
         SharedAppSessionManager.endAdultSession(null)

@@ -149,6 +149,16 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         private val ADDRESS_BAR_IDS =
             listOf("url_bar", "url_field", "address", "omnibox", "location_bar", "search_box", "toolbar_title")
 
+        /** Everything [ChildModePolicy] and [SelfProtectionPolicy] judge. */
+        private val WATCHED_SYSTEM_PACKAGES = SelfProtectionPolicy.WATCHED +
+            setOf("com.samsung.android.securefolder", "com.miui.apppredict")
+
+        /** Their windows open on top of a system page while the owner is still on it. */
+        private val PAGE_COMPANIONS = setOf(
+            "com.android.systemui", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+            "com.google.android.settings.intelligence"
+        )
+
         @Volatile
         private var activeInstance: UrlBarGamingWatcherService? = null
 
@@ -161,11 +171,24 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             svc.performGlobalAction(GLOBAL_ACTION_HOME)
             return true
         }
+
+        /** Takes the shield away once the lock screen is there. */
+        fun hideShield() {
+            activeInstance?.removeShield()
+        }
     }
 
     private var accessibilityShieldView: android.view.View? = null
 
-    private fun showAccessibilityOverlayShield(reasonText: String) {
+    private fun removeShield() {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val view = accessibilityShieldView ?: return@post
+            accessibilityShieldView = null
+            runCatching { (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).removeViewImmediate(view) }
+        }
+    }
+
+    private fun showAccessibilityOverlayShield(reasonText: String, title: String = "OmniGuard Focus Pause") {
         val wm = getSystemService(WINDOW_SERVICE) as? android.view.WindowManager ?: return
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         mainHandler.post {
@@ -180,8 +203,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                     setBackgroundColor(android.graphics.Color.parseColor("#EE10141C"))
                     setPadding(64, 64, 64, 64)
                 }
-                val title = android.widget.TextView(this).apply {
-                    text = "OmniGuard Focus Pause"
+                val heading = android.widget.TextView(this).apply {
+                    text = title
                     setTextColor(android.graphics.Color.WHITE)
                     textSize = 20f
                     gravity = android.view.Gravity.CENTER
@@ -201,7 +224,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                         if (accessibilityShieldView === container) accessibilityShieldView = null
                     }
                 }
-                container.addView(title)
+                container.addView(heading)
                 container.addView(body)
                 container.addView(homeBtn)
                 val params = android.view.WindowManager.LayoutParams(
@@ -241,6 +264,12 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private val windowClassByPackage = mutableMapOf<String, String>()
     private val windowTitleByPackage = mutableMapOf<String, String>()
     private val settingsLabelCache = mutableMapOf<String, Set<String>>()
+    private val termsCache = mutableMapOf<String, SystemTerms>()
+
+    /** Read when system pages are entered: a page must not close because its switch was just turned on there. */
+    private var heldOnEntry: HeldAccess? = null
+    private var lastSurface: GuardSurface? = null
+    private var lastSurfaceAtMs: Long = 0L
     private var lastInterceptedPkg: String? = null
     private var lastInterceptedAtMs: Long = 0L
     private var lastShortsBackAtMs: Long = 0L
@@ -248,6 +277,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstance = this
+        AccessibilityKeeper.onServiceStarted(applicationContext)
         UrlBarGamingWatcher.loadShortsBlockingPref(applicationContext)
         startWatchdog()
     }
@@ -266,6 +296,13 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         }
     }
 
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        AccessibilityKeeper.onServiceStopped(applicationContext)
+        // The monitor notices the change at its next tick, which this brings forward.
+        com.omniguard.app.GuardMonitorService.wake()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         if (activeInstance === this) activeInstance = null
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).run { }
@@ -276,26 +313,22 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg == applicationContext.packageName) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) tickGate.request()
+        if (pkg == applicationContext.packageName) {
+            heldOnEntry = null
+            return
+        }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            tickGate.request()
+            if (isAnotherApp(pkg, event.className)) {
+                OwnerWindow.onLeftForAnotherApp()
+                heldOnEntry = null
+            }
+        }
 
-        val watchedSystemPkgs = setOf(
-            "com.android.settings",
-            "com.android.packageinstaller",
-            "com.google.android.packageinstaller",
-            "com.samsung.android.packageinstaller",
-            "com.samsung.android.securefolder",
-            "com.sec.android.app.launcher",
-            "com.samsung.android.lool",
-            "com.miui.securitycenter",
-            "com.miui.apppredict",
-            "com.oplus.safecenter",
-            "com.coloros.safecenter"
-        )
         // Green-team guard: skip Binder `windows` IPC on high-frequency content changes for unrelated apps.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
             !UrlBarGamingWatcher.isBrowser(pkg) &&
-            pkg !in watchedSystemPkgs &&
+            pkg !in WATCHED_SYSTEM_PACKAGES &&
             pkg != "com.google.android.youtube" &&
             pkg !in GameLockoutCoordinator.currentlyLockedPackages
         ) {
@@ -308,80 +341,12 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 .toSet()
         }
 
-        val isChildDevice = ChildModePolicy.isChildRestricted(
-            ParentCommandEngine.getRole(applicationContext),
-            DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
-        )
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg in watchedSystemPkgs) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg in WATCHED_SYSTEM_PACKAGES) {
             // Content-changed events carry the class of a view, so only window changes update this.
             windowClassByPackage[pkg] = event.className?.toString().orEmpty()
             windowTitleByPackage[pkg] = event.text.firstOrNull()?.toString().orEmpty()
         }
-        val watchedVisible = (UrlBarGamingWatcher.interactiveWindowPackages + pkg).filter { it in watchedSystemPkgs }
-        if (watchedVisible.isNotEmpty() &&
-            (isChildDevice || GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty())
-        ) {
-            val sb = StringBuilder(event.text.joinToString(" "))
-            val viewIds = mutableSetOf<String>()
-            rootInActiveWindow?.let { collectWindowText(it, sb, viewIds, depth = 0, limit = 60) }
-            runCatching {
-                windows?.forEach { win ->
-                    win?.root?.let { winRoot ->
-                        val winPkg = winRoot.packageName?.toString()
-                        if (winPkg == null || winPkg in watchedVisible) {
-                            collectWindowText(winRoot, sb, viewIds, depth = 0, limit = 60)
-                        }
-                    }
-                }
-            }
-            val text = sb.toString()
-            val matchedPkg = watchedVisible.firstOrNull {
-                ChildModePolicy.isSensitiveSettingsPage(
-                    packageName = it,
-                    windowText = text,
-                    activityClass = windowClassByPackage[it],
-                    viewIds = viewIds,
-                    localizedDestructiveTerms = settingsLabels(it, ChildModePolicy.DESTRUCTIVE_STRING_RESOURCES),
-                    screenTitle = windowTitleByPackage[it],
-                    localizedSensitiveTitles = settingsLabels(it, ChildModePolicy.SENSITIVE_TITLE_RESOURCES)
-                )
-            }
-            if (matchedPkg != null) {
-                val now = System.currentTimeMillis()
-                if (now - lastTamperLogMs > 60_000L) {
-                    lastTamperLogMs = now
-                    val appCtx = applicationContext
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        runCatching {
-                            com.omnimonitor.app.core.database.AppDatabase.getInstance(appCtx).lockDao().insertLockEvent(
-                                com.omnimonitor.app.core.database.entity.LockEventEntity(
-                                    timestampUtc = now,
-                                    elapsedRealtimeMs = android.os.SystemClock.elapsedRealtime(),
-                                    bootId = "runtime",
-                                    ruleId = null,
-                                    packageName = matchedPkg,
-                                    userSerial = 0,
-                                    eventType = "TAMPER_ATTEMPT_DETECTED",
-                                    detail = "Sensitive Settings opened: ${text.take(80)}",
-                                    metadataJson = null
-                                )
-                            )
-                        }
-                    }
-                }
-                if (isChildDevice) {
-                    val intent = android.content.Intent(this, LockedAppActivity::class.java).apply {
-                        flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, matchedPkg)
-                        putExtra(LockedAppActivity.EXTRA_REASON, "System settings protected by Parent")
-                    }
-                    BlockerLauncher.launch(this, intent)
-                    return
-                }
-            }
-        }
+        if (guardSystemPages(event, pkg)) return
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             UrlBarGamingWatcher.shouldInterceptPackage(
@@ -459,6 +424,149 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             }
         }
     }
+
+    /** Closes a system page that could weaken the guard. Returns true when one was closed. */
+    private fun guardSystemPages(event: AccessibilityEvent, pkg: String): Boolean {
+        val watchedVisible = (UrlBarGamingWatcher.interactiveWindowPackages + pkg).filter { it in WATCHED_SYSTEM_PACKAGES }
+        if (watchedVisible.isEmpty()) return false
+        val isChildDevice = SelfProtection.isChildPhone(applicationContext)
+        val protectsItself = isChildDevice || SelfProtection.isEnabled(applicationContext)
+        if (!protectsItself && GameLockoutCoordinator.currentlyLockedPackages.isEmpty()) return false
+        // The home screen changes all the time, and its uninstall dialog announces itself with a window change.
+        if (!isChildDevice && event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            pkg in SelfProtectionPolicy.LAUNCHERS_WITH_DIALOG
+        ) return false
+
+        val pages = systemPages(watchedVisible, event)
+        val held = heldOnEntry ?: heldAccess().also { heldOnEntry = it }
+        val ownPage = if (protectsItself) pages.firstNotNullOfOrNull { page ->
+            SelfProtectionPolicy.surfaceOf(page, ownLabels, termsOf(page.packageName), held)?.let { it to page.packageName }
+        } else null
+        // On an adult's phone the wider rules only leave a trace, and only while something is locked.
+        if (ownPage == null && !isChildDevice && GameLockoutCoordinator.currentlyLockedPackages.isEmpty()) return false
+        val text = pages.joinToString(" ") { it.text }
+        val viewIds = pages.flatMapTo(mutableSetOf()) { it.viewIds }
+        val sensitivePkg = ownPage?.second ?: watchedVisible.firstOrNull {
+            ChildModePolicy.isSensitiveSettingsPage(
+                packageName = it,
+                windowText = text,
+                activityClass = windowClassByPackage[it],
+                viewIds = viewIds,
+                localizedDestructiveTerms = settingsLabels(it, ChildModePolicy.DESTRUCTIVE_STRING_RESOURCES),
+                screenTitle = windowTitleByPackage[it],
+                localizedSensitiveTitles = settingsLabels(it, ChildModePolicy.SENSITIVE_TITLE_RESOURCES)
+            )
+        } ?: return false
+        if (OwnerWindow.isOpen()) return false
+        logTamperAttempt(sensitivePkg, ownPage?.first?.name ?: "Sensitive Settings opened")
+        val surface = ownPage?.first ?: GuardSurface.CHILD_SETTINGS.takeIf { isChildDevice } ?: return false
+        closePage(surface, sensitivePkg)
+        return true
+    }
+
+    private fun closePage(surface: GuardSurface, pkg: String) {
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (surface == lastSurface && nowMs - lastSurfaceAtMs < 600L) return
+        lastSurface = surface
+        lastSurfaceAtMs = nowMs
+        // Covers the buttons at once. The lock screen needs a moment, and Android refuses it on the device admin page.
+        showAccessibilityOverlayShield(surface.explanation, title = "OmniGuard is protected")
+        if (surface == GuardSurface.SAFE_MODE) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+        BlockerLauncher.launch(this, LockedAppActivity.ownerPageIntent(this, surface, pkg))
+    }
+
+    /** One entry for each visible window of a watched app. */
+    private fun systemPages(watched: List<String>, event: AccessibilityEvent): List<SystemPage> {
+        val eventPkg = event.packageName?.toString().orEmpty()
+        fun page(root: AccessibilityNodeInfo, title: CharSequence?): SystemPage? {
+            val pkg = root.packageName?.toString() ?: return null
+            if (pkg !in watched) return null
+            val text = StringBuilder()
+            val ids = mutableSetOf<String>()
+            collectWindowText(root, text, ids, depth = 0, limit = 60)
+            return SystemPage(
+                pkg, text.toString(), title?.toString()?.takeIf { it.isNotBlank() } ?: windowTitleByPackage[pkg].orEmpty(),
+                windowClassByPackage[pkg].orEmpty(), ids
+            )
+        }
+        val fromWindows = runCatching {
+            windows.orEmpty().mapNotNull { win -> win.root?.let { page(it, win.title) } }
+        }.getOrDefault(emptyList())
+        val pages = fromWindows.ifEmpty { listOfNotNull(rootInActiveWindow?.let { page(it, null) }) }
+        // The event itself names a dialog whose window cannot be read yet.
+        val announced = if (eventPkg in watched && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            SystemPage(
+                eventPkg, event.text.joinToString(" "), windowTitleByPackage[eventPkg].orEmpty(),
+                windowClassByPackage[eventPkg].orEmpty()
+            )
+        } else null
+        return pages + listOfNotNull(announced)
+    }
+
+    private fun logTamperAttempt(pkg: String, what: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastTamperLogMs <= 60_000L) return
+        lastTamperLogMs = now
+        val appCtx = applicationContext
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching {
+                com.omnimonitor.app.core.database.AppDatabase.getInstance(appCtx).lockDao().insertLockEvent(
+                    com.omnimonitor.app.core.database.entity.LockEventEntity(
+                        timestampUtc = now,
+                        elapsedRealtimeMs = android.os.SystemClock.elapsedRealtime(),
+                        bootId = "runtime",
+                        ruleId = null,
+                        packageName = pkg,
+                        userSerial = 0,
+                        eventType = "TAMPER_ATTEMPT_DETECTED",
+                        // Never the text of the page: Settings also shows account names and other people's apps.
+                        detail = what,
+                        metadataJson = null
+                    )
+                )
+            }
+        }
+    }
+
+    /** Dialogs, the keyboard and the shade belong to the page below them. The home screen does not. */
+    private fun isAnotherApp(pkg: String, className: CharSequence?): Boolean =
+        pkg !in SelfProtectionPolicy.WATCHED - SelfProtectionPolicy.LAUNCHERS_WITH_DIALOG &&
+            pkg !in PAGE_COMPANIONS && className?.startsWith("android.inputmethodservice") != true
+
+    private val ownLabels by lazy {
+        OwnLabels(
+            app = applicationInfo.loadLabel(packageManager).toString(),
+            accessibilityService = serviceLabel(javaClass),
+            notificationListener = serviceLabel(com.omniguard.app.GuardNotificationListenerService::class.java)
+        )
+    }
+
+    private fun serviceLabel(service: Class<*>): String = runCatching {
+        packageManager.getServiceInfo(android.content.ComponentName(this, service), 0).loadLabel(packageManager).toString()
+    }.getOrDefault("")
+
+    private fun termsOf(pkg: String): SystemTerms =
+        termsCache.getOrPut("$pkg|${resources.configuration.locales.toLanguageTags()}") {
+            SystemTermsReader(::readString).termsFor(pkg, ownLabels.accessibilityService)
+        }
+
+    private fun readString(pkg: String, name: String): String? = runCatching {
+        val res = if (pkg == SelfProtectionPolicy.SYSTEM) android.content.res.Resources.getSystem()
+        else packageManager.getResourcesForApplication(pkg)
+        res.getIdentifier(name, "string", pkg).takeIf { it != 0 }?.let(res::getString)
+    }.getOrNull()
+
+    private fun heldAccess() = HeldAccess(
+        deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(this),
+        admin = SelfProtection.isAdminActive(this),
+        usage = com.omnimonitor.app.core.PermissionChecker.hasUsageStatsPermission(this),
+        overlay = android.provider.Settings.canDrawOverlays(this),
+        listener = androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName),
+        unrestrictedBattery = getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+    )
 
     /** Labels such as "Force stop" in the phone's current language, read from the Settings app itself. */
     private fun settingsLabels(settingsPackage: String, names: List<String>): Set<String> {

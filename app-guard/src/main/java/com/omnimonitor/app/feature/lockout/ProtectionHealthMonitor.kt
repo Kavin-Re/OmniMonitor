@@ -1,8 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.app.ActivityManager
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.os.UserManager
@@ -58,25 +56,20 @@ object ProtectionHealthMonitor {
                 }
             }
         }
-        if (ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED) {
-            val adbOn = runCatching {
-                android.provider.Settings.Global.getInt(
-                    context.contentResolver,
-                    android.provider.Settings.Global.ADB_ENABLED,
-                    0
-                ) == 1
-            }.getOrDefault(false)
-            if (adbOn) degraded += "ADB_DEBUGGING_ENABLED"
+        val isAdmin = SelfProtection.isAdminActive(context)
+        val isOwner = DeviceOwnerEnforcer.isDeviceOwner(context)
+        if (SelfProtection.isEnabled(context)) {
+            if (!isAdmin) degraded += "DEVICE_ADMIN_INACTIVE"
+            if (isOwner && !DeviceOwnerEnforcer.isHardened(context)) degraded += "UNINSTALL_NOT_BLOCKED"
         }
+        // A computer can remove the app from any phone that has no Device Owner.
+        val debuggingMatters = ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED ||
+            SelfProtection.isEnabled(context) && !isOwner
+        if (debuggingMatters && DeviceOwnerPreflight.isUsbDebuggingOn(context)) degraded += "ADB_DEBUGGING_ENABLED"
 
         val um = context.getSystemService(Context.USER_SERVICE) as? UserManager
         val userCount = runCatching { um?.userProfiles?.size ?: 1 }.getOrDefault(1)
         val coverageLimited = userCount > 1
-
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
-        val adminComponent = ComponentName(context, OmniDeviceAdminReceiver::class.java)
-        val isAdmin = runCatching { dpm?.isAdminActive(adminComponent) == true }.getOrDefault(false)
-        val isOwner = runCatching { dpm?.isDeviceOwnerApp(context.packageName) == true }.getOrDefault(false)
 
         return ProtectionHealthStatus(
             coverageLimitedProfileOnly = coverageLimited,
@@ -87,7 +80,7 @@ object ProtectionHealthMonitor {
             degradedReasons = degraded,
             deviceAdminActive = isAdmin,
             deviceOwnerActive = isOwner,
-            deviceAdminLabel = "Device Admin adds uninstall friction (not uninstall-proof: user can deactivate in Settings)."
+            deviceAdminLabel = "Device admin blocks uninstalling and force stop. Protection keeps its off switch behind the PIN."
         )
     }
 }
