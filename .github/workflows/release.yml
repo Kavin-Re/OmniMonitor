@@ -62,14 +62,14 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build OmniGuard Release APKs
+      - name: Build Release APKs
         env:
           OMNI_KEYSTORE_PASSWORD: ${{ secrets.OMNI_KEYSTORE_PASSWORD }}
           OMNI_KEY_ALIAS: ${{ secrets.OMNI_KEY_ALIAS }}
           OMNI_KEY_PASSWORD: ${{ secrets.OMNI_KEY_PASSWORD }}
         run: |
           export OMNI_KEYSTORE="$RUNNER_TEMP/omni-release.jks"
-          ./gradlew --no-daemon :app-guard:assembleSharedPhoneRelease :app-guard:assembleFamilyRelease
+          ./gradlew --no-daemon :app-guard:assembleSharedPhoneRelease :app-guard:assembleFamilyRelease :app:assembleRelease :app-sentinel:assembleRelease
 
       - name: Remove the signing key
         if: always()
@@ -77,10 +77,12 @@ jobs:
 
       - name: Check signatures and write SHA-256 checksums
         run: |
-          # AppUpdateManager.apkAssetName expects exactly these names.
+          # AppUpdateManager.apkAssetName expects exact app-guard names.
           mkdir release-assets
           cp app-guard/build/outputs/apk/sharedPhone/release/app-guard-sharedPhone-release.apk release-assets/
           cp app-guard/build/outputs/apk/family/release/app-guard-family-release.apk release-assets/
+          cp app/build/outputs/apk/release/app-release.apk release-assets/
+          cp app-sentinel/build/outputs/apk/release/app-sentinel-release.apk release-assets/
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
           for apk in release-assets/*.apk; do
             "$apksigner" verify --verbose --print-certs "$apk" | tee certs.txt
