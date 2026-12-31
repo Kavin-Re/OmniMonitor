@@ -28,6 +28,7 @@
     <application
         android:name="com.omniguard.app.GuardApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@android:drawable/ic_lock_lock"
         android:label="@string/app_name"
         android:manageSpaceActivity="com.omnimonitor.app.feature.lockout.GuardManageSpaceActivity"

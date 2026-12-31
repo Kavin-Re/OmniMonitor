@@ -9,6 +9,8 @@ on:
 jobs:
   build-test-lint:
     runs-on: ubuntu-latest
+    env:
+      OMNI_VERSION_CODE: ${{ github.run_number }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,3 +43,10 @@ jobs:
 
       - name: Build release variants
         run: ./gradlew --no-daemon assembleRelease
+
+      - name: Check that R8 kept the Shizuku call that is found by name
+        run: |
+          for variant in sharedPhoneRelease familyRelease; do
+            sed -n '/^rikka.shizuku.Shizuku -> rikka.shizuku.Shizuku:/,/^[^ #]/p' \
+              app-guard/build/outputs/mapping/$variant/mapping.txt | grep -q ' newProcess(.* -> newProcess$'
+          done

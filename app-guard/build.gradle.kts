@@ -13,8 +13,19 @@ android {
         applicationId = "com.omniguard.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
+        // CI counts up, so that an update is always newer than the installed version.
+        versionCode = System.getenv("OMNI_VERSION_CODE")?.toIntOrNull()?.takeIf { it > 0 } ?: 1
         versionName = "0.3.0-guard"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
     }
 
     flavorDimensions += "mode"
