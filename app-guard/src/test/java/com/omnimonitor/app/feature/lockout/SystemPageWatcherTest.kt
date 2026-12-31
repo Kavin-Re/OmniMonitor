@@ -39,6 +39,7 @@ class SystemPageWatcherTest {
     fun setUp() {
         BlockerLauncher.starter = { _: Context, intent: Intent -> shown += intent.getStringExtra(LockedAppActivity.EXTRA_GUARD_SURFACE) }
         service = Robolectric.buildService(UrlBarGamingWatcherService::class.java).create().get()
+        service.stopBackgroundTicksForTest()
         UrlBarGamingWatcherService::class.java.getDeclaredField("activeInstance").apply { isAccessible = true }.set(null, service)
         SelfProtection.setEnabled(context, true)
     }

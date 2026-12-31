@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.omniguard.app.PrivilegedShellExecutor
 import com.omnimonitor.app.core.database.AppDatabase
 import java.lang.reflect.Modifier
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.rules.ExternalResource
 
@@ -102,4 +104,13 @@ class GuardStateRule : ExternalResource() {
         (thread.name.startsWith("DefaultDispatcher-worker") || thread.name.startsWith("arch_disk_io")) &&
             stack.any { it.className.startsWith("com.omni") || it.className.startsWith("androidx.room") }
     }
+}
+
+/**
+ * For tests that hand window trees to the service. A match starts a tick on another thread, which reads the same trees,
+ * and Robolectric's copy of AccessibilityNodeInfo fails at random when two threads use it.
+ */
+internal fun UrlBarGamingWatcherService.stopBackgroundTicksForTest() {
+    val scope = UrlBarGamingWatcherService::class.java.getDeclaredField("serviceScope").apply { isAccessible = true }.get(this)
+    (scope as CoroutineScope).cancel()
 }

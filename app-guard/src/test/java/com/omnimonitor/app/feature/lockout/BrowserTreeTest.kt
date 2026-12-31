@@ -34,6 +34,7 @@ class BrowserTreeTest {
     @Before
     fun setUp() {
         service = Robolectric.buildService(UrlBarGamingWatcherService::class.java).create().get()
+        service.stopBackgroundTicksForTest()
         UrlBarGamingWatcherService::class.java.getDeclaredField("activeInstance").apply { isAccessible = true }.set(null, service)
         UrlBarGamingWatcher.onServiceStopped()
         UrlBarGamingWatcher.onServiceStarted()
