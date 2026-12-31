@@ -26,6 +26,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Only opens Android's own uninstall dialog, after the owner chose to remove the app. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- Allows self-update via PackageInstaller (silent when Device Owner; 1-tap prompt otherwise). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Not granted by installing. The owner can grant it from a computer, see AccessibilityKeeper. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
 
@@ -139,6 +141,10 @@
 
         <receiver
             android:name="com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name="com.omnimonitor.app.feature.lockout.UpdateInstallReceiver"
             android:exported="false" />
 
         <receiver

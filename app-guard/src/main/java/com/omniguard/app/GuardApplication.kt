@@ -35,5 +35,6 @@ class GuardApplication : Application() {
             )
         }
         GuardSyncWorker.schedule(this)
+        AppUpdateWorker.schedule(this)
     }
 }
