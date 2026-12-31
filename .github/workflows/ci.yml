@@ -11,6 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OMNI_VERSION_CODE: ${{ github.run_number }}
+      # Robolectric downloads its Android jars while the tests run. Maven Central can refuse GitHub's shared
+      # addresses, and then every such test fails. This is Google's mirror of Maven Central.
+      JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -23,6 +26,12 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Keep Robolectric's Android jars between runs
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
 
       - name: Run unit tests, lint & debug build
         run: >
