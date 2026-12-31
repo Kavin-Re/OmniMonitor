@@ -50,7 +50,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         const val DB_NAME = "omniguard.db"
 
-        /** Adds the grants ledger. The old holiday grace and borrowed minutes are moved in by GrantsLedger. */
+        /** Adds the grants ledger and a queue with delivery receipts. The old holiday grace and borrowed minutes are moved in by GrantsLedger. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -60,6 +60,15 @@ abstract class AppDatabase : RoomDatabase() {
                         "`active` INTEGER NOT NULL, PRIMARY KEY(`grantId`))"
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_grants_ruleId_active` ON `lock_grants` (`ruleId`, `active`)")
+                // Nothing ever wrote to the first mesh_outbox, so it can be replaced.
+                db.execSQL("DROP TABLE IF EXISTS `mesh_outbox`")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `mesh_outbox` (`tokenId` TEXT NOT NULL, `targetPeerId` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, `payload` TEXT NOT NULL, `createdAtUtc` INTEGER NOT NULL, " +
+                        "`expiresAtUtc` INTEGER NOT NULL, `status` TEXT NOT NULL, `relayed` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`tokenId`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_mesh_outbox_kind_status` ON `mesh_outbox` (`kind`, `status`)")
             }
         }
 

@@ -202,7 +202,7 @@ class BleP2pSyncManager(private val context: Context) {
                             val env = P2pSyncProtocol.decodeAuthenticated(String(merged, Charsets.UTF_8), secretBytes, nowUtc)
                             if (env != null && env.pairId == pairId) {
                                 processTokens(env.tokens, onStatus)
-                                val outbound = P2pSyncQueue.peekAll(context)
+                                val outbound = runBlocking { FamilyOutbox.nextFrame(context, nowUtc) }
                                 val reply = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
                                 val replyChunks = BleChunkCodec.encodeChunks(reply.toByteArray(Charsets.UTF_8))
                                 val q = ArrayDeque<ByteArray>().apply { addAll(replyChunks) }
@@ -226,7 +226,6 @@ class BleP2pSyncManager(private val context: Context) {
                         val wasNonEmpty = q != null && q.isNotEmpty()
                         val nextChunk = if (wasNonEmpty) q!!.removeFirst() else ByteArray(0)
                         if (wasNonEmpty && q!!.isEmpty()) {
-                            P2pSyncQueue.clear(context)
                             serverReplyQueues.remove(device.address)
                         }
                         gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, nextChunk)
@@ -299,6 +298,7 @@ class BleP2pSyncManager(private val context: Context) {
             val gattCallback = object : BluetoothGattCallback() {
                 private var chunks: List<ByteArray> = emptyList()
                 private var chunkIdx = 0
+                private var sentTokens: List<String> = emptyList()
                 private var negotiatedPayloadSize = BleChunkCodec.DEFAULT_CHUNK_PAYLOAD
                 private var txCharRef: BluetoothGattCharacteristic? = null
                 private var rxCharRef: BluetoothGattCharacteristic? = null
@@ -334,7 +334,8 @@ class BleP2pSyncManager(private val context: Context) {
 
                     clientAssembler.reset()
                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                    val outbound = P2pSyncQueue.peekAll(context)
+                    val outbound = runBlocking { FamilyOutbox.nextFrame(context, nowUtc) }
+                    sentTokens = outbound
                     val frame = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
                     chunks = BleChunkCodec.encodeChunks(frame.toByteArray(Charsets.UTF_8), negotiatedPayloadSize)
                     chunkIdx = 0
@@ -402,10 +403,8 @@ class BleP2pSyncManager(private val context: Context) {
                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
                         P2pSyncProtocol.decodeAuthenticated(String(merged, Charsets.UTF_8), secretBytes, nowUtc)?.let { env ->
                             if (env.pairId == pairId) {
+                                runBlocking { FamilyOutbox.onReply(context, sentTokens, env.tokens) }
                                 processTokens(env.tokens, onStatus)
-                                if (chunks.isNotEmpty()) {
-                                    P2pSyncQueue.clear(context)
-                                }
                             }
                         }
                     }
@@ -420,28 +419,8 @@ class BleP2pSyncManager(private val context: Context) {
         }
     }
 
-    private fun processTokens(tokens: List<String>, onStatus: (String) -> Unit) {
-        if (tokens.isEmpty()) return
-        val dao = AppDatabase.getInstance(context).lockDao()
-        val nowUtc = TrustedTimeClock.now().trustedUtcMs
-        runBlocking {
-            tokens.forEach { tok ->
-                when (val outcome = QrPairingAndCommandHandler.handleScannedPayload(context, dao, tok, nowUtc, ownerAuthorized = false)) {
-                    is QrFamilyOutcome.CommandApplied -> onStatus(outcome.message)
-                    is QrFamilyOutcome.ChildRequestReceived -> {
-                        ParentCommandEngine.savePendingChildRequest(context, outcome.request)
-                        OmniNotificationRouter.postTimeRequestWithActions(
-                            context = context,
-                            sequence = outcome.request.sequence,
-                            requestedMinutes = outcome.request.requestedMinutes,
-                            reason = outcome.request.reason
-                        )
-                        onStatus("BLE request: +${outcome.request.requestedMinutes}m")
-                    }
-                    else -> {}
-                }
-            }
-        }
+    private fun processTokens(tokens: List<String>, onStatus: (String) -> Unit) = runBlocking {
+        for (token in tokens) FamilyInbox.receive(context, token)?.let(onStatus)
     }
 
     fun stopSync() {

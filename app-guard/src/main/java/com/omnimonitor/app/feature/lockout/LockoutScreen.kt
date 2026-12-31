@@ -771,8 +771,7 @@ fun LockoutRoute(
                                                         ParentCommandEngine.nextParentSequence(context),
                                                         TrustedTimeClock.now().trustedUtcMs
                                                     ).toTokenString()
-                                                    P2pSyncQueue.enqueue(context, tok)
-                                                    WifiP2pSyncManager.triggerImmediateFlush(context)
+                                                    FamilyOutbox.send(context, tok)
                                                 }
                                             }
                                             statusMessage = if (enabled) "Holiday Grace (+30m a day) enabled for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "Holiday Grace turned off."
@@ -1734,11 +1733,10 @@ fun LockoutRoute(
                                                     TrustedTimeClock.now().trustedUtcMs
                                                 ).toTokenString()
                                                 generatedCommandToken = tok
-                                                P2pSyncQueue.enqueue(context, tok)
+                                                FamilyOutbox.send(context, tok)
                                                 ParentCommandEngine.clearPendingChildRequest(context)
-                                                WifiP2pSyncManager.triggerImmediateFlush(context)
                                                 scannedChildRequest = null
-                                                statusMessage = "Approved +${mins}m (sent over Wi-Fi & QR ready)."
+                                                statusMessage = "Approved +${mins}m (queued for sync, QR ready)."
                                             }
                                         }) { Text("Approve +${scannedChildRequest!!.requestedMinutes}m") }
                                         OutlinedButton(onClick = {
@@ -1753,11 +1751,10 @@ fun LockoutRoute(
                                                     TrustedTimeClock.now().trustedUtcMs
                                                 ).toTokenString()
                                                 generatedCommandToken = tok
-                                                P2pSyncQueue.enqueue(context, tok)
+                                                FamilyOutbox.send(context, tok)
                                                 ParentCommandEngine.clearPendingChildRequest(context)
-                                                WifiP2pSyncManager.triggerImmediateFlush(context)
                                                 scannedChildRequest = null
-                                                statusMessage = "Counter-offered +5m wrap-up pass (sent over Wi-Fi & QR ready)."
+                                                statusMessage = "Counter-offered +5m wrap-up pass (queued for sync, QR ready)."
                                             }
                                         }) { Text("Counter +5m") }
                                         OutlinedButton(onClick = {
@@ -1798,7 +1795,7 @@ fun LockoutRoute(
                                 } else {
                                     Text("Save a shared pairing secret above first.", style = MaterialTheme.typography.bodySmall)
                                 }
-                                Text("Grant Extra Time (1 Tap — Wi-Fi + QR):", fontWeight = FontWeight.Medium)
+                                Text("Grant Extra Time (1 tap, sync + QR):", fontWeight = FontWeight.Medium)
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf(5, 15, 30, 60).forEach { mins ->
                                         OutlinedButton(
@@ -1814,9 +1811,8 @@ fun LockoutRoute(
                                                         TrustedTimeClock.now().trustedUtcMs
                                                     ).toTokenString()
                                                     generatedCommandToken = tok
-                                                    P2pSyncQueue.enqueue(context, tok)
-                                                    WifiP2pSyncManager.triggerImmediateFlush(context)
-                                                    statusMessage = "+${mins}m pass sent over Wi-Fi (QR also ready below)."
+                                                    FamilyOutbox.send(context, tok)
+                                                    statusMessage = "+${mins}m pass queued. Delivery status is shown below."
                                                 }
                                             },
                                             modifier = Modifier.weight(1f)
@@ -1844,8 +1840,8 @@ fun LockoutRoute(
                                                             TrustedTimeClock.now().trustedUtcMs
                                                         ).toTokenString()
                                                         generatedCommandToken = tok
-                                                        P2pSyncQueue.enqueue(context, tok)
-                                                        statusMessage = "Set ${capMins}m/day cap (Wi-Fi queued + QR below)."
+                                                        FamilyOutbox.send(context, tok)
+                                                        statusMessage = "Set ${capMins}m/day cap (queued, QR below)."
                                                     }
                                                 },
                                                 modifier = Modifier.weight(1f)
@@ -1865,7 +1861,7 @@ fun LockoutRoute(
                                                     TrustedTimeClock.now().trustedUtcMs
                                                 ).toTokenString()
                                                 generatedCommandToken = tok
-                                                P2pSyncQueue.enqueue(context, tok)
+                                                FamilyOutbox.send(context, tok)
                                             }
                                         }) { Text("Lock Now") }
                                         OutlinedButton(onClick = {
@@ -1880,11 +1876,12 @@ fun LockoutRoute(
                                                     TrustedTimeClock.now().trustedUtcMs
                                                 ).toTokenString()
                                                 generatedCommandToken = tok
-                                                P2pSyncQueue.enqueue(context, tok)
+                                                FamilyOutbox.send(context, tok)
                                             }
                                         }) { Text("Unlock All") }
                                     }
                                 }
+                                CommandDeliveryList()
                                 if (generatedCommandToken != null && secretsVisible) {
                                     QrCodeCard(
                                         payload = generatedCommandToken!!,
@@ -2026,8 +2023,7 @@ fun LockoutRoute(
                                     )
                                     val tok = signed.toTokenString()
                                     generatedCommandToken = tok
-                                    P2pSyncQueue.enqueue(context, tok)
-                                    WifiP2pSyncManager.triggerImmediateFlush(context)
+                                    FamilyOutbox.send(context, tok)
                                     statusMessage = "Guest Visit (${mins}m) QR & sync queued."
                                 }
                             }
@@ -2071,8 +2067,7 @@ fun LockoutRoute(
                                             60 * 60_000L
                                         ).toTokenString()
                                         generatedCommandToken = tok
-                                        P2pSyncQueue.enqueue(context, tok)
-                                        WifiP2pSyncManager.triggerImmediateFlush(context)
+                                        FamilyOutbox.send(context, tok)
                                         statusMessage = "End Guest Visit queued."
                                     }
                                 }) { Text("End Visit") }

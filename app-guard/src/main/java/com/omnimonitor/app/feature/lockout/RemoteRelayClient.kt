@@ -17,6 +17,13 @@ import javax.crypto.spec.SecretKeySpec
  */
 object RemoteRelayClient {
     private const val PREFS = "omni_remote_relay"
+    private const val POLLED_KEY = "polled_"
+    private const val MAX_POLL_CHARS = 512 * 1024
+    private const val POLL_OVERLAP_MS = 2 * 60_000L
+
+    /** Everything since the last successful poll, however long the phone was offline. The relay keeps 12 hours. */
+    fun sinceParameter(lastPollServerUtcMs: Long): String =
+        if (lastPollServerUtcMs <= 0L) "12h" else ((lastPollServerUtcMs - POLL_OVERLAP_MS) / 1000L).toString()
 
     fun isEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
@@ -108,7 +115,8 @@ object RemoteRelayClient {
         val pairId = ParentCommandEngine.getPairId(context)
         val topic = deriveTopicName(secretBytes, pairId, pollDirection(context))
         return runCatching {
-            val url = URL("${getRelayBaseUrl(context)}/$topic/raw?poll=1&since=10m")
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val url = URL("${getRelayBaseUrl(context)}/$topic/raw?poll=1&since=${sinceParameter(prefs.getLong(POLLED_KEY + topic, 0L))}")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 4_000
@@ -121,13 +129,15 @@ object RemoteRelayClient {
             val text = conn.inputStream.bufferedReader().use { reader ->
                 val sb = StringBuilder()
                 val buf = CharArray(4096)
-                while (sb.length < 65_536) {
-                    val n = reader.read(buf, 0, minOf(buf.size, 65_536 - sb.length))
+                while (sb.length < MAX_POLL_CHARS) {
+                    val n = reader.read(buf, 0, minOf(buf.size, MAX_POLL_CHARS - sb.length))
                     if (n <= 0) break
                     sb.append(buf, 0, n)
                 }
                 sb.toString()
             }
+            // The server's own clock, so a wrong clock on this phone cannot skip messages.
+            if (conn.date > 0L) prefs.edit().putLong(POLLED_KEY + topic, conn.date).apply()
             conn.disconnect()
             text.lines().mapNotNull { line ->
                 if (line.startsWith("OMNI_ENC1|")) decryptPayload(secretBytes, line) else null

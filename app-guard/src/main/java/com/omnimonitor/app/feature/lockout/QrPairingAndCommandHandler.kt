@@ -3,6 +3,8 @@ package com.omnimonitor.app.feature.lockout
 import android.content.Context
 import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.entity.LockEventEntity
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import com.omnimonitor.app.core.qr.OmniQr
 
@@ -17,6 +19,7 @@ sealed interface QrFamilyOutcome {
  * Zero-friction, security-enforced QR & token router for Parent <-> Child setup and live commands.
  */
 object QrPairingAndCommandHandler {
+    private val oneAtATime = Mutex()
     private const val OWNER_REQUIRED = "Unlock OmniGuard with your PIN or code first, then scan the pairing QR in the app."
 
     /**
@@ -30,7 +33,10 @@ object QrPairingAndCommandHandler {
         rawPayload: String,
         nowUtcMs: Long,
         ownerAuthorized: Boolean
-    ): QrFamilyOutcome = route(context, dao, rawPayload, TrustedTimeClock.codeCheckTime(nowUtcMs), ownerAuthorized)
+    ): QrFamilyOutcome = oneAtATime.withLock {
+        // The same token can arrive over two connections at once. The second must see the first one's sequence.
+        route(context, dao, rawPayload, TrustedTimeClock.codeCheckTime(nowUtcMs), ownerAuthorized)
+    }
 
     private suspend fun route(
         context: Context,
@@ -63,6 +69,7 @@ object QrPairingAndCommandHandler {
             ParentCommandEngine.setPairedSecretBase32(context, offer.secretBase32)
             ParentCommandEngine.setPeerSecretBase32(context, offer.pairId, offer.secretBase32)
             ParentCommandEngine.setLastAcceptedChildSequence(context, 0L)
+            ParentCommandEngine.forgetApplied(context)
             ParentCommandEngine.setLastAcceptedRequestSequence(context, 0L)
             runCatching {
                 val meshDao = com.omnimonitor.app.core.database.AppDatabase.getInstance(context).meshDao()
@@ -120,9 +127,11 @@ object QrPairingAndCommandHandler {
                 is CommandVerifyResult.Rejected -> QrFamilyOutcome.Rejected("Command rejected: ${res.reason}")
                 is CommandVerifyResult.Valid -> {
                     val cmd = res.command
-                    ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
                     TrustedTimeClock.confirmAtLeast(context, cmd.issuedAtUtc)
                     val msg = applyVerifiedCommand(context, dao, cmd, nowUtcMs)
+                    // Last, so a command is repeated rather than lost when the process ends half way.
+                    ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
+                    ParentCommandEngine.rememberApplied(context, cmd.sequence)
                     logEvent(
                         dao, nowUtcMs, cmd.ruleId, "PARENT_COMMAND_APPLIED",
                         "${cmd.type.name} (${cmd.valueMinutes}m) seq=${cmd.sequence}"
@@ -298,8 +307,8 @@ object QrPairingAndCommandHandler {
                 "Switched to Personal (Child) mode by Primary Phone."
             }
             ParentCommandType.OTA_UPDATE -> {
-                logEvent(dao, nowUtcMs, cmd.ruleId, "OTA_REQUESTED", "Remote OTA signal received (ver=${cmd.valueMinutes})")
-                "OTA update signal acknowledged."
+                // The command carries no address or checksum, so there is nothing to install from.
+                "This version cannot update itself. Install the new version by hand."
             }
         }
     }

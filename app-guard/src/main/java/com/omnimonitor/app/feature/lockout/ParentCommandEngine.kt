@@ -159,6 +159,22 @@ object ParentCommandEngine {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("child_last_seq", seq).apply()
     }
 
+    /** Tells a repeated command from one that was overtaken by a newer one and never applied. */
+    fun wasApplied(context: Context, sequence: Long): Boolean = sequence in appliedSequences(context)
+
+    fun rememberApplied(context: Context, sequence: Long) {
+        val recent = (appliedSequences(context) + sequence).takeLast(100)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("child_applied_seqs", recent.joinToString(",")).apply()
+    }
+
+    fun forgetApplied(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("child_applied_seqs").apply()
+    }
+
+    private fun appliedSequences(context: Context): List<Long> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("child_applied_seqs", "").orEmpty()
+            .split(',').mapNotNull { it.toLongOrNull() }
+
     fun getLastAcceptedRequestSequence(context: Context): Long {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("req_last_seq", 0L)
     }
@@ -221,6 +237,13 @@ object ParentCommandEngine {
             .apply()
     }
 
+    /** A lasting setting may wait a day for the other phone. A pass or a lock is about right now. */
+    private fun defaultLifetimeMs(type: ParentCommandType): Long = when (type) {
+        ParentCommandType.SET_BUDGET, ParentCommandType.SET_HOLIDAY_GRACE, ParentCommandType.SET_ROLE_CHILD ->
+            24 * 60 * 60_000L
+        else -> 10 * 60_000L
+    }
+
     fun signCommand(
         secretBytes: ByteArray,
         type: ParentCommandType,
@@ -228,7 +251,7 @@ object ParentCommandEngine {
         valueMinutes: Int,
         sequence: Long,
         issuedAtUtc: Long,
-        ttlMs: Long = 10 * 60_000L
+        ttlMs: Long = defaultLifetimeMs(type)
     ): SignedParentCommand {
         val safeRuleId = sanitizeRuleId(ruleId)
         val maxMin = if (type == ParentCommandType.START_GUEST_VISIT) 43_200 else 1440
@@ -517,9 +540,8 @@ object ParentCommandEngine {
             sequence = nextParentSequence(context),
             issuedAtUtc = TrustedTimeClock.now().trustedUtcMs
         ).toTokenString()
-        P2pSyncQueue.enqueue(context, tok)
+        FamilyOutbox.send(context, tok)
         clearPendingChildRequest(context)
-        WifiP2pSyncManager.triggerImmediateFlush(context)
         return tok
     }
 

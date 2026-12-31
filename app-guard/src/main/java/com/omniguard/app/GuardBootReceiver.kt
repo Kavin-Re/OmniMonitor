@@ -30,12 +30,11 @@ class GuardBootReceiver : BroadcastReceiver() {
                     }
                     GameLockoutCoordinator.reconcileChangedPackages(context)
                     GuardSyncWorker.schedule(context)
-                    val svc = Intent(context, GuardMonitorService::class.java)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        runCatching { context.startForegroundService(svc) }
-                    } else {
-                        runCatching { context.startService(svc) }
-                    }
+                    // Android allows this start because of the broadcast itself.
+                    val started = runCatching {
+                        context.startForegroundService(Intent(context, GuardMonitorService::class.java))
+                    }.isSuccess
+                    if (!started) GuardServiceStarter.reportStopped(context)
                 } finally {
                     pending.finish()
                 }

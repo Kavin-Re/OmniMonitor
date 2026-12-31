@@ -31,15 +31,37 @@ interface MeshDao {
     @Query("UPDATE device_mesh_peers SET lastSeenUtc = :lastSeenUtc, lastSyncedCycleKey = :cycleKey, status = :status WHERE peerId = :peerId")
     suspend fun updatePeerSync(peerId: String, lastSeenUtc: Long, cycleKey: String?, status: String)
 
-    @Insert
-    suspend fun enqueueOutbox(item: MeshOutboxEntity): Long
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertOutbox(item: MeshOutboxEntity)
 
-    @Query("SELECT * FROM mesh_outbox WHERE sent = 0 ORDER BY createdAtUtc ASC LIMIT 100")
-    suspend fun getPendingOutbox(): List<MeshOutboxEntity>
+    /** Commands first, in the order they were given, then requests, then the rest. */
+    @Query(
+        "SELECT * FROM mesh_outbox WHERE status = 'QUEUED' AND kind != 'ACK' AND expiresAtUtc > :nowUtc " +
+            "ORDER BY CASE kind WHEN 'COMMAND' THEN 0 WHEN 'REQUEST' THEN 1 ELSE 2 END, createdAtUtc, rowid LIMIT 100"
+    )
+    suspend fun getPendingOutbox(nowUtc: Long): List<MeshOutboxEntity>
 
-    @Query("UPDATE mesh_outbox SET sent = 1 WHERE id = :id")
-    suspend fun markOutboxSent(id: Long)
+    @Query("SELECT * FROM mesh_outbox WHERE relayed = 0 AND status = 'QUEUED' AND expiresAtUtc > :nowUtc ORDER BY createdAtUtc, rowid LIMIT 50")
+    suspend fun getNotRelayed(nowUtc: Long): List<MeshOutboxEntity>
 
-    @Query("DELETE FROM mesh_outbox WHERE sent = 1 AND createdAtUtc < :cutoffUtc")
-    suspend fun pruneSentOutbox(cutoffUtc: Long)
+    @Query("UPDATE mesh_outbox SET relayed = 1 WHERE tokenId = :tokenId")
+    suspend fun markRelayed(tokenId: String)
+
+    @Query("SELECT * FROM mesh_outbox WHERE kind = :kind ORDER BY createdAtUtc, rowid LIMIT 100")
+    suspend fun getKind(kind: String): List<MeshOutboxEntity>
+
+    @Query("DELETE FROM mesh_outbox WHERE kind = :kind")
+    suspend fun deleteKind(kind: String)
+
+    @Query("UPDATE mesh_outbox SET status = :status WHERE tokenId = :tokenId")
+    suspend fun setStatus(tokenId: String, status: String)
+
+    @Query("UPDATE mesh_outbox SET status = :status WHERE tokenId = :tokenId AND status = 'QUEUED'")
+    suspend fun setStatusIfOpen(tokenId: String, status: String)
+
+    @Query("SELECT * FROM mesh_outbox WHERE kind = 'COMMAND' ORDER BY createdAtUtc DESC, rowid DESC LIMIT :limit")
+    fun observeRecentCommands(limit: Int): Flow<List<MeshOutboxEntity>>
+
+    @Query("DELETE FROM mesh_outbox WHERE expiresAtUtc < :cutoffUtc")
+    suspend fun pruneOutbox(cutoffUtc: Long)
 }

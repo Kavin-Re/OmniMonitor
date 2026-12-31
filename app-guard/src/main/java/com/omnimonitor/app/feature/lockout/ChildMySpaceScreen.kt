@@ -844,11 +844,10 @@ fun ChildMySpaceScreen(
                                         val req = ParentCommandEngine.buildSignedRequest(context, askMinutes, askReason, nowUtc)
                                         askQrPayload = req
                                         if (req != null) {
-                                            P2pSyncQueue.enqueue(context, req)
-                                            WifiP2pSyncManager.triggerImmediateFlush(context)
+                                            FamilyOutbox.send(context, req)
                                         }
                                         askResult = if (req != null) {
-                                            "Sent +${askMinutes}m over Wi-Fi (QR also ready below)."
+                                            "Request for +${askMinutes}m is on its way (QR also ready below)."
                                         } else {
                                             "Ready (+${askMinutes}m) — enter Primary Phone's 6-digit code."
                                         }

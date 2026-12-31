@@ -28,6 +28,8 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import javax.security.auth.x500.X500Principal
 
+class PinMismatchException : java.security.cert.CertificateException("Pinned TLS fingerprint mismatch")
+
 enum class P2pSyncState {
     IDLE,
     DISCOVERING,
@@ -127,38 +129,6 @@ object P2pSyncProtocol {
         mac.init(javax.crypto.spec.SecretKeySpec(secretBytes, "HmacSHA256"))
         val digest = mac.doFinal("FRAME|$pairId|$count|$ts|$body".toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
-    }
-}
-
-/**
- * Persistent outbound queue for offline-first Family sync (auto-flushes when Wi-Fi peer connects).
- */
-object P2pSyncQueue {
-    private const val PREFS = "omni_p2p_queue"
-
-    @Synchronized
-    fun enqueue(context: Context, token: String) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val list = peekAll(context).toMutableList()
-        if (token !in list) {
-            if (list.size >= P2pSyncProtocol.MAX_TOKENS) list.removeAt(0)
-            list.add(token)
-            prefs.edit().putString("queued_lines", list.joinToString("\n")).apply()
-        }
-        if (RemoteRelayClient.isEnabled(context)) {
-            Thread { runCatching { RemoteRelayClient.pushToken(context.applicationContext, token) } }.start()
-        }
-    }
-
-    @Synchronized
-    fun peekAll(context: Context): List<String> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("queued_lines", "") ?: ""
-        return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-    }
-
-    @Synchronized
-    fun clear(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("queued_lines").apply()
     }
 }
 
@@ -382,7 +352,7 @@ class WifiP2pSyncManager(private val context: Context) {
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 onState(P2pSyncState.CONNECTED_ENCRYPTED, "Connected & encrypted")
                 socket.use { sock ->
-                    val outbound = P2pSyncQueue.peekAll(context)
+                    val outbound = runBlocking { FamilyOutbox.nextFrame(context, nowUtc) }
                     val frame = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
                     val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
                     writer.write(frame)
@@ -395,8 +365,8 @@ class WifiP2pSyncManager(private val context: Context) {
                         val replyNowUtc = TrustedTimeClock.now().trustedUtcMs
                         P2pSyncProtocol.decodeAuthenticated(replyRaw, secretBytes, replyNowUtc)?.let { env ->
                             if (env.pairId == pairId) {
+                                runBlocking { FamilyOutbox.onReply(context, outbound, env.tokens) }
                                 processIncomingTokens(env.tokens, onStatusUpdated)
-                                P2pSyncQueue.clear(context)
                             }
                         }
                     }
@@ -405,8 +375,12 @@ class WifiP2pSyncManager(private val context: Context) {
                     FamilyTrustAndPairing.saveAgreement(context, agr.copy(lastSyncedUtc = nowUtc))
                     onState(P2pSyncState.SYNCED, "Synced just now")
                 }
-            }.onFailure {
-                onState(P2pSyncState.OFFLINE_FALLBACK, "Offline QR ready")
+            }.onFailure { error ->
+                val otherKey = generateSequence(error) { it.cause }.any { it is PinMismatchException }
+                onState(
+                    P2pSyncState.OFFLINE_FALLBACK,
+                    if (otherKey) "The other phone has a new sync key. Pair again to sync over Wi-Fi." else "Offline QR ready"
+                )
             }
         }
     }
@@ -433,13 +407,13 @@ class WifiP2pSyncManager(private val context: Context) {
                     return@runCatching
                 }
                 processIncomingTokens(env.tokens, onStatusUpdated)
-                val outbound = P2pSyncQueue.peekAll(context)
+                // Includes a receipt for every token just handled. Ours stay queued until the peer sends receipts too.
+                val outbound = runBlocking { FamilyOutbox.nextFrame(context, nowUtc) }
                 val reply = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
                 val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
                 writer.write(reply)
                 writer.write("\n")
                 writer.flush()
-                P2pSyncQueue.clear(context)
 
                 val agr = FamilyTrustAndPairing.loadAgreement(context)
                 FamilyTrustAndPairing.saveAgreement(context, agr.copy(lastSyncedUtc = nowUtc))
@@ -472,7 +446,7 @@ class WifiP2pSyncManager(private val context: Context) {
                 val budgetMin = (rule.dailyBudgetMs / 60_000L).toInt()
                 val locked = usedMin >= budgetMin && rule.enabled
                 val statTok = ParentCommandEngine.signChildStatus(secretBytes, pairId, usedMin, budgetMin, locked, nowUtc).toTokenString()
-                P2pSyncQueue.enqueue(context, statTok)
+                FamilyOutbox.enqueue(context, statTok, nowUtc)
 
                 val pm = context.packageManager
                 val labels = dao.getMembersForRule(rule.ruleId).map { m ->
@@ -480,33 +454,13 @@ class WifiP2pSyncManager(private val context: Context) {
                         .getOrDefault(m.packageName)
                 }
                 val appsTok = ParentCommandEngine.signRestrictedApps(secretBytes, pairId, labels, nowUtc).toTokenString()
-                P2pSyncQueue.enqueue(context, appsTok)
+                FamilyOutbox.enqueue(context, appsTok, nowUtc)
             }
         }
     }
 
-    private fun processIncomingTokens(tokens: List<String>, onStatusUpdated: (String) -> Unit) {
-        if (tokens.isEmpty()) return
-        val dao = AppDatabase.getInstance(context).lockDao()
-        val nowUtc = TrustedTimeClock.now().trustedUtcMs
-        runBlocking {
-            tokens.forEach { tok ->
-                when (val outcome = QrPairingAndCommandHandler.handleScannedPayload(context, dao, tok, nowUtc, ownerAuthorized = false)) {
-                    is QrFamilyOutcome.CommandApplied -> onStatusUpdated(outcome.message)
-                    is QrFamilyOutcome.ChildRequestReceived -> {
-                        ParentCommandEngine.savePendingChildRequest(context, outcome.request)
-                        com.omnimonitor.app.core.notifications.OmniNotificationRouter.postTimeRequestWithActions(
-                            context = context,
-                            sequence = outcome.request.sequence,
-                            requestedMinutes = outcome.request.requestedMinutes,
-                            reason = outcome.request.reason
-                        )
-                        onStatusUpdated("Time request: +${outcome.request.requestedMinutes}m (${outcome.request.reason})")
-                    }
-                    else -> {}
-                }
-            }
-        }
+    private fun processIncomingTokens(tokens: List<String>, onStatusUpdated: (String) -> Unit) = runBlocking {
+        for (token in tokens) FamilyInbox.receive(context, token)?.let(onStatusUpdated)
     }
 
     fun stopDiscovery() {
@@ -532,7 +486,10 @@ class WifiP2pSyncManager(private val context: Context) {
 
     companion object {
         const val SERVICE_TYPE = "_omnimonitor._tcp."
-        private const val TLS_KEY_ALIAS = "omni_p2p_tls_ec"
+        private const val OLD_TLS_KEY_ALIAS = "omni_p2p_tls_ec"
+
+        /** The first key only allowed SHA-256, but the TLS library hashes by itself and asks for a plain signature. */
+        private const val TLS_KEY_ALIAS = "omni_p2p_tls_ec_v2"
 
         fun triggerImmediateFlush(context: Context) {
             val appCtx = context.applicationContext
@@ -578,11 +535,12 @@ class WifiP2pSyncManager(private val context: Context) {
                         TLS_KEY_ALIAS,
                         KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
                     )
-                        .setDigests(KeyProperties.DIGEST_SHA256)
+                        .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
                         .setCertificateSubject(X500Principal("CN=OmniMonitorP2P"))
                         .build()
                 )
                 gen.generateKeyPair()
+                runCatching { ks.deleteEntry(OLD_TLS_KEY_ALIAS) }
             }
             ks
         }.getOrNull()
@@ -616,7 +574,7 @@ class WifiP2pSyncManager(private val context: Context) {
                         ?: throw java.security.cert.CertificateException("Empty certificate chain")
                     val fp = computeCertSha256Hex(leaf.encoded)
                     if (!MessageDigest.isEqual(fp.toByteArray(), expectedSha256Hex.lowercase().toByteArray())) {
-                        throw java.security.cert.CertificateException("Pinned TLS fingerprint mismatch")
+                        throw PinMismatchException()
                     }
                 }
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()

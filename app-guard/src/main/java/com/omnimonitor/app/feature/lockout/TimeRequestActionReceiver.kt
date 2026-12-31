@@ -37,9 +37,9 @@ class TimeRequestActionReceiver : BroadcastReceiver() {
                         sequence = ParentCommandEngine.nextParentSequence(appCtx),
                         issuedAtUtc = TrustedTimeClock.now().trustedUtcMs
                     ).toTokenString()
-                    P2pSyncQueue.enqueue(appCtx, tok)
+                    FamilyOutbox.enqueue(appCtx, tok)
                     ParentCommandEngine.clearPendingChildRequest(appCtx)
-                    runCatching { RemoteRelayClient.pushToken(appCtx, tok) }
+                    runCatching { FamilyOutbox.pushToRelay(appCtx) }
                     com.omniguard.app.GuardSyncWorker.enqueueExpeditedFlush(appCtx)
                 } else {
                     ParentCommandEngine.clearPendingChildRequest(appCtx)

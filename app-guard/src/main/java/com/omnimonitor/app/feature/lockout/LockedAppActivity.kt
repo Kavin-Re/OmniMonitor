@@ -409,12 +409,11 @@ class LockedAppActivity : ComponentActivity() {
                                                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                     val req = ParentCommandEngine.buildSignedRequest(applicationContext, 15, "Extra time for $appLabel", nowUtc)
                                                     if (req != null) {
-                                                        P2pSyncQueue.enqueue(applicationContext, req)
-                                                        WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
+                                                        FamilyOutbox.send(applicationContext, req)
                                                         runCatching {
                                                             BleP2pSyncManager(applicationContext).startSyncSession(lowLatency = true)
                                                         }
-                                                        chooserError = "Sent +15m request over Wi-Fi, BLE & Relay."
+                                                        chooserError = "Request for +15m is on its way."
                                                     }
                                                 },
                                                 modifier = Modifier.weight(1f)
@@ -686,10 +685,9 @@ class LockedAppActivity : ComponentActivity() {
                                                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                 val req = ParentCommandEngine.buildSignedRequest(applicationContext, askMinutes, "Extra time for $appLabel", nowUtc)
                                                 if (req != null) {
-                                                    P2pSyncQueue.enqueue(applicationContext, req)
-                                                    WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
+                                                    FamilyOutbox.send(applicationContext, req)
                                                     askQrToken = req
-                                                    feedback = "Sent +${askMinutes}m over Wi-Fi — unlocks automatically once approved."
+                                                    feedback = "Request for +${askMinutes}m is on its way. This unlocks by itself once approved."
                                                 } else {
                                                     feedback = "Ask Primary Phone for their 6-digit code."
                                                 }

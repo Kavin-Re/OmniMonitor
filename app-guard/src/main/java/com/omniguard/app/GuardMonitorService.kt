@@ -66,7 +66,6 @@ class GuardMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        _isRunning.value = true
         runCatching {
             val screenFilter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
@@ -94,16 +93,26 @@ class GuardMonitorService : Service() {
             )
         }
         ensureChannel()
-        ServiceCompat.startForeground(
-            this,
-            NOTIF_ID,
-            buildNotification(),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            } else {
-                0
-            }
-        )
+        val inForeground = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildNotification(),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                } else {
+                    0
+                }
+            )
+        }.isSuccess
+        if (!inForeground) {
+            // Android recreated the service in the background and does not let it stay.
+            GuardServiceStarter.reportStopped(applicationContext)
+            stopSelf()
+            return
+        }
+        GuardServiceStarter.clearStoppedNotice(applicationContext)
+        _isRunning.value = true
         com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.resumeIfEnabled(applicationContext)
         startLoop()
     }
@@ -164,12 +173,7 @@ class GuardMonitorService : Service() {
             relayJob = serviceScope.launch {
                 while (isActive) {
                     if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(applicationContext)) {
-                        runCatching {
-                            val tokens = com.omnimonitor.app.feature.lockout.RemoteRelayClient.pollTokens(applicationContext)
-                            tokens.forEach { tok ->
-                                GameLockoutCoordinator.applySignedParentCommand(applicationContext, tok)
-                            }
-                        }
+                        runCatching { com.omnimonitor.app.feature.lockout.FamilyInbox.syncWithRelay(applicationContext) }
                         delay(15_000L)
                     } else {
                         delay(60_000L)
