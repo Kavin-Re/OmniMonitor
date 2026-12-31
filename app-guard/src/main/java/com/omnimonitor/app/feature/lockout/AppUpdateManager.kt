@@ -52,6 +52,15 @@ object AppUpdateManager {
     private const val KEY_ATTEMPT = "attempt"
     private const val KEY_ATTEMPT_COUNT = "attempt_count"
     private const val KEY_ATTEMPT_UTC = "attempt_utc"
+    private const val KEY_SESSION_ATTEMPT = "session_attempt"
+    private const val KEY_REFUSED_TAG = "refused_tag"
+    private const val KEY_NOTIFIED_REFUSAL = "notified_refusal"
+
+    /** What Android's developer verification means for an app whose developer has no Google account for it. */
+    const val VERIFICATION_REFUSED = "Android refused this update, because OmniGuard's developer is not registered with Google. " +
+        "Install it from a computer with \"adb install -r\", or turn on Android's advanced flow for apps from unregistered " +
+        "developers and tap Download & Install again. OmniGuard no longer tries this version by itself."
+    const val VERIFICATION_HELP_URL = "https://developer.android.com/developer-verification"
 
     const val DEFAULT_LATEST_RELEASE_URL =
         "https://api.github.com/repos/Kavin-Re/OmniMonitor/releases/latest"
@@ -104,7 +113,9 @@ object AppUpdateManager {
         val availableTag: String? = null,
         val error: String? = null,
         val blocker: InstallBlocker? = null,
-        val deviceOwner: Boolean = false
+        val deviceOwner: Boolean = false,
+        /** Developer verification stopped exactly the offered release. Stays until that release is no longer offered. */
+        val refusedByVerification: Boolean = false
     )
 
     private val _progress = MutableStateFlow(Progress.IDLE)
@@ -144,8 +155,11 @@ object AppUpdateManager {
         availableTag = lastAvailableTag(context),
         error = lastError(context),
         blocker = installBlocker(context),
-        deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(context)
+        deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(context),
+        refusedByVerification = lastAvailableTag(context).let { it != null && it == refusedTag(context) }
     )
+
+    private fun refusedTag(context: Context): String? = prefs(context).getString(KEY_REFUSED_TAG, null)
 
     private fun recordCheckResult(context: Context, tag: String?) = edit(context) {
         putLong(KEY_LAST_CHECK_UTC, System.currentTimeMillis())
@@ -306,7 +320,7 @@ object AppUpdateManager {
                 error(refusal)
             }
             if (!userInitiated) countAttempt(context, release.expectedSha256, nowUtc)
-            commitPackageInstallerSession(context, stagedApk, userInitiated)
+            commitPackageInstallerSession(context, stagedApk, release.expectedSha256, userInitiated)
             UpdateInstallResult.SessionCommitted
         } catch (e: CancellationException) {
             throw e
@@ -463,7 +477,7 @@ object AppUpdateManager {
         for (session in installer.mySessions) runCatching { installer.abandonSession(session.sessionId) }
     }
 
-    private fun commitPackageInstallerSession(context: Context, apkFile: File, userInitiated: Boolean) {
+    private fun commitPackageInstallerSession(context: Context, apkFile: File, attempt: String, userInitiated: Boolean) {
         abandonSessions(context)
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -495,7 +509,9 @@ object AppUpdateManager {
                 )
                 edit(context) {
                     putInt(KEY_SESSION_ID, sessionId)
+                    putString(KEY_SESSION_ATTEMPT, attempt)
                     remove(KEY_LAST_ERROR)
+                    remove(KEY_REFUSED_TAG)
                 }
                 session.commit(pendingIntent.intentSender)
             }
@@ -508,8 +524,22 @@ object AppUpdateManager {
 
     /** Android refused the file itself, for example because the phone is too old for it. */
     internal fun stopOfferingInBackground(context: Context) {
-        val attempt = prefs(context).getString(KEY_ATTEMPT, null) ?: return
+        // An install that the user started was not counted, so the worker would still try it.
+        val attempt = prefs(context).getString(KEY_SESSION_ATTEMPT, null) ?: prefs(context).getString(KEY_ATTEMPT, null) ?: return
         countAttempt(context, attempt, System.currentTimeMillis(), final = true)
+    }
+
+    /** Only the first refusal of a release is news. Returns its name then, and null afterwards. */
+    internal fun rememberVerificationRefusal(context: Context): String? {
+        stopOfferingInBackground(context)
+        val tag = lastAvailableTag(context) ?: return null
+        val isNews = prefs(context).getString(KEY_NOTIFIED_REFUSAL, null) != tag
+        edit(context) {
+            putString(KEY_REFUSED_TAG, tag)
+            putString(KEY_NOTIFIED_REFUSAL, tag)
+            remove(KEY_LAST_ERROR)
+        }
+        return tag.takeIf { isNews }
     }
 
     internal fun deleteStagedFiles(context: Context) {
@@ -527,6 +557,9 @@ object AppUpdateManager {
             remove(KEY_ATTEMPT)
             remove(KEY_ATTEMPT_COUNT)
             remove(KEY_ATTEMPT_UTC)
+            remove(KEY_SESSION_ATTEMPT)
+            remove(KEY_REFUSED_TAG)
+            remove(KEY_NOTIFIED_REFUSAL)
         }
         setProgress(Progress.IDLE)
         UpdateNotifier.cancel(context)

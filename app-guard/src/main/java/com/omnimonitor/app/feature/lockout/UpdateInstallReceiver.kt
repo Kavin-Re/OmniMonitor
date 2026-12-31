@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omnimonitor.app.core.notifications.NotificationAccess
 import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -50,7 +51,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> AppUpdateManager.onPackageReplaced(context)
-            else -> onFailure(context, status, message)
+            else -> onFailure(context, status, message, verificationFailure(intent, status, message))
         }
     }
 
@@ -65,12 +66,16 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun onFailure(context: Context, status: Int, message: String) {
+    private fun onFailure(context: Context, status: Int, message: String, verification: VerificationFailure? = null) {
         AppUpdateManager.setProgress(AppUpdateManager.Progress.IDLE)
         UpdateNotifier.cancel(context)
-        AppUpdateManager.recordError(context, reasonOf(status, message))
+        if (verification == VerificationFailure.REFUSED) {
+            AppUpdateManager.rememberVerificationRefusal(context)?.let { UpdateNotifier.postRefusedByVerification(context, it) }
+        } else {
+            AppUpdateManager.recordError(context, verification?.explanation ?: reasonOf(status, message))
+        }
         // After "Cancel" the file is still good, and the next try does not have to download it again.
-        if (status != PackageInstaller.STATUS_FAILURE_ABORTED) AppUpdateManager.deleteStagedFiles(context)
+        if (status != PackageInstaller.STATUS_FAILURE_ABORTED && verification == null) AppUpdateManager.deleteStagedFiles(context)
         if (status in PERMANENT_FAILURES) AppUpdateManager.stopOfferingInBackground(context)
         val app = context.applicationContext
         // Null when the receiver is not called by a broadcast.
@@ -98,15 +103,45 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         }
     }
 
+    /** The install failed at Android's check of who made the app. */
+    internal enum class VerificationFailure(val explanation: String) {
+        REFUSED(AppUpdateManager.VERIFICATION_REFUSED),
+
+        /** Android could not ask Google, so the next try may work. */
+        UNFINISHED("Android could not check the developer of this update. It needs the internet for that. OmniGuard tries again later.")
+    }
+
     companion object {
         const val ACTION_INSTALL_STATUS = "com.omniguard.app.action.UPDATE_INSTALL_STATUS"
         const val EXTRA_USER_INITIATED = "extra_user_initiated"
 
         private val PERMANENT_FAILURES = setOf(
+            PackageInstaller.STATUS_FAILURE_BLOCKED,
             PackageInstaller.STATUS_FAILURE_INVALID,
             PackageInstaller.STATUS_FAILURE_CONFLICT,
             PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
         )
+
+        // PackageInstaller.EXTRA_DEVELOPER_VERIFICATION_FAILURE_REASON and its values, public since API 36.1.
+        internal const val EXTRA_VERIFICATION_REASON = "android.content.pm.extra.DEVELOPER_VERIFICATION_FAILURE_REASON"
+        internal const val VERIFICATION_NO_NETWORK = 1
+        internal const val VERIFICATION_DEVELOPER_BLOCKED = 2
+
+        /**
+         * Android reports it as "aborted", the same status as Cancel, so the status alone is not enough. Versions
+         * without the reason only name the old verification error in the message.
+         */
+        internal fun verificationFailure(intent: Intent, status: Int, message: String): VerificationFailure? = when {
+            status == PackageInstaller.STATUS_PENDING_USER_ACTION || status == PackageInstaller.STATUS_SUCCESS -> null
+            intent.hasExtra(EXTRA_VERIFICATION_REASON) ->
+                if (intent.getIntExtra(EXTRA_VERIFICATION_REASON, 0) == VERIFICATION_DEVELOPER_BLOCKED) {
+                    VerificationFailure.REFUSED
+                } else {
+                    VerificationFailure.UNFINISHED
+                }
+            "INSTALL_FAILED_VERIFICATION_FAILURE" in message -> VerificationFailure.REFUSED
+            else -> null
+        }
 
         /** Only an activity on top counts. The monitor service alone does not allow opening a dialog. */
         internal var isInForeground: () -> Boolean = {
@@ -159,14 +194,23 @@ internal object UpdateNotifier {
 
     fun postPermissionNeeded(context: Context, tag: String): Boolean = post(
         context, "OmniGuard $tag is available", "Open Guard, App Updates and allow OmniGuard to install it.",
-        Intent(context, GuardMainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .putExtra(GuardMainActivity.EXTRA_NAVIGATE_TO, "guard")
+        guardTab(context)
     )
+
+    fun postRefusedByVerification(context: Context, tag: String): Boolean = post(
+        context, "Android refused OmniGuard $tag", AppUpdateManager.VERIFICATION_REFUSED, guardTab(context),
+        android.R.drawable.stat_notify_error
+    )
+
+    private fun guardTab(context: Context) = Intent(context, GuardMainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        .putExtra(GuardMainActivity.EXTRA_NAVIGATE_TO, "guard")
 
     fun cancel(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
 
-    private fun post(context: Context, title: String, text: String, open: Intent): Boolean {
+    private fun post(
+        context: Context, title: String, text: String, open: Intent, icon: Int = android.R.drawable.stat_sys_download_done
+    ): Boolean {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "App updates", NotificationManager.IMPORTANCE_DEFAULT)
@@ -177,7 +221,7 @@ internal object UpdateNotifier {
             context, NOTIFICATION_ID, open, PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(icon)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

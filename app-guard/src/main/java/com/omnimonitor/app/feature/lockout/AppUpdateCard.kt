@@ -50,6 +50,22 @@ fun AppUpdateCard(gate: OwnerGateState, refreshKey: Any?, onMessage: (String) ->
             if (progress == Progress.WAITING_FOR_USER) {
                 Text("Confirm the update in Android's dialog or notification.", style = MaterialTheme.typography.bodySmall)
             }
+            if (now.refusedByVerification) {
+                Text(
+                    AppUpdateManager.VERIFICATION_REFUSED,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
+                )
+                OutlinedButton(
+                    onClick = {
+                        gate.require("Open Android's page about this") {
+                            val page = Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateManager.VERIFICATION_HELP_URL))
+                            runCatching { context.startActivity(page) }
+                                .onFailure { onMessage("Open ${AppUpdateManager.VERIFICATION_HELP_URL} in a browser.") }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("About This Check") }
+            }
             now.error?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }

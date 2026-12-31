@@ -191,4 +191,47 @@ class UpdateInstallReceiverTest {
         assertTrue(staged.exists())
         assertNull(AppUpdateManager.lastError(context))
     }
+
+    private fun refuse(reason: Int?, message: String = "", status: Int = PackageInstaller.STATUS_FAILURE_ABORTED) =
+        UpdateInstallReceiver().onReceive(
+            context,
+            Intent(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
+                .putExtra(PackageInstaller.EXTRA_STATUS, status)
+                .putExtra(PackageInstaller.EXTRA_SESSION_ID, 7)
+                .putExtra(PackageInstaller.EXTRA_STATUS_MESSAGE, message)
+                .apply { reason?.let { putExtra(UpdateInstallReceiver.EXTRA_VERIFICATION_REASON, it) } }
+        )
+
+    @Test
+    fun developerVerification_isExplainedOnce_andTheWorkerStops() {
+        val prefs = context.getSharedPreferences("omniguard_ota_prefs", Context.MODE_PRIVATE)
+        // The user started it, so the worker has not counted this release yet.
+        prefs.edit().remove("attempt").putString("session_attempt", "sha").commit()
+        assertTrue(AppUpdateManager.isBackgroundDue(context, "sha", Long.MAX_VALUE))
+        refuse(UpdateInstallReceiver.VERIFICATION_DEVELOPER_BLOCKED)
+        assertTrue(AppUpdateManager.status(context).refusedByVerification)
+        assertFalse(AppUpdateManager.isBackgroundDue(context, "sha", Long.MAX_VALUE))
+        assertTrue(AppUpdateManager.isBackgroundDue(context, "sha of the next release", Long.MAX_VALUE))
+        assertNotNull(posted())
+
+        notifications.setNotificationsEnabled(true)
+        context.getSystemService(NotificationManager::class.java).cancelAll()
+        refuse(null, "INSTALL_FAILED_VERIFICATION_FAILURE")
+        assertNull("the same release is not announced twice", posted())
+        assertTrue(AppUpdateManager.status(context).refusedByVerification)
+
+        prefs.edit().putString("last_available_tag", "v9.1.0").commit()
+        assertFalse(AppUpdateManager.status(context).refusedByVerification)
+    }
+
+    @Test
+    fun anUnfinishedCheck_isTriedAgain_andCancelIsNoRefusal() {
+        refuse(UpdateInstallReceiver.VERIFICATION_NO_NETWORK)
+        assertTrue("could not check" in AppUpdateManager.lastError(context)!!)
+        assertTrue(AppUpdateManager.isBackgroundDue(context, "x", Long.MAX_VALUE))
+        refuse(null, "INSTALL_FAILED_ABORTED: User rejected permissions")
+        assertEquals("The update was not confirmed.", AppUpdateManager.lastError(context))
+        assertFalse(AppUpdateManager.status(context).refusedByVerification)
+        assertNull(posted())
+    }
 }
