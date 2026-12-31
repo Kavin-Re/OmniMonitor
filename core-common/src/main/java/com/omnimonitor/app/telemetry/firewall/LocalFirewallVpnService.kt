@@ -62,6 +62,21 @@ data class FirewallState(
 )
 
 /**
+ * The tunnel's own addresses. They come from the range for carrier NAT (100.64.0.0/10), because home routers use the
+ * private ranges, and a router with the address of the tunnel would be out of reach.
+ */
+internal object TunnelAddresses {
+    const val PHONE_V4 = "100.127.0.2"
+    const val DNS_V4 = "100.127.0.1"
+    const val PHONE_V6 = "fd00:127::2"
+    const val DNS_V6 = "fd00:127::1"
+
+    private val own by lazy { setOf(InetAddress.getByName(DNS_V4), InetAddress.getByName(DNS_V6)) }
+
+    fun isOwn(address: InetAddress): Boolean = address in own
+}
+
+/**
  * Lightweight local VPN firewall that drops traffic for user-selected packages, or answers DNS questions
  * for blocked names itself and passes the others on.
  */
@@ -166,12 +181,12 @@ class LocalFirewallVpnService : VpnService() {
             .setSession("OmniMonitor Firewall")
             // Otherwise Android calls every network metered while the VPN is up, and holds back updates and backups on Wi-Fi.
             .setMetered(false)
-            .addAddress("10.0.0.2", 32)
-            .addAddress("fd00:1::2", 128)
+            .addAddress(TunnelAddresses.PHONE_V4, 32)
+            .addAddress(TunnelAddresses.PHONE_V6, 128)
         when (plan) {
             TunnelPlan.DnsOnly -> {
-                builder.addDnsServer("10.0.0.1").addRoute("10.0.0.1", 32)
-                builder.addDnsServer("fd00:1::1").addRoute("fd00:1::1", 128)
+                builder.addDnsServer(TunnelAddresses.DNS_V4).addRoute(TunnelAddresses.DNS_V4, 32)
+                builder.addDnsServer(TunnelAddresses.DNS_V6).addRoute(TunnelAddresses.DNS_V6, 128)
                 runCatching { builder.addDisallowedApplication(packageName) }
             }
             is TunnelPlan.BlockApps -> {
@@ -290,7 +305,7 @@ class LocalFirewallVpnService : VpnService() {
         val own = runCatching {
             val cm = getSystemService(ConnectivityManager::class.java)
             underlyingNetwork()?.let { cm.getLinkProperties(it)?.dnsServers }
-        }.getOrNull().orEmpty().filterNot { it.hostAddress in OWN_ADDRESSES }
+        }.getOrNull().orEmpty().filterNot(TunnelAddresses::isOwn)
         return own + FALLBACK_SERVER
     }
 
@@ -303,7 +318,6 @@ class LocalFirewallVpnService : VpnService() {
         const val ACTION_START = "com.omnimonitor.app.FIREWALL_START"
         const val ACTION_STOP = "com.omnimonitor.app.FIREWALL_STOP"
 
-        private val OWN_ADDRESSES = setOf("10.0.0.1", "fd00:1::1", "fd00:1:0:0:0:0:0:1")
         private val FALLBACK_SERVER: InetAddress = InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))
 
         private val _state = MutableStateFlow(FirewallState())
