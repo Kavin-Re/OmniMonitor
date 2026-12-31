@@ -20,7 +20,17 @@ data class AtisEvidenceItem(
     val detail: String,
     val limitations: String,
     val plainHeadline: String = detail
-)
+) {
+    fun toEntity() = AtisEventEntity(
+        timestampMs = timestampMs,
+        eventType = eventType,
+        packageName = packageName,
+        classification = classification.label,
+        evidenceSource = evidenceSource,
+        detail = detail,
+        limitations = limitations
+    )
+}
 
 object AtisContextCorrelator {
     val ANDROID_LIMITATIONS = listOf(
@@ -78,21 +88,26 @@ object AtisContextCorrelator {
 
     fun classifySensorEvent(
         event: SensorActivationEvent,
-        isCallActive: Boolean,
+        call: CallContext,
         foregroundPackage: String?,
         shizukuAvailable: Boolean,
-        baselineDeviation: Boolean = false
+        deviationReasons: List<String> = emptyList()
     ): AtisEvidenceItem {
         val pkg = event.attributedPackage
+        val duringCall = call.isActive && (event.sensorType == "MICROPHONE" || event.sensorType == "CAMERA")
         val (classification, limitation) = when {
-            isCallActive && (event.sensorType == "MICROPHONE" || event.sensorType == "CAMERA") -> {
-                if (pkg == null && !shizukuAvailable) {
-                    AtisClassification.EXPECTED_CONSISTENT to
-                        "Matches active call context; Android hides other apps' names without Shizuku."
-                } else {
-                    AtisClassification.EXPECTED_CONSISTENT to
-                        "Consistent with active call context (${pkg ?: "system"})."
-                }
+            event.isClientSilenced -> {
+                AtisClassification.EXPECTED_CONSISTENT to "Android delivered no audio to this app."
+            }
+            duringCall && pkg != null && pkg in call.callPackages -> {
+                AtisClassification.EXPECTED_CONSISTENT to "$pkg is the app you are calling with."
+            }
+            duringCall && pkg == null -> {
+                AtisClassification.INSUFFICIENT_EVIDENCE to
+                    "A call is active, but Android hides which app this is. It may be the call itself."
+            }
+            duringCall && event.sensorType == "MICROPHONE" -> {
+                AtisClassification.UNEXPLAINED to "$pkg records during a call and is not the app you are calling with."
             }
             !event.screenInteractive -> {
                 AtisClassification.UNEXPLAINED to
@@ -106,9 +121,8 @@ object AtisContextCorrelator {
                         "Android does not expose another app's package for ${event.sensorType} without Shizuku/AppOps."
                     }
             }
-            baselineDeviation -> {
-                AtisClassification.UNUSUAL to
-                    "$pkg accessed ${event.sensorType} outside its established baseline."
+            deviationReasons.isNotEmpty() -> {
+                AtisClassification.UNUSUAL to "Unusual for $pkg: ${deviationReasons.joinToString("; ")}."
             }
             foregroundPackage != null && pkg == foregroundPackage -> {
                 AtisClassification.EXPECTED_CONSISTENT to
@@ -139,10 +153,11 @@ object AtisContextCorrelator {
     }
 
     fun classifyCallFinding(finding: CallTappingFinding): AtisEvidenceItem {
-        val classification = when (finding.severity) {
-            SurveillanceSeverity.CRITICAL -> AtisClassification.UNEXPLAINED
-            SurveillanceSeverity.WARNING -> AtisClassification.UNUSUAL
-            SurveillanceSeverity.INFO -> AtisClassification.EXPECTED_CONSISTENT
+        val classification = when {
+            !finding.attributed -> AtisClassification.INSUFFICIENT_EVIDENCE
+            finding.severity == SurveillanceSeverity.CRITICAL -> AtisClassification.UNEXPLAINED
+            finding.severity == SurveillanceSeverity.WARNING -> AtisClassification.UNUSUAL
+            else -> AtisClassification.EXPECTED_CONSISTENT
         }
         return AtisEvidenceItem(
             timestampMs = finding.timestampMs,

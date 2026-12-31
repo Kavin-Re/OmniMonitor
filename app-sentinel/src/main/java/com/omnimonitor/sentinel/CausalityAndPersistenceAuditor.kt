@@ -24,7 +24,9 @@ data class PersistenceRiskItem(
     val subject: String,
     val detail: String,
     val severity: SurveillanceSeverity,
-    val appLabel: String? = null
+    val appLabel: String? = null,
+    /** Changes when the same problem gets a different shape, such as one more permission. */
+    val fingerprint: String = ""
 )
 
 data class CausalityBurst(
@@ -46,6 +48,20 @@ data class PersistenceAuditReport(
  * with post-session NetworkStatsManager TX bursts.
  */
 object CausalityAndPersistenceAuditor {
+    private val TITLES = mapOf(
+        "DEBUGGABLE_APP" to "App with developer access",
+        "HIDDEN_ICON_SURVEILLANCE" to "Hidden app with sensitive access",
+        "SURVEILLANCE_PERM_COMBO" to "App with camera, microphone and location",
+        "GESTURE_CAPABLE_A11Y" to "App can tap for you",
+        "DEVICE_ADMIN" to "App has device admin rights",
+        "USER_CA_CERT" to "Extra certificate can read secure traffic",
+        "NETWORK_IME" to "Keyboard with internet access",
+        "HTTP_PROXY" to "Traffic goes through a proxy"
+    )
+    val CATEGORIES: Set<String> = TITLES.keys
+
+    fun title(category: String): String = TITLES[category] ?: category
+
     fun runAudit(
         context: Context,
         recentSensorEvents: List<SensorActivationEvent> = emptyList(),
@@ -81,11 +97,8 @@ object CausalityAndPersistenceAuditor {
                 )
             }
 
-            val installer = getInstallerPackage(pm, app.packageName)
-            val isSideloaded = installer == null ||
-                installer == "com.android.packageinstaller" ||
-                installer == "com.google.android.packageinstaller" ||
-                installer == "com.samsung.android.packageinstaller"
+            val installer = AppSource.installerOf(pm, app.packageName)
+            val isSideloaded = !AppSource.isTrusted(context, installer)
             if (isSideloaded) {
                 val sourceLabel = AppIdentityInspector.humanInstallerLabel(installer)
                 risks += PersistenceRiskItem(
@@ -112,7 +125,8 @@ object CausalityAndPersistenceAuditor {
                     subject = app.packageName,
                     detail = "$appLabel has no launcher icon and holds ${grantedSensitive.joinToString(", ")}",
                     severity = if (isSideloaded) SurveillanceSeverity.CRITICAL else SurveillanceSeverity.WARNING,
-                    appLabel = appLabel
+                    appLabel = appLabel,
+                    fingerprint = grantedSensitive.sorted().joinToString(",")
                 )
             }
             if (android.Manifest.permission.CAMERA in grantedPerms &&
@@ -205,13 +219,14 @@ object CausalityAndPersistenceAuditor {
         }
 
         // 5. User-installed CA certificates in AndroidCAStore
-        val userCas = countUserCaCerts()
-        if (userCas > 0) {
+        val userCas = userCaCerts()
+        if (userCas.isNotEmpty()) {
             risks += PersistenceRiskItem(
                 category = "USER_CA_CERT",
                 subject = "AndroidCAStore",
-                detail = "$userCas user-installed CA certificate(s) present (MITM TLS interception risk)",
-                severity = SurveillanceSeverity.CRITICAL
+                detail = "${userCas.size} user-installed CA certificate(s) present (MITM TLS interception risk)",
+                severity = SurveillanceSeverity.CRITICAL,
+                fingerprint = userCas.sorted().joinToString(",")
             )
         }
 
@@ -346,31 +361,15 @@ object CausalityAndPersistenceAuditor {
         return total
     }
 
-    private fun countUserCaCerts(): Int = runCatching {
-        val ks = KeyStore.getInstance("AndroidCAStore")
-        ks.load(null, null)
-        var count = 0
-        val aliases = ks.aliases()
-        while (aliases.hasMoreElements()) {
-            val alias = aliases.nextElement()
-            if (alias.startsWith("user:")) count++
-        }
-        count
-    }.getOrDefault(0)
+    private fun userCaCerts(): List<String> = runCatching {
+        KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }.aliases().toList().filter { it.startsWith("user:") }
+    }.getOrDefault(emptyList())
 
-    private fun getInstallerPackage(pm: PackageManager, pkg: String): String? = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val info = pm.getInstallSourceInfo(pkg)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                (info.packageSource == android.content.pm.PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE ||
-                    info.packageSource == android.content.pm.PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
-            ) {
-                return@runCatching info.initiatingPackageName ?: "com.android.packageinstaller"
-            }
-            info.initiatingPackageName ?: info.installingPackageName
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getInstallerPackageName(pkg)
-        }
-    }.getOrNull()
+    /** Null when Android does not let us read it. */
+    fun sentBytes(context: Context, pkg: String, startMs: Long, endMs: Long): Long? {
+        if (!PermissionChecker.hasUsageStatsPermission(context)) return null
+        val stats = context.getSystemService(NetworkStatsManager::class.java) ?: return null
+        val uid = runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull() ?: return null
+        return queryUidTxBytes(stats, uid, startMs, endMs)
+    }
 }

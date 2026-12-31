@@ -6,13 +6,17 @@ package com.omnimonitor.sentinel
  * - Permission escalations (new sensitive/special grants)
  * - Signer certificate changes (critical integrity anomaly)
  * - Newly installed user apps
- * - Sensor activations or TX bursts that deviate from an app's established baseline (`UNUSUAL`)
+ *
+ * How apps use the camera and microphone is judged in [SensorUseBaseline].
  */
 object AtisBaselineEngine {
+    /** Marks fingerprints that list every kind of special access. Older ones missed most of it. */
+    private const val COMPLETE = "v2"
+
     fun buildPermFingerprint(record: AppIdentityRecord): String {
         val perms = record.grantedSensitivePermissions.sorted().joinToString(",")
         val special = record.specialAccessGrants.sorted().joinToString(",")
-        return "$perms|$special"
+        return "$perms|$special|$COMPLETE"
     }
 
     fun diffAgainstBaseline(
@@ -31,8 +35,6 @@ object AtisBaselineEngine {
                 versionCode = current.versionCode,
                 signerSha256 = current.signingCertSha256,
                 permFingerprint = newFp,
-                knownCameraUser = "CAMERA" in current.grantedSensitivePermissions,
-                knownMicUser = "RECORD_AUDIO" in current.grantedSensitivePermissions,
                 sampleCount = 1
             )
             return baseline to changes
@@ -53,7 +55,8 @@ object AtisBaselineEngine {
         if (existing.permFingerprint != newFp) {
             val oldSet = existing.permFingerprint.split("|", ",").filter { it.isNotBlank() }.toSet()
             val newSet = newFp.split("|", ",").filter { it.isNotBlank() }.toSet()
-            val added = newSet - oldSet
+            val alreadyThere = if (COMPLETE in oldSet) emptySet() else current.specialAccessGrants.toSet() + COMPLETE
+            val added = newSet - oldSet - alreadyThere
             if (added.isNotEmpty()) {
                 changes += PermissionChangeEntity(
                     timestampMs = nowMs,
@@ -78,8 +81,6 @@ object AtisBaselineEngine {
             versionCode = current.versionCode,
             signerSha256 = current.signingCertSha256 ?: existing.signerSha256,
             permFingerprint = newFp,
-            knownCameraUser = existing.knownCameraUser || ("CAMERA" in current.grantedSensitivePermissions),
-            knownMicUser = existing.knownMicUser || ("RECORD_AUDIO" in current.grantedSensitivePermissions),
             sampleCount = existing.sampleCount + 1
         )
         return updated to changes
@@ -114,14 +115,5 @@ object AtisBaselineEngine {
             }
         }
         return allChanges
-    }
-
-    fun isSensorDeviation(baseline: AppBaselineEntity?, sensorType: String): Boolean {
-        if (baseline == null) return false
-        return when (sensorType) {
-            "CAMERA" -> !baseline.knownCameraUser
-            "MICROPHONE" -> !baseline.knownMicUser
-            else -> false
-        }
     }
 }
