@@ -20,24 +20,20 @@ class AppUpdateWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        if (!AppUpdateManager.isAutoUpdateEnabled(applicationContext)) {
-            return Result.success()
-        }
-        val check = AppUpdateManager.checkForUpdate(applicationContext)
-        if (check is AppUpdateManager.UpdateCheckResult.Available) {
-            AppUpdateManager.downloadAndInstall(
-                context = applicationContext,
-                release = check.release,
-                userInitiated = false
-            )
-        }
+        AppUpdateManager.updateInBackground(applicationContext)
         return Result.success()
     }
 
     companion object {
-        private const val WORK_NAME = "omniguard_daily_auto_update"
+        internal const val WORK_NAME = "omniguard_daily_auto_update"
 
-        fun schedule(context: Context) {
+        /** Starts or stops the daily check, as the owner chose. */
+        fun sync(context: Context) {
+            val manager = WorkManager.getInstance(context)
+            if (!AppUpdateManager.isAutoUpdateEnabled(context)) {
+                manager.cancelUniqueWork(WORK_NAME)
+                return
+            }
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.UNMETERED)
                 .setRequiresBatteryNotLow(true)
@@ -45,11 +41,7 @@ class AppUpdateWorker(
             val req = PeriodicWorkRequestBuilder<AppUpdateWorker>(24, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
-                req
-            )
+            manager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, req)
         }
     }
 }

@@ -495,7 +495,11 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         if (ownPage == null && !isChildDevice && GameLockoutCoordinator.currentlyLockedPackages.isEmpty()) return false
         val text = pages.joinToString(" ") { it.text }
         val viewIds = pages.flatMapTo(mutableSetOf()) { it.viewIds }
-        val sensitivePkg = ownPage?.second ?: watchedVisible.firstOrNull {
+        // One window of the installer that is not an update is enough to judge the installer as before.
+        val updating = pages.filter { it.packageName in SelfProtectionPolicy.INSTALLERS && it.text.isNotBlank() }
+            .groupBy { it.packageName }
+            .filterValues { all -> all.all { SelfProtectionPolicy.isOwnUpdate(it, ownLabels, termsOf(it.packageName)) } }.keys
+        val sensitivePkg = ownPage?.second ?: (watchedVisible - updating).firstOrNull {
             ChildModePolicy.isSensitiveSettingsPage(
                 packageName = it,
                 windowText = text,

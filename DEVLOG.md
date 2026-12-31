@@ -1079,3 +1079,14 @@ PENDING DEVICE VERIFY:
 - **Link (`GuardMainActivity`):** `navigate_to = "usage"` works on a cold start, in an open app and repeatedly, in the console and in the child's space.
 - **Verification:** The full command of the request, green: guard 376 tests per flavor, app 114, core-common 36, sentinel 40, lint for both flavors, debug builds and the R8 release.
 - **Known limits:** The usage view, wrap-up and widget cover the games pool, not custom rules. Time under a pass or an adult session is not in the journal. `PENDING DEVICE VERIFY` on the Moto G34.
+
+### 153. App Updater — Audit, `App Updates` Section and Release Workflow
+- **Never worked on Android 10 and 13 (`verifyDownloadedApk`):** There the framework reads the certificates of an APK file only with `GET_SIGNATURES`, so every update ended as "Signing certificate mismatch". Both flags are set now.
+- **Workflow (`release.yml`):** It was invalid, because `if:` cannot read `secrets`. Now it fails without the four signing secrets, checks each APK with `apksigner`, refuses debug keys, and publishes with `gh`. Version codes start at 1001, above local and CI builds. The version name comes from the tag.
+- **Choice of the APK (`parseReleaseJson`, `resolveExpectedSha256`):** Exact file names per flavor. A checksum counts only for exactly that file, and an unreadable `sha256sums.txt` is an error, not a reason to use the release text.
+- **Checks of the APK:** It must be newer than the installed app, not equal, and have the announced version. A rotated key is accepted when the installed key is in its lineage.
+- **Sessions:** Failed and replaced sessions are abandoned, and reports about replaced ones are ignored. `DISALLOW_INSTALL_APPS` stops a Device Owner too, so it is named as the reason. `DeviceOwnerEnforcer` never sets it, and a test keeps it that way.
+- **Worker:** One release is downloaded once and offered at most three times, three days apart. A refused file is not downloaded again. Without "Install unknown apps" it asks for that instead of downloading.
+- **Dialog (`UpdateInstallReceiver`):** Android drops a dialog from the background without an exception, so the receiver opens it only while OmniGuard is on top and posts a notification otherwise. Only a system app's dialog is opened, without file access. A child's phone no longer closes the update dialog of OmniGuard.
+- **`App Updates` (`AppUpdateCard`):** In the Guard tab, behind the owner's PIN: automatic updates, `Check for Updates`, `Download & Install`, and the "Install unknown apps" page.
+- **Known limits:** No signing key and no release exist yet, so no real update was installed. `PENDING DEVICE VERIFY`.

@@ -1548,6 +1548,9 @@ fun LockoutRoute(
                     )
                 }
                 item {
+                    AppUpdateCard(gate = gate, refreshKey = listOf(resumeTick, access), onMessage = { statusMessage = it })
+                }
+                item {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Second-Device Lock (TOTP)", fontWeight = FontWeight.SemiBold)

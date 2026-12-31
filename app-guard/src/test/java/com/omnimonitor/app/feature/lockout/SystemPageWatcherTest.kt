@@ -122,4 +122,14 @@ class SystemPageWatcherTest {
         open(settings, "$label Deactivate", page)
         assertEquals(listOf<String?>(GuardSurface.DEVICE_ADMIN.name), shown)
     }
+
+    @Test
+    fun onAChildsPhone_ownUpdatesStayOpen_andOtherInstallerPagesDoNot() {
+        ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
+        val installer = "com.google.android.packageinstaller"
+        open(installer, "$label Do you want to update this app?", "com.android.packageinstaller.PackageInstallerActivity")
+        assertEquals(emptyList<String?>(), shown)
+        open(installer, "$label Do you want to uninstall this app?", "com.android.packageinstaller.UninstallerActivity")
+        assertEquals(listOf<String?>(GuardSurface.UNINSTALL.name), shown)
+    }
 }

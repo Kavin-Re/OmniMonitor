@@ -93,6 +93,10 @@ object SelfProtectionPolicy {
         else -> null
     }
 
+    /** True for Android's dialog that updates OmniGuard. A child's phone may open it too. */
+    fun isOwnUpdate(page: SystemPage, own: OwnLabels, terms: SystemTerms): Boolean =
+        page.packageName in INSTALLERS && page.shows(own.app) && installer(page, own, terms) == null
+
     private fun installer(page: SystemPage, own: OwnLabels, terms: SystemTerms): GuardSurface? {
         if (!page.shows(own.app)) return null
         val uninstalls = "Uninstall" in page.simpleClass || page.shows(terms.uninstall) || page.shows("uninstall")
