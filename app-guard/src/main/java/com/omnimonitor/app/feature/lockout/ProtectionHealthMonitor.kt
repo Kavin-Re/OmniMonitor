@@ -18,6 +18,8 @@ data class ProtectionHealthStatus(
 )
 
 object ProtectionHealthMonitor {
+    private const val RECENT_EXIT_MS = 24 * 60 * 60_000L
+
     fun evaluate(
         context: Context,
         usageAccessGranted: Boolean,
@@ -41,6 +43,7 @@ object ProtectionHealthMonitor {
             runCatching {
                 val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                 val recentExit = am?.getHistoricalProcessExitReasons(context.packageName, 0, 1)?.firstOrNull()
+                    ?.takeIf { System.currentTimeMillis() - it.timestamp < RECENT_EXIT_MS }
                 when (recentExit?.reason) {
                     android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> degraded += "RECENT_LMK_KILL"
                     android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> degraded += "RECENT_FORCE_STOP"
