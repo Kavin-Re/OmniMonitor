@@ -80,6 +80,22 @@ object GameLockoutCoordinator {
     private var lastGameActiveElapsedMs: Long = 0L
 
     private val sentWarnings = mutableSetOf<String>()
+    private val foregroundCursor = ForegroundEventCursor()
+
+    /** Whether the last tick saw something with a limit. If not, the next tick may wait longer. */
+    @Volatile
+    private var limitedAppVisible = true
+
+    const val FAST_TICK_MS = 1_500L
+    const val SLOW_TICK_MS = 15_000L
+
+    /** [wokenByWindows]: the accessibility service is on and starts a tick whenever another app opens. */
+    fun nextTickDelayMs(context: Context, wokenByWindows: Boolean): Long = when {
+        !wokenByWindows || limitedAppVisible -> FAST_TICK_MS
+        SharedAppSessionManager.getActiveAdultSession(context, SystemClock.elapsedRealtime()) != null -> FAST_TICK_MS
+        else -> SLOW_TICK_MS
+    }
+
     private val tickMutex = kotlinx.coroutines.sync.Mutex()
 
     @Volatile
@@ -572,7 +588,15 @@ object GameLockoutCoordinator {
      */
     suspend fun tickEnforcement(context: Context) {
         tickMutex.withLock {
+            val gap = runCatching { ProtectionHeartbeat.beat(context) }.getOrNull()
             tickEnforcementLocked(context)
+            if (gap != null) {
+                runCatching {
+                    if (AppDatabase.getInstance(context).lockDao().getEnabledRules().isNotEmpty()) {
+                        ProtectionHeartbeat.report(context, gap)
+                    }
+                }
+            }
         }
     }
 
@@ -583,6 +607,7 @@ object GameLockoutCoordinator {
         val enabledRules = dao.getEnabledRules()
         if (enabledRules.isEmpty()) {
             _liveBanner.value = null
+            limitedAppVisible = false
             publishAndReconcile(context, dao, DesiredLockState())
             return
         }
@@ -590,6 +615,8 @@ object GameLockoutCoordinator {
         val nowElapsed = SystemClock.elapsedRealtime()
         val deltaMs = if (lastTickElapsedMs in 1 until nowElapsed) {
             (nowElapsed - lastTickElapsedMs).coerceAtMost(60_000L)
+                // Nothing limited was open at the last tick, so an app open now was opened just before this one.
+                .let { if (limitedAppVisible) it else it.coerceAtMost(FAST_TICK_MS) }
         } else 0L
         lastTickElapsedMs = nowElapsed
 
@@ -635,6 +662,7 @@ object GameLockoutCoordinator {
         val adultSessionTarget = SharedAppSessionManager.getActiveAdultSession(context, nowElapsed)
             ?.let { SharedAppSessionManager.canonicalTargetKey(it.targetKey) }
 
+        var sawLimitedApp = activeWebGameTag != null
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
             val baseMembers = dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.map { it.packageName }.toSet()
@@ -644,6 +672,7 @@ object GameLockoutCoordinator {
                 )
             val members = if (includeWebTarget) baseMembers + activeWebGameTag!! else baseMembers
             if (members.isEmpty()) continue
+            if (visiblePackages.any { it in members }) sawLimitedApp = true
 
             val currentUsage = dao.getPoolUsage(rule.ruleId, cycleKey)
             val activeTimers = dao.getActiveTimers().filter { it.ruleId == rule.ruleId }
@@ -915,6 +944,7 @@ object GameLockoutCoordinator {
                 }
             }
         }
+        limitedAppVisible = sawLimitedApp
         lastObservedForegroundPkg = foregroundPkg
         context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE).edit()
             .putLong("continuous_session_ms", continuousSessionMs)
@@ -1274,75 +1304,41 @@ object GameLockoutCoordinator {
         transitions: List<UsageTransition>,
         interactiveWindowPackages: Set<String> = emptySet()
     ): Pair<String?, Set<String>> {
-        var latestPkg: String? = null
-        var latestTs = 0L
-        val activeClassesByPkg = mutableMapOf<String, MutableSet<String>>()
-        for (t in transitions) {
-            when (t.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    activeClassesByPkg.getOrPut(t.packageName) { mutableSetOf() }.add(t.className)
-                    if (t.timestampMs >= latestTs) {
-                        latestTs = t.timestampMs
-                        latestPkg = t.packageName
-                    }
-                }
-                UsageEvents.Event.ACTIVITY_PAUSED,
-                UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    val set = activeClassesByPkg[t.packageName]
-                    if (set != null) {
-                        set.remove(t.className)
-                        if (set.isEmpty()) activeClassesByPkg.remove(t.packageName)
-                    }
-                }
-                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
-                UsageEvents.Event.KEYGUARD_SHOWN,
-                UsageEvents.Event.DEVICE_SHUTDOWN -> {
-                    activeClassesByPkg.clear()
-                    latestPkg = null
-                }
-            }
-        }
-        val activeSet = linkedSetOf<String>()
-        activeSet.addAll(activeClassesByPkg.keys)
-        if (latestPkg != null) activeSet.add(latestPkg)
-        activeSet.addAll(interactiveWindowPackages)
-        return latestPkg to activeSet.toSet()
+        val state = transitions.fold(VisibleAppsState(), VisibleAppsState::after)
+        return state.latest to state.visible + interactiveWindowPackages
     }
 
     private fun queryVisiblePackages(context: Context, nowUtc: Long): Pair<String?, Set<String>> {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null to emptySet()
-        val wallNow = System.currentTimeMillis()
-        // 4h lookback prevents >30m continuous YouTube/game sessions from aging out of queryEvents.
-        val queryStart = minOf(wallNow, nowUtc) - 14_400_000L
-        val queryEnd = maxOf(wallNow, nowUtc)
         return runCatching {
-            val events = usm.queryEvents(queryStart, queryEnd)
-            val event = UsageEvents.Event()
-            val transitions = mutableListOf<UsageTransition>()
-            val seen = HashSet<String>()
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event)
-                val type = event.eventType
-                if (type == UsageEvents.Event.ACTIVITY_RESUMED ||
-                    type == UsageEvents.Event.ACTIVITY_PAUSED ||
-                    type == UsageEvents.Event.ACTIVITY_STOPPED ||
-                    type == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
-                    type == UsageEvents.Event.KEYGUARD_SHOWN ||
-                    type == UsageEvents.Event.DEVICE_SHUTDOWN
-                ) {
-                    val pkg = event.packageName ?: ""
-                    val key = "${event.timeStamp}|$pkg|$type"
-                    if (seen.add(key)) {
-                        transitions += UsageTransition(
-                            packageName = pkg,
-                            className = event.className ?: "",
-                            eventType = type,
-                            timestampMs = event.timeStamp
-                        )
-                    }
-                }
-            }
-            resolveActivePackagesFromTransitions(transitions, UrlBarGamingWatcher.interactiveWindowPackages)
+            val state = foregroundCursor.update(
+                wallNowMs = System.currentTimeMillis(),
+                trustedNowMs = nowUtc,
+                elapsedMs = SystemClock.elapsedRealtime()
+            ) { start, end -> readTransitions(usm, start, end) }
+            state.latest to state.visible + UrlBarGamingWatcher.interactiveWindowPackages
         }.getOrDefault(null to emptySet())
     }
+
+    private fun readTransitions(usm: UsageStatsManager, startMs: Long, endMs: Long): List<UsageTransition> {
+        val events = usm.queryEvents(startMs, endMs) ?: return emptyList()
+        val event = UsageEvents.Event()
+        return buildList {
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType in VISIBILITY_EVENTS) {
+                    add(UsageTransition(event.packageName.orEmpty(), event.className.orEmpty(), event.eventType, event.timeStamp))
+                }
+            }
+        }.distinct()
+    }
+
+    private val VISIBILITY_EVENTS = setOf(
+        UsageEvents.Event.ACTIVITY_RESUMED,
+        UsageEvents.Event.ACTIVITY_PAUSED,
+        UsageEvents.Event.ACTIVITY_STOPPED,
+        UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+        UsageEvents.Event.KEYGUARD_SHOWN,
+        UsageEvents.Event.DEVICE_SHUTDOWN
+    )
 }

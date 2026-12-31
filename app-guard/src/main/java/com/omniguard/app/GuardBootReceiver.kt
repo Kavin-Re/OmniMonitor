@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.UserManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.OtaUpdateManager
+import com.omnimonitor.app.feature.lockout.ProtectionHeartbeat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -22,6 +23,8 @@ class GuardBootReceiver : BroadcastReceiver() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && um != null && !um.isUserUnlocked) {
                 return
             }
+            // Marks the start of this boot as covered. Without it, the time until the first tick counts as a gap.
+            ProtectionHeartbeat.beat(context)
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {

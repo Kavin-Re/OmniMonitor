@@ -72,6 +72,7 @@ import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
 import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import com.omniguard.app.GuardMonitorService
+import com.omnimonitor.app.core.resilience.OemCompatibilityRegistry
 import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.qr.QrScannerDialog
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +128,7 @@ fun LockoutRoute(
     var activePipJournals by remember { mutableStateOf<List<PipAppOpJournalEntity>>(emptyList()) }
     var usages by remember { mutableStateOf<List<LockPoolUsageEntity>>(emptyList()) }
     var totpConfig by remember { mutableStateOf<TotpConfigEntity?>(null) }
+    var openGap by remember { mutableStateOf(ProtectionHeartbeat.openGap(context)) }
     var healthStatus by remember { mutableStateOf<ProtectionHealthStatus?>(null) }
     var drillMode by remember { mutableStateOf(GameLockoutCoordinator.drillModeEnabled) }
     val gate = rememberOwnerGate(dao)
@@ -242,7 +244,7 @@ fun LockoutRoute(
                 usageAccessGranted = usageNow,
                 accessibilityWatcherEnabled = a11yNow,
                 accessibilityExpected = a11yExpected,
-                heartbeatAgeMs = 0L
+                heartbeatAgeMs = ProtectionHeartbeat.ageMs()
             )
         }
     }
@@ -525,6 +527,29 @@ fun LockoutRoute(
                                 modifier = Modifier.weight(1f)
                             ) { Text("Enable Watcher") }
                         }
+                    }
+                }
+            }
+        }
+
+        openGap?.let { gap ->
+            item {
+                GroupedSection(title = "OmniGuard was not running") {
+                    val maker = remember { OemCompatibilityRegistry.evaluate() }
+                    Text(gap.describe() + ".", style = MaterialTheme.typography.bodyMedium)
+                    Text(maker.recommendedAction, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Then restart the phone. If it stops again, this message comes back.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { OemCompatibilityRegistry.openOemAutostartOrBatterySettings(context) }) { Text("Open settings") }
+                        TextButton(onClick = {
+                            gate.require("Clear this warning") {
+                                ProtectionHeartbeat.dismissGap(context)
+                                openGap = null
+                            }
+                        }) { Text("Done") }
                     }
                 }
             }

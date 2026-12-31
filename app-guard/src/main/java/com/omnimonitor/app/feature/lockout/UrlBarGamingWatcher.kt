@@ -44,6 +44,25 @@ object UrlBarGamingWatcher {
         "com.google.android.googlequicksearchbox"
     )
 
+    @Volatile
+    private var installedBrowsers: Set<String> = emptySet()
+
+    fun isBrowser(packageName: String): Boolean = packageName in BROWSER_PACKAGES || packageName in installedBrowsers
+
+    /** Any app that opens every web address is a browser, whether or not we know its name. */
+    fun refreshBrowsers(context: android.content.Context) {
+        val anyWebPage = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://omniguard.invalid/"))
+            .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+        installedBrowsers = runCatching {
+            context.packageManager.queryIntentActivities(anyWebPage, android.content.pm.PackageManager.MATCH_ALL)
+                .map { it.activityInfo.packageName }
+                .filterTo(mutableSetOf()) { it != context.packageName && it != "android" }
+        }.getOrDefault(installedBrowsers)
+    }
+
+    fun looksLikeAddress(text: CharSequence?): Boolean =
+        text != null && text.length in 4..2_000 && DOMAIN_OR_URL_REGEX.matches(text.trim())
+
     private val DOMAIN_OR_URL_REGEX = Regex("^(https?://)?[a-z0-9-]+(\\.[a-z]{2,})+(/.*)?$", RegexOption.IGNORE_CASE)
 
     private val _lastMatch = MutableStateFlow<UrlMatchObservation?>(null)
@@ -74,7 +93,7 @@ object UrlBarGamingWatcher {
         customDomains: Set<String> = emptySet(),
         elapsedMs: Long = UrlMatchObservation.safeElapsedRealtime()
     ): UrlMatchObservation? {
-        if (browserPackage !in BROWSER_PACKAGES || text.isNullOrBlank()) return null
+        if (!isBrowser(browserPackage) || text.isNullOrBlank()) return null
         val matched = GamingDomainPack.matchesGamingDomain(text.toString(), customDomains)
             ?: SharedAppSessionManager.matchesSharedWebDomain(text.toString())
         if (matched == null) {
@@ -127,6 +146,9 @@ object UrlBarGamingWatcher {
 
 class UrlBarGamingWatcherService : AccessibilityService() {
     companion object {
+        private val ADDRESS_BAR_IDS =
+            listOf("url_bar", "url_field", "address", "omnibox", "location_bar", "search_box", "toolbar_title")
+
         @Volatile
         private var activeInstance: UrlBarGamingWatcherService? = null
 
@@ -207,7 +229,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     )
     private var lastTamperLogMs: Long = 0L
     private val windowClassByPackage = mutableMapOf<String, String>()
-    private val destructiveTermsCache = mutableMapOf<String, Set<String>>()
+    private val windowTitleByPackage = mutableMapOf<String, String>()
+    private val settingsLabelCache = mutableMapOf<String, Set<String>>()
     private var lastInterceptedPkg: String? = null
     private var lastInterceptedAtMs: Long = 0L
     private var lastShortsBackAtMs: Long = 0L
@@ -216,6 +239,21 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         super.onServiceConnected()
         activeInstance = this
         UrlBarGamingWatcher.loadShortsBlockingPref(applicationContext)
+        startWatchdog()
+    }
+
+    /** Android restarts this service by itself, so it steps in when the main monitor has stopped ticking. */
+    private fun startWatchdog() {
+        serviceScope.launch {
+            UrlBarGamingWatcher.refreshBrowsers(applicationContext)
+            val power = getSystemService(android.os.PowerManager::class.java)
+            while (true) {
+                kotlinx.coroutines.delay(10_000L)
+                if (!power.isInteractive || ProtectionHeartbeat.ageMs() < GameLockoutCoordinator.SLOW_TICK_MS + 10_000L) continue
+                runCatching { com.omniguard.app.GuardServiceStarter.ensureRunning(applicationContext) }
+                runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -229,6 +267,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == applicationContext.packageName) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) com.omniguard.app.GuardMonitorService.wake()
 
         val watchedSystemPkgs = setOf(
             "com.android.settings",
@@ -245,7 +284,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         )
         // Green-team guard: skip Binder `windows` IPC on high-frequency content changes for unrelated apps.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-            pkg !in UrlBarGamingWatcher.BROWSER_PACKAGES &&
+            !UrlBarGamingWatcher.isBrowser(pkg) &&
             pkg !in watchedSystemPkgs &&
             pkg != "com.google.android.youtube" &&
             pkg !in GameLockoutCoordinator.currentlyLockedPackages
@@ -266,6 +305,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg in watchedSystemPkgs) {
             // Content-changed events carry the class of a view, so only window changes update this.
             windowClassByPackage[pkg] = event.className?.toString().orEmpty()
+            windowTitleByPackage[pkg] = event.text.firstOrNull()?.toString().orEmpty()
         }
         val watchedVisible = (UrlBarGamingWatcher.interactiveWindowPackages + pkg).filter { it in watchedSystemPkgs }
         if (watchedVisible.isNotEmpty() &&
@@ -291,7 +331,9 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                     windowText = text,
                     activityClass = windowClassByPackage[it],
                     viewIds = viewIds,
-                    localizedDestructiveTerms = localizedDestructiveTerms(it)
+                    localizedDestructiveTerms = settingsLabels(it, ChildModePolicy.DESTRUCTIVE_STRING_RESOURCES),
+                    screenTitle = windowTitleByPackage[it],
+                    localizedSensitiveTitles = settingsLabels(it, ChildModePolicy.SENSITIVE_TITLE_RESOURCES)
                 )
             }
             if (matchedPkg != null) {
@@ -383,13 +425,18 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             }
         }
 
-        val activeBrowser = if (pkg in UrlBarGamingWatcher.BROWSER_PACKAGES) {
+        val activeBrowser = if (UrlBarGamingWatcher.isBrowser(pkg)) {
             pkg
         } else {
-            UrlBarGamingWatcher.interactiveWindowPackages.firstOrNull { it in UrlBarGamingWatcher.BROWSER_PACKAGES }
+            UrlBarGamingWatcher.interactiveWindowPackages.firstOrNull(UrlBarGamingWatcher::isBrowser)
         }
         if (activeBrowser != null) {
-            rootInActiveWindow?.let { scanNodeForUrl(activeBrowser, it, depth = 0) }
+            rootInActiveWindow?.let { root ->
+                // A browser we do not know may name its address bar differently, so look for the address itself.
+                if (!scanNodeForUrl(activeBrowser, root, depth = 0) && activeBrowser !in UrlBarGamingWatcher.BROWSER_PACKAGES) {
+                    findAddressText(root, depth = 0)?.let { onAddressText(activeBrowser, it) }
+                }
+            }
             if (activeBrowser != pkg) {
                 runCatching {
                     windows?.forEach { win ->
@@ -404,13 +451,13 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     }
 
     /** Labels such as "Force stop" in the phone's current language, read from the Settings app itself. */
-    private fun localizedDestructiveTerms(settingsPackage: String): Set<String> {
+    private fun settingsLabels(settingsPackage: String, names: List<String>): Set<String> {
         val locale = resources.configuration.locales.toLanguageTags()
-        val key = "$settingsPackage|$locale"
-        return destructiveTermsCache.getOrPut(key) {
+        val key = "$settingsPackage|$locale|${names.first()}"
+        return settingsLabelCache.getOrPut(key) {
             runCatching {
                 val res = packageManager.getResourcesForApplication(settingsPackage)
-                ChildModePolicy.DESTRUCTIVE_STRING_RESOURCES.mapNotNull { name ->
+                names.mapNotNull { name ->
                     val id = res.getIdentifier(name, "string", settingsPackage)
                     if (id == 0) null else runCatching { res.getString(id) }.getOrNull()?.takeIf { it.isNotBlank() }
                 }.toSet()
@@ -438,47 +485,51 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         }
     }
 
-    private fun scanNodeForUrl(pkg: String, node: AccessibilityNodeInfo, depth: Int = 0) {
-        if (depth > 18) return
+    /** Returns true when the address bar was found, whatever it shows. */
+    private fun scanNodeForUrl(pkg: String, node: AccessibilityNodeInfo, depth: Int = 0): Boolean {
+        if (depth > 18) return false
         val viewId = node.viewIdResourceName.orEmpty().lowercase()
-        if (viewId.contains("url_bar") ||
-            viewId.contains("url_field") ||
-            viewId.contains("address") ||
-            viewId.contains("omnibox") ||
-            viewId.contains("location_bar") ||
-            viewId.contains("search_box") ||
-            viewId.contains("toolbar_title")
-        ) {
-            if (!node.isFocused) {
-                val urlStr = node.text?.toString() ?: node.contentDescription?.toString()
-                if (UrlBarGamingWatcher.blockYoutubeShortsEnabled &&
-                    urlStr != null &&
-                    urlStr.contains("youtube.com/shorts/", ignoreCase = true)
-                ) {
-                    val nowMs = android.os.SystemClock.elapsedRealtime()
-                    if (nowMs - lastShortsBackAtMs >= 1200L) {
-                        lastShortsBackAtMs = nowMs
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                    }
-                    return
-                }
-                val matched = UrlBarGamingWatcher.inspectUrlText(pkg, node.text)
-                    ?: UrlBarGamingWatcher.inspectUrlText(pkg, node.contentDescription)
-                if (matched != null) {
-                    val appCtx = applicationContext
-                    serviceScope.launch {
-                        runCatching { GameLockoutCoordinator.tickEnforcement(appCtx) }
-                    }
-                }
-            }
-            return
+        if (ADDRESS_BAR_IDS.any { it in viewId }) {
+            if (!node.isFocused) onAddressText(pkg, node.text, node.contentDescription)
+            return true
         }
+        var found = false
         val count = node.childCount.coerceAtMost(40)
         for (i in 0 until count) {
             val child = node.getChild(i) ?: continue
-            scanNodeForUrl(pkg, child, depth + 1)
+            if (scanNodeForUrl(pkg, child, depth + 1)) found = true
             @Suppress("DEPRECATION")
             child.recycle()
+        }
+        return found
+    }
+
+    /** The first text outside the web page itself that is a web address. */
+    private fun findAddressText(node: AccessibilityNodeInfo, depth: Int): CharSequence? {
+        if (depth > 18 || node.className?.contains("WebView") == true) return null
+        if (!node.isFocused) {
+            listOf(node.text, node.contentDescription).firstOrNull(UrlBarGamingWatcher::looksLikeAddress)?.let { return it }
+        }
+        for (i in 0 until node.childCount.coerceAtMost(40)) {
+            val child = node.getChild(i) ?: continue
+            findAddressText(child, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    private fun onAddressText(pkg: String, text: CharSequence?, description: CharSequence? = null) {
+        val address = (text ?: description)?.toString()
+        if (UrlBarGamingWatcher.blockYoutubeShortsEnabled && address?.contains("youtube.com/shorts/", ignoreCase = true) == true) {
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (nowMs - lastShortsBackAtMs >= 1200L) {
+                lastShortsBackAtMs = nowMs
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+            return
+        }
+        val matched = UrlBarGamingWatcher.inspectUrlText(pkg, text) ?: UrlBarGamingWatcher.inspectUrlText(pkg, description)
+        if (matched != null) {
+            serviceScope.launch { runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) } }
         }
     }
 

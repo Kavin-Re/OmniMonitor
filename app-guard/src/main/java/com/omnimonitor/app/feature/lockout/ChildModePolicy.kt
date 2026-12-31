@@ -52,6 +52,31 @@ object ChildModePolicy {
         "force_stop_button", "uninstall_button"
     )
 
+    /**
+     * Screens that can weaken the guard, by class name, which is the same in every language.
+     * Makers keep the AOSP names for screens opened directly. Screens opened from inside Settings share one
+     * class, "SubSettings", and are recognised by their title instead.
+     */
+    private val SENSITIVE_CLASS_MARKERS = listOf(
+        // AOSP, also used by One UI, HyperOS and ColorOS
+        "AccessibilitySettingsActivity", "AccessibilityDetailsSettingsActivity",
+        "UsageAccessSettingsActivity", "DeviceAdminSettingsActivity", "DeviceAdminAdd",
+        "DateTimeSettingsActivity", "DevelopmentSettingsDashboardActivity", "DevelopmentSettingsActivity",
+        "UserSettingsActivity", "OverlaySettingsActivity", "HighPowerApplicationsActivity",
+        "SpecialAccessSettingsActivity", "PrivateSpace",
+        // HyperOS security app: autostart and app permissions
+        "AutoStartManagementActivity", "PermissionsEditorActivity", "AppPermissionsEditorActivity",
+        // ColorOS startup manager
+        "StartupAppListActivity"
+    )
+
+    /** AOSP string resources that title those screens, read in the phone's language. A maker may lack some. */
+    val SENSITIVE_TITLE_RESOURCES = listOf(
+        "accessibility_settings", "usage_access", "usage_access_title", "manage_device_admin", "date_and_time",
+        "date_and_time_settings_title", "development_settings_title", "user_settings_title",
+        "system_alert_window_settings", "special_access", "reset_dashboard_title", "main_clear_title", "high_power_apps"
+    )
+
     /** Settings string resources behind the destructive actions, used to read them in the current language. */
     val DESTRUCTIVE_STRING_RESOURCES = listOf(
         "force_stop",
@@ -93,7 +118,9 @@ object ChildModePolicy {
         windowText: String,
         activityClass: String? = null,
         viewIds: Set<String> = emptySet(),
-        localizedDestructiveTerms: Set<String> = emptySet()
+        localizedDestructiveTerms: Set<String> = emptySet(),
+        screenTitle: String? = null,
+        localizedSensitiveTitles: Set<String> = emptySet()
     ): Boolean {
         val lower = windowText.lowercase()
         val isSelfAppLabel = "omnimonitor" in lower || "omniguard" in lower
@@ -132,6 +159,9 @@ object ChildModePolicy {
             if (destructive) return true
             if ("notification" in lower) return false
         }
+        if (SENSITIVE_CLASS_MARKERS.any { activityClass.orEmpty().contains(it, ignoreCase = true) }) return true
+        // The whole title, because the main Settings list shows the same words as rows.
+        if (!screenTitle.isNullOrBlank() && localizedSensitiveTitles.any { it.equals(screenTitle.trim(), ignoreCase = true) }) return true
         return SENSITIVE_SETTINGS_KEYWORDS.any { it in lower }
     }
 }

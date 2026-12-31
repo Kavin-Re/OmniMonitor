@@ -191,6 +191,27 @@ object QrPairingAndCommandHandler {
             return QrFamilyOutcome.CommandApplied("Paired usage updated: ${stat.usedMinutes}m / ${stat.budgetMinutes}m.")
         }
 
+        // 3d. Time during which protection was off on the other phone (OMNI_GAP1|...)
+        if (trimmed.startsWith(ParentCommandEngine.GAP_PREFIX)) {
+            val b32 = ParentCommandEngine.getPairedSecretForPeer(context, trimmed.split('|').getOrNull(1).orEmpty())
+                ?: return QrFamilyOutcome.Rejected("Pair devices first.")
+            val gap = ParentCommandEngine.verifyProtectionGap(TotpEngine.decodeBase32(b32), trimmed)
+                ?: return QrFamilyOutcome.Rejected("Invalid protection report.")
+            if (!ParentCommandEngine.acceptProtectionGap(context, gap)) {
+                return QrFamilyOutcome.Rejected("Protection report already processed (replay rejected).")
+            }
+            ProtectionHeartbeat.logGap(context, gap, "paired phone")
+            com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+                context = context,
+                tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
+                dedupKey = "peer_gap_${gap.toUtc}",
+                title = "The paired phone was not protected",
+                body = gap.describe() + ".",
+                targetRoute = "lockout"
+            )
+            return QrFamilyOutcome.CommandApplied(gap.describe() + " on the paired phone.")
+        }
+
         // 3c. Signed Restricted Apps Snapshot (OMNI_APPS1|...)
         if (trimmed.startsWith("OMNI_APPS1|")) {
             val peerIdHint = trimmed.split('|').getOrNull(1).orEmpty()

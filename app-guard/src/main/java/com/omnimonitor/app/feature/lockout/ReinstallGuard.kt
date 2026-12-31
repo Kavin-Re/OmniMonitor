@@ -157,6 +157,7 @@ class PackageChangeReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                UrlBarGamingWatcher.refreshBrowsers(context)
                 val db = AppDatabase.getInstance(context)
                 val dao = db.lockDao()
                 val userSerial = ReinstallGuard.currentUserSerial(context)

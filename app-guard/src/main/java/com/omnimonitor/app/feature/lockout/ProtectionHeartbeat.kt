@@ -1,0 +1,105 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
+import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.database.entity.LockEventEntity
+import com.omnimonitor.app.core.notifications.NotificationTier
+import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+data class ProtectionGap(val fromUtc: Long, val toUtc: Long) {
+    fun describe(zone: ZoneId = ZoneId.systemDefault()): String {
+        val time = DateTimeFormatter.ofPattern("HH:mm").withZone(zone)
+        val day = DateTimeFormatter.ofPattern("d MMM ").withZone(zone)
+        val from = Instant.ofEpochMilli(fromUtc)
+        val to = Instant.ofEpochMilli(toUtc)
+        val endDay = if (day.format(from) == day.format(to)) "" else day.format(to)
+        return "Protection was off from ${day.format(from)}${time.format(from)} to $endDay${time.format(to)}"
+    }
+}
+
+/**
+ * Notes when enforcement last ran, and finds the times it should have run but did not.
+ * It compares uptime, which stands still while the phone sleeps, so a night on the table is not a gap.
+ */
+object ProtectionHeartbeat {
+    private const val PREFS = "omni_heartbeat"
+    private const val GAP_MS = 5 * 60_000L
+    private const val SAVE_EVERY_MS = 30_000L
+
+    @Volatile private var lastTickUptime = 0L
+    @Volatile private var savedUptime = -SAVE_EVERY_MS
+
+    fun ageMs(uptimeMs: Long = SystemClock.uptimeMillis()): Long =
+        if (lastTickUptime == 0L) Long.MAX_VALUE else (uptimeMs - lastTickUptime).coerceAtLeast(0L)
+
+    /** Called on every tick and when the phone has started. Returns the gap that just ended, if there was one. */
+    @Synchronized
+    fun beat(
+        context: Context,
+        nowUtc: Long = System.currentTimeMillis(),
+        uptimeMs: Long = SystemClock.uptimeMillis(),
+        elapsedMs: Long = SystemClock.elapsedRealtime(),
+        bootCount: Int = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
+    ): ProtectionGap? {
+        lastTickUptime = uptimeMs
+        if (uptimeMs - savedUptime in 0 until SAVE_EVERY_MS) return null
+        savedUptime = uptimeMs
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val previousUtc = prefs.getLong("utc", 0L)
+        val sameBoot = prefs.getInt("boot", -1) == bootCount
+        val awakeWithoutTick = if (sameBoot) uptimeMs - prefs.getLong("uptime", 0L) else uptimeMs
+        prefs.edit().putLong("utc", nowUtc).putLong("uptime", uptimeMs).putInt("boot", bootCount).apply()
+        if (previousUtc == 0L || awakeWithoutTick < GAP_MS) return null
+        val from = if (sameBoot) previousUtc else maxOf(previousUtc, nowUtc - elapsedMs)
+        return if (from < nowUtc) ProtectionGap(from, nowUtc) else null
+    }
+
+    /** Writes the gap down, shows it here and queues it for the parent's phone. */
+    suspend fun report(context: Context, gap: ProtectionGap) {
+        logGap(context, gap)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong("gap_from", gap.fromUtc).putLong("gap_to", gap.toUtc).apply()
+        OmniNotificationRouter.post(
+            context = context,
+            tier = NotificationTier.P2_HEADS_UP,
+            dedupKey = "protection_gap_${gap.fromUtc}",
+            title = "OmniGuard was not running",
+            body = gap.describe() + ". Check its battery settings.",
+            targetRoute = "lockout"
+        )
+        if (ParentCommandEngine.getRole(context) != DeviceRole.CHILD_MANAGED) return
+        val secret = ParentCommandEngine.getPairedSecretBase32(context)?.let(TotpEngine::decodeBase32) ?: return
+        FamilyOutbox.enqueue(context, ParentCommandEngine.signProtectionGap(secret, ParentCommandEngine.getPairId(context), gap))
+    }
+
+    /** The last gap on this phone, until the owner says it is dealt with. */
+    fun openGap(context: Context): ProtectionGap? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val to = prefs.getLong("gap_to", 0L)
+        return if (to == 0L) null else ProtectionGap(prefs.getLong("gap_from", 0L), to)
+    }
+
+    fun dismissGap(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("gap_from").remove("gap_to").apply()
+    }
+
+    suspend fun logGap(context: Context, gap: ProtectionGap, source: String = "this phone") {
+        AppDatabase.getInstance(context).lockDao().insertLockEvent(
+            LockEventEntity(
+                timestampUtc = gap.toUtc, elapsedRealtimeMs = SystemClock.elapsedRealtime(), bootId = "runtime",
+                ruleId = null, packageName = null, userSerial = null, eventType = "PROTECTION_GAP",
+                detail = "${gap.describe()} ($source)", metadataJson = null
+            )
+        )
+    }
+
+    internal fun resetForTest() {
+        lastTickUptime = 0L
+        savedUptime = -SAVE_EVERY_MS
+    }
+}

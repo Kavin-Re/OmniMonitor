@@ -284,7 +284,7 @@ object SharedAppSessionManager {
         activeWebTarget: String?
     ): Boolean {
         if (targetKey.startsWith("webgame:")) {
-            val browserVisible = visiblePackages.any { it in UrlBarGamingWatcher.BROWSER_PACKAGES }
+            val browserVisible = visiblePackages.any(UrlBarGamingWatcher::isBrowser)
             if (!browserVisible) return false
             val watcherTarget = activeWebTarget ?: UrlBarGamingWatcher.lastMatch.value?.let {
                 "webgame:${it.matchedDomain}"

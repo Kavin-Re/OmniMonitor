@@ -324,6 +324,29 @@ object ParentCommandEngine {
         return signChildRequest(secretBytes, getPairId(context), minutes, reason, seq, nowUtcMs).toTokenString()
     }
 
+    fun signProtectionGap(secretBytes: ByteArray, pairId: String, gap: ProtectionGap): String {
+        val fields = "${sanitizeRuleId(pairId)}|${gap.fromUtc}|${gap.toUtc}"
+        return "$GAP_PREFIX$fields|${hmacSha256Hex(secretBytes, "GAP|$fields")}"
+    }
+
+    fun verifyProtectionGap(secretBytes: ByteArray, token: String): ProtectionGap? {
+        val fields = token.trim().removePrefix(GAP_PREFIX).substringBeforeLast('|')
+        val expected = hmacSha256Hex(secretBytes, "GAP|$fields")
+        if (!MessageDigest.isEqual(expected.toByteArray(), token.trim().substringAfterLast('|').toByteArray())) return null
+        val (_, from, to) = fields.split('|').takeIf { it.size == 3 } ?: return null
+        return ProtectionGap(from.toLongOrNull() ?: return null, to.toLongOrNull() ?: return null)
+    }
+
+    /** False when this gap, or a later one, was reported before. */
+    fun acceptProtectionGap(context: Context, gap: ProtectionGap): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (gap.toUtc <= prefs.getLong("last_gap_utc", 0L)) return false
+        prefs.edit().putLong("last_gap_utc", gap.toUtc).apply()
+        return true
+    }
+
+    const val GAP_PREFIX = "OMNI_GAP1|"
+
     fun signChildRequest(
         secretBytes: ByteArray,
         pairId: String,
