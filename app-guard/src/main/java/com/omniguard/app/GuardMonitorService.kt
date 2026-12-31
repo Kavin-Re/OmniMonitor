@@ -22,6 +22,7 @@ import com.omnimonitor.app.feature.lockout.GameLaunchPromptManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.OwnerWindow
 import com.omnimonitor.app.feature.lockout.PackageChangeReceiver
+import com.omnimonitor.app.feature.lockout.ParentModeManager
 import com.omnimonitor.app.feature.lockout.SelfProtection
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
 import com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService
@@ -57,6 +58,7 @@ class GuardMonitorService : Service() {
                     screenInteractive = false
                     GameLockoutCoordinator.onScreenOff()
                     SharedAppSessionManager.onScreenOff(applicationContext)
+                    ParentModeManager.onScreenOff()
                     GameLaunchPromptManager.onScreenOff()
                     OwnerWindow.close()
                 }
@@ -130,6 +132,12 @@ class GuardMonitorService : Service() {
             ACTION_END_ADULT_SESSION -> {
                 serviceScope.launch {
                     SharedAppSessionManager.endAdultSession(applicationContext)
+                    GameLockoutCoordinator.tickEnforcement(applicationContext)
+                }
+            }
+            ACTION_END_PARENT_MODE -> {
+                serviceScope.launch {
+                    ParentModeManager.endParentMode(applicationContext)
                     GameLockoutCoordinator.tickEnforcement(applicationContext)
                 }
             }
@@ -240,6 +248,7 @@ class GuardMonitorService : Service() {
     companion object {
         const val ACTION_FLUSH_P2P = "com.omniguard.app.ACTION_FLUSH_P2P"
         const val ACTION_END_ADULT_SESSION = "com.omniguard.app.ACTION_END_ADULT_SESSION"
+        const val ACTION_END_PARENT_MODE = "com.omniguard.app.ACTION_END_PARENT_MODE"
         private const val CHANNEL_ID = "omniguard_monitor"
         private const val NOTIF_ID = 4101
         private val wakeSignal = Channel<Unit>(Channel.CONFLATED)

@@ -257,8 +257,8 @@ object SharedAppSessionManager {
         activeChildSessions.clear()
         childLeftSinceElapsedMs.clear()
         childIntentionExpiresByTarget.clear()
-        val adult = getActiveAdultSession(context) ?: return false
-        if (adult.duration == AdultSessionDuration.UNTIL_LOCK) {
+        val hadAdult = getActiveAdultSession(context) != null
+        if (hadAdult) {
             endAdultSession(context)
             return true
         }

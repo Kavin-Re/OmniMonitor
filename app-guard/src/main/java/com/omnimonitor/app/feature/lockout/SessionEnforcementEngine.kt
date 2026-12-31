@@ -36,7 +36,8 @@ data class SessionTickResult(
     val resetContinuousSession: Boolean,
     val startCooldown: Boolean,
     val remainingBudgetMs: Long,
-    val warningMinutesLeft: Int? = null
+    val warningMinutesLeft: Int? = null,
+    val isSessionWarning: Boolean = false
 )
 
 object SessionEnforcementEngine {
@@ -130,11 +131,19 @@ object SessionEnforcementEngine {
             )
         }
 
-        // DND-aware 10/5/1-min warnings
+        // DND-aware 10/5/1-min warnings for whichever ends sooner: daily budget or continuous session.
+        val sessionRemaining = if (input.rule.maxSessionMs > 0L) {
+            (input.rule.maxSessionMs - nextSessionMs).coerceAtLeast(0L)
+        } else {
+            Long.MAX_VALUE
+        }
+        val warningHorizonMs = minOf(remaining, sessionRemaining)
+        val isSessionWarning = sessionRemaining < remaining
+
         val minsLeft = when {
-            remaining <= 60_000L -> 1
-            remaining <= 300_000L -> 5
-            remaining <= 600_000L -> 10
+            warningHorizonMs <= 60_000L -> 1
+            warningHorizonMs <= 300_000L -> 5
+            warningHorizonMs <= 600_000L -> 10
             else -> null
         }
 
@@ -158,7 +167,8 @@ object SessionEnforcementEngine {
             resetContinuousSession = resetAfterGap,
             startCooldown = false,
             remainingBudgetMs = remaining,
-            warningMinutesLeft = minsLeft
+            warningMinutesLeft = minsLeft,
+            isSessionWarning = minsLeft != null && isSessionWarning
         )
     }
 }

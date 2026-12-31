@@ -116,6 +116,7 @@ object GameLockoutCoordinator {
     fun nextTickDelayMs(context: Context, wokenByWindows: Boolean): Long = when {
         !wokenByWindows || limitedAppVisible -> FAST_TICK_MS
         SharedAppSessionManager.getActiveAdultSession(context, SystemClock.elapsedRealtime()) != null -> FAST_TICK_MS
+        ParentModeManager.isActive(context, SystemClock.elapsedRealtime()) -> FAST_TICK_MS
         else -> SLOW_TICK_MS
     }
 
@@ -686,6 +687,20 @@ object GameLockoutCoordinator {
             SharedAppSessionManager.onScreenOff(context)
             GameLaunchPromptManager.onScreenOff()
         }
+        if (ParentModeManager.evaluateAndTick(
+                context = context,
+                nowElapsedMs = nowElapsed,
+                isInteractive = isInteractive,
+                isKeyguardLocked = isKeyguardLocked,
+                visiblePackages = visiblePackages
+            )
+        ) {
+            _liveBanner.value = null
+            limitedAppVisible = false
+            cancelLiveCountdownNotification(context)
+            publishAndReconcile(context, dao, DesiredLockState())
+            return
+        }
         SharedAppSessionManager.onForegroundChanged(
             context = context,
             visiblePackages = visiblePackages,
@@ -942,7 +957,8 @@ object GameLockoutCoordinator {
                     minutesLeft = tickResult.warningMinutesLeft,
                     suppressedByDnd = tickResult.action == EnforcementAction.WARNING_SUPPRESSED_PILL_ONLY,
                     nowUtc = nowUtc,
-                    nowElapsed = nowElapsed
+                    nowElapsed = nowElapsed,
+                    isSessionWarning = tickResult.isSessionWarning
                 )
             }
 
@@ -1314,10 +1330,12 @@ object GameLockoutCoordinator {
         minutesLeft: Int,
         suppressedByDnd: Boolean,
         nowUtc: Long,
-        nowElapsed: Long
+        nowElapsed: Long,
+        isSessionWarning: Boolean = false
     ): Boolean {
         val grantEpoch = if (context != null) getGrantEpoch(context) else 0
-        val dedupKey = "$ruleId:$cycleKey:$grantEpoch:$minutesLeft"
+        val kind = if (isSessionWarning) "session" else "daily"
+        val dedupKey = "$ruleId:$cycleKey:$grantEpoch:$kind:$minutesLeft"
         if (!sentWarnings.add(dedupKey)) return false
         context?.let {
             val prefs = it.getSharedPreferences(PREF_SYNC, Context.MODE_PRIVATE)
@@ -1351,12 +1369,21 @@ object GameLockoutCoordinator {
                     NotificationChannel("omnimonitor_lockout_warnings", "Focus Time Reminders", NotificationManager.IMPORTANCE_DEFAULT)
                 )
                 val appLabel = getHumanAppLabel(context, packageName)
-                val title = when (minutesLeft) {
-                    10 -> "10 minutes left today"
-                    5 -> "5 minutes left today — Good moment to wrap up"
-                    1 -> "1 minute left — Wrapping up soon"
-                    0 -> "Time's up — 2m to save & exit"
-                    else -> "$minutesLeft minutes left today"
+                val title = if (isSessionWarning) {
+                    when (minutesLeft) {
+                        10 -> "10 minutes left in this session"
+                        5 -> "5 minutes left before a break"
+                        1 -> "1 minute left in this session — Save soon"
+                        else -> "$minutesLeft minutes left before break"
+                    }
+                } else {
+                    when (minutesLeft) {
+                        10 -> "10 minutes left today"
+                        5 -> "5 minutes left today — Good moment to wrap up"
+                        1 -> "1 minute left — Wrapping up soon"
+                        0 -> "Time's up — 2m to save & exit"
+                        else -> "$minutesLeft minutes left today"
+                    }
                 }
                 val body = "$appLabel • Save your progress when you're ready."
                 val notif = NotificationCompat.Builder(context, "omnimonitor_lockout_warnings")

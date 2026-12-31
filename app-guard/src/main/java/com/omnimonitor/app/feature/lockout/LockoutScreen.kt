@@ -229,6 +229,7 @@ fun LockoutRoute(
     }
     var launchPromptEnabled by remember { mutableStateOf(GameLaunchPromptManager.isEnabled(context)) }
     var wrapUpEnabled by remember { mutableStateOf(DailyWrapUpNotifier.isEnabled(context)) }
+    var childSharesFingerprint by remember { mutableStateOf(ParentModeManager.isChildSharesFingerprint(context)) }
     var widgetFeedback by remember { mutableStateOf<String?>(null) }
     var showTechDiagnostics by remember { mutableStateOf(!isFocusFirstMode) }
 
@@ -841,6 +842,26 @@ fun LockoutRoute(
                                 if (!canDrawOverlays && !liveA11yEnabled) {
                                     Text(
                                         "Needs the overlay permission or the Browser/App Watcher.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        if (sharedOnly) {
+                            SwitchRow(
+                                checked = childSharesFingerprint,
+                                onCheckedChange = { on ->
+                                    gate.require("Change fingerprint unlock") {
+                                        childSharesFingerprint = on
+                                        ParentModeManager.setChildSharesFingerprint(context, on)
+                                    }
+                                }
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Child also uses fingerprint (PIN/TOTP only)")
+                                    Text(
+                                        "Blocks fingerprint unlock on the lock screen so a child's enrolled finger cannot bypass limits.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

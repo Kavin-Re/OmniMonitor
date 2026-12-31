@@ -731,7 +731,38 @@ class LockedAppActivity : ComponentActivity() {
                                     ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
                                         SelfProtection.isChildPhone(applicationContext)
                                 }
-                                if (!isManagedChild && com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)) {
+                                if (!isManagedChild) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val dao = AppDatabase.getInstance(applicationContext).lockDao()
+                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
+                                                val outcome = withContext(Dispatchers.IO) {
+                                                    TotpVerificationService.verifyWithPinOrTotp(
+                                                        applicationContext, dao, totpCode, nowUtc, SystemClock.elapsedRealtime()
+                                                    )
+                                                }
+                                                if (outcome.authorized) {
+                                                    withContext(Dispatchers.IO) {
+                                                        ParentModeManager.startParentMode(applicationContext)
+                                                        GameLockoutCoordinator.releaseAllLocks(applicationContext)
+                                                        GameLockoutCoordinator.tickEnforcement(applicationContext)
+                                                    }
+                                                    finish()
+                                                } else {
+                                                    feedback = outcome.message
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Parent Mode (Until Lock)")
+                                    }
+                                }
+                                if (!isManagedChild &&
+                                    !ParentModeManager.isChildSharesFingerprint(applicationContext) &&
+                                    com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)
+                                ) {
                                     OutlinedButton(
                                         onClick = {
                                             com.omnimonitor.app.core.security.AppLockGuard.promptBiometricOwnerOnly(
