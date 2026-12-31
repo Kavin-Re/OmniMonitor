@@ -559,6 +559,27 @@ class LockedAppActivity : ComponentActivity() {
                                         modifier = Modifier.weight(1f)
                                     ) { Text("Start Adult Session") }
                                 }
+                                if (pkgName.startsWith("webgame:")) {
+                                    Spacer(Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            val browserPkg = UrlBarGamingWatcher.lastMatch.value?.browserPackage
+                                            if (browserPkg != null) {
+                                                UrlBarGamingWatcher.onAddressCleared(browserPkg)
+                                            }
+                                            val newTabIntent = Intent(
+                                                Intent.ACTION_VIEW,
+                                                android.net.Uri.parse("https://www.google.com")
+                                            ).apply {
+                                                if (browserPkg != null) setPackage(browserPkg)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            runCatching { startActivity(newTabIntent) }
+                                            finish()
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Use Browser Normally (New Tab)") }
+                                }
                             } else if (isMindfulPause) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

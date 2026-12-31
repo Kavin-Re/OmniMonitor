@@ -162,12 +162,6 @@ fun SelfProtectionCard(
                 style = MaterialTheme.typography.bodySmall
             )
         }
-        if (state.enabled && !state.deviceOwner) {
-            Text(
-                "A computer with USB debugging or a start in safe mode can still remove OmniGuard. Keep USB debugging off.",
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
 
         HorizontalDivider()
         OutlinedButton(onClick = { showComputerSetup = !showComputerSetup }, modifier = Modifier.fillMaxWidth()) {
