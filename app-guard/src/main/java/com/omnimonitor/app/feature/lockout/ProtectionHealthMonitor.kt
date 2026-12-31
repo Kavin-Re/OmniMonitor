@@ -12,7 +12,8 @@ data class ProtectionHealthStatus(
     val degradedReasons: List<String>,
     val deviceAdminActive: Boolean,
     val deviceOwnerActive: Boolean,
-    val deviceAdminLabel: String
+    val deviceAdminLabel: String,
+    val postNotificationsGranted: Boolean = true
 )
 
 object ProtectionHealthMonitor {
@@ -70,6 +71,15 @@ object ProtectionHealthMonitor {
         val um = context.getSystemService(Context.USER_SERVICE) as? UserManager
         val userCount = runCatching { um?.userProfiles?.size ?: 1 }.getOrDefault(1)
         val coverageLimited = userCount > 1
+        val notifGranted = if (Build.VERSION.SDK_INT >= 33) {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else true
+        if (!notifGranted) {
+            degraded += "NOTIFICATIONS_DISABLED"
+        }
 
         return ProtectionHealthStatus(
             coverageLimitedProfileOnly = coverageLimited,
@@ -80,7 +90,8 @@ object ProtectionHealthMonitor {
             degradedReasons = degraded,
             deviceAdminActive = isAdmin,
             deviceOwnerActive = isOwner,
-            deviceAdminLabel = "Device admin blocks uninstalling and force stop. Protection keeps its off switch behind the PIN."
+            deviceAdminLabel = "Device admin blocks uninstalling and force stop. Protection keeps its off switch behind the PIN.",
+            postNotificationsGranted = notifGranted
         )
     }
 }

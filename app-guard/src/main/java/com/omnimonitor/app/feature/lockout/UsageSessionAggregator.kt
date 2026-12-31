@@ -8,7 +8,8 @@ data class AppTimeSummary(
     val packageName: String,
     val totalMs: Long,
     val sessionCount: Int,
-    val shareFraction: Float
+    val shareFraction: Float,
+    val whereLabel: String = "App"
 )
 
 data class UsageSessionBlock(
@@ -16,7 +17,9 @@ data class UsageSessionBlock(
     val startUtcMs: Long,
     val endUtcMs: Long,
     val durationMs: Long,
-    val timeOfDay: String
+    val timeOfDay: String,
+    val whereLabel: String = "App",
+    val sourceTag: String = "TICK"
 )
 
 data class UsageBreakdownReport(
@@ -33,6 +36,27 @@ data class UsageBreakdownReport(
 object UsageSessionAggregator {
     private const val MERGE_GAP_MS = 180_000L // 3-minute gap merges into same session
 
+    fun encodeSource(
+        base: String,
+        browserLabel: String? = null,
+        domain: String? = null,
+        isPip: Boolean = false
+    ): String = when {
+        !browserLabel.isNullOrBlank() && !domain.isNullOrBlank() -> "$base|$browserLabel|$domain"
+        isPip -> "$base|PiP"
+        else -> base
+    }
+
+    fun formatWhereLabel(source: String): String {
+        val parts = source.split('|')
+        return when {
+            parts.size >= 3 -> "${parts[1]} • ${parts[2]}"
+            parts.size == 2 && parts[1].equals("PiP", ignoreCase = true) -> "Picture-in-Picture"
+            parts.getOrNull(0) == "COUNT_ONLY" -> "Count-Only"
+            else -> "App"
+        }
+    }
+
     fun aggregate(
         entries: List<LockUsageJournalEntity>,
         zoneId: ZoneId = ZoneId.systemDefault()
@@ -46,11 +70,12 @@ object UsageSessionAggregator {
             var curStart = (sorted.first().recordedAtUtc - sorted.first().deltaMs).coerceAtLeast(0L)
             var curEnd = sorted.first().recordedAtUtc
             var curDur = sorted.first().deltaMs.coerceAtLeast(0L)
+            var curSource = sorted.first().source
 
             for (i in 1 until sorted.size) {
                 val e = sorted[i]
                 val gap = e.recordedAtUtc - curEnd
-                if (gap in 0L..MERGE_GAP_MS) {
+                if (gap in 0L..MERGE_GAP_MS && formatWhereLabel(e.source) == formatWhereLabel(curSource)) {
                     curEnd = e.recordedAtUtc
                     curDur += e.deltaMs.coerceAtLeast(0L)
                 } else {
@@ -60,12 +85,15 @@ object UsageSessionAggregator {
                             startUtcMs = curStart,
                             endUtcMs = curEnd,
                             durationMs = curDur,
-                            timeOfDay = bucketForTime(curStart, zoneId)
+                            timeOfDay = bucketForTime(curStart, zoneId),
+                            whereLabel = formatWhereLabel(curSource),
+                            sourceTag = curSource
                         )
                     }
                     curStart = (e.recordedAtUtc - e.deltaMs).coerceAtLeast(0L)
                     curEnd = e.recordedAtUtc
                     curDur = e.deltaMs.coerceAtLeast(0L)
+                    curSource = e.source
                 }
             }
             if (curDur > 0L) {
@@ -74,7 +102,9 @@ object UsageSessionAggregator {
                     startUtcMs = curStart,
                     endUtcMs = curEnd,
                     durationMs = curDur,
-                    timeOfDay = bucketForTime(curStart, zoneId)
+                    timeOfDay = bucketForTime(curStart, zoneId),
+                    whereLabel = formatWhereLabel(curSource),
+                    sourceTag = curSource
                 )
             }
         }
@@ -84,11 +114,16 @@ object UsageSessionAggregator {
         val byPkg = sessions.groupBy { it.packageName }
         val appSummaries = byPkg.map { (pkg, pkgSessions) ->
             val pkgTotal = pkgSessions.sumOf { it.durationMs }
+            val primaryWhere = pkgSessions
+                .groupBy { it.whereLabel }
+                .maxByOrNull { (_, grp) -> grp.sumOf { it.durationMs } }
+                ?.key ?: "App"
             AppTimeSummary(
                 packageName = pkg,
                 totalMs = pkgTotal,
                 sessionCount = pkgSessions.size,
-                shareFraction = (pkgTotal.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+                shareFraction = (pkgTotal.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f),
+                whereLabel = primaryWhere
             )
         }.sortedByDescending { it.totalMs }
 

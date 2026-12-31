@@ -88,8 +88,10 @@ class LockedAppActivity : ComponentActivity() {
     private var pkgNameState by mutableStateOf("unknown")
     private var reasonState by mutableStateOf("Daily time budget reached")
     private var isMindfulPauseState by mutableStateOf(false)
+    private var isLaunchPromptState by mutableStateOf(false)
     private var isSharedChooserState by mutableStateOf(false)
     private var sharedRemainingMinState by mutableIntStateOf(0)
+    private var launchBudgetMinState by mutableIntStateOf(90)
     private var sharedZeroBudgetState by mutableStateOf(false)
 
     private fun applyIntentExtras(intent: Intent?) {
@@ -98,8 +100,10 @@ class LockedAppActivity : ComponentActivity() {
         pkgNameState = intent?.getStringExtra(EXTRA_PACKAGE_NAME) ?: "unknown"
         reasonState = intent?.getStringExtra(EXTRA_REASON) ?: "Daily time budget reached"
         isMindfulPauseState = intent?.getBooleanExtra(EXTRA_MINDFUL_PAUSE, false) ?: false
+        isLaunchPromptState = intent?.getBooleanExtra(EXTRA_LAUNCH_PROMPT, false) ?: false
         isSharedChooserState = intent?.getBooleanExtra(EXTRA_SHARED_CHOOSER, false) ?: false
         sharedRemainingMinState = intent?.getIntExtra(EXTRA_REMAINING_MINUTES, 0) ?: 0
+        launchBudgetMinState = intent?.getIntExtra(EXTRA_BUDGET_MINUTES, 90) ?: 90
         sharedZeroBudgetState = intent?.getBooleanExtra(EXTRA_SHARED_ZERO_BUDGET, false) ?: false
     }
 
@@ -580,6 +584,29 @@ class LockedAppActivity : ComponentActivity() {
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("Use Browser Normally (New Tab)") }
                                 }
+                            } else if (isLaunchPromptState) {
+                                Text(
+                                    text = "${sharedRemainingMin}m remaining today (of ${launchBudgetMinState}m daily limit)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { goHome() },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Keep Focus") }
+                                    Button(
+                                        onClick = {
+                                            GameLaunchPromptManager.markAcknowledged(pkgName)
+                                            finish()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Continue (${sharedRemainingMin}m)") }
+                                }
                             } else if (isMindfulPause) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -837,9 +864,11 @@ class LockedAppActivity : ComponentActivity() {
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
         const val EXTRA_REASON = "extra_reason"
         const val EXTRA_MINDFUL_PAUSE = "extra_mindful_pause"
+        const val EXTRA_LAUNCH_PROMPT = "extra_launch_prompt"
         const val EXTRA_SHARED_CHOOSER = "extra_shared_chooser"
         const val EXTRA_SELF_TEST = "extra_self_test"
         const val EXTRA_REMAINING_MINUTES = "extra_remaining_minutes"
+        const val EXTRA_BUDGET_MINUTES = "extra_budget_minutes"
         const val EXTRA_SHARED_ZERO_BUDGET = "extra_shared_zero_budget"
     }
 }

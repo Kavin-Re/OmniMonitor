@@ -346,6 +346,7 @@ object GameLockoutCoordinator {
     @Volatile private var lastTimerLabel: String? = null
     @Volatile private var lastTimerInGrace: Boolean = false
     @Volatile private var lastTimerEndMs: Long = 0L
+    @Volatile private var lastWidgetUpdatedMinuteKey: String? = null
 
     fun cancelLiveCountdownNotification(context: Context?) {
         lastTimerLabel = null
@@ -682,6 +683,7 @@ object GameLockoutCoordinator {
         }
         if (!isInteractive || isKeyguardLocked) {
             SharedAppSessionManager.onScreenOff(context)
+            GameLaunchPromptManager.onScreenOff()
         }
         SharedAppSessionManager.onForegroundChanged(
             context = context,
@@ -689,6 +691,11 @@ object GameLockoutCoordinator {
             selfPackage = context.packageName,
             nowElapsedMs = nowElapsed,
             activeWebTarget = activeWebGameTag
+        )
+        GameLaunchPromptManager.onForegroundChanged(
+            visiblePackages = visiblePackages,
+            selfPackage = context.packageName,
+            nowElapsedMs = nowElapsed
         )
         val policyInputs = mutableListOf<RuleLockInput>()
         val rulesLockedThisTick = mutableSetOf<String>()
@@ -785,6 +792,13 @@ object GameLockoutCoordinator {
                         if (accumulated >= 30_000L) {
                             countOnlyAccMsByPkg[key] = 0L
                             countOnlyWindowStartByPkg[key] = nowElapsed
+                            val countSource = if (countPkg.startsWith("webgame:") && urlMatch != null) {
+                                UsageSessionAggregator.encodeSource(
+                                    base = "COUNT_ONLY",
+                                    browserLabel = getHumanAppLabel(context, urlMatch.browserPackage),
+                                    domain = urlMatch.matchedDomain
+                                )
+                            } else "COUNT_ONLY"
                             dao.insertUsageJournal(
                                 LockUsageJournalEntity(
                                     ruleId = rule.ruleId,
@@ -795,7 +809,7 @@ object GameLockoutCoordinator {
                                     startElapsedMs = startMs,
                                     endElapsedMs = nowElapsed,
                                     deltaMs = accumulated,
-                                    source = "COUNT_ONLY",
+                                    source = countSource,
                                     recordedAtUtc = nowUtc
                                 )
                             )
@@ -887,7 +901,19 @@ object GameLockoutCoordinator {
                     updated.copy(saveGraceUsed = true)
                 } else updated
                 dao.upsertPoolUsage(withGraceFlag)
+                val minKey = "$cycleKey:${withGraceFlag.usedMs / 60_000L}"
+                if (lastWidgetUpdatedMinuteKey != minKey) {
+                    lastWidgetUpdatedMinuteKey = minKey
+                    com.omniguard.app.GuardWidgetProvider.requestUpdate(context)
+                }
                 tickResult.triggeringPackage?.let { trigPkg ->
+                    val tickSource = if (trigPkg.startsWith("webgame:") && urlMatch != null) {
+                        UsageSessionAggregator.encodeSource(
+                            base = "TICK",
+                            browserLabel = getHumanAppLabel(context, urlMatch.browserPackage),
+                            domain = urlMatch.matchedDomain
+                        )
+                    } else "TICK"
                     dao.insertUsageJournal(
                         LockUsageJournalEntity(
                             ruleId = rule.ruleId,
@@ -898,10 +924,40 @@ object GameLockoutCoordinator {
                             startElapsedMs = (nowElapsed - deltaMs).coerceAtLeast(0L),
                             endElapsedMs = nowElapsed,
                             deltaMs = deltaMs,
-                            source = "TICK",
+                            source = tickSource,
                             recordedAtUtc = nowUtc
                         )
                     )
+                    if (!drillModeEnabled &&
+                        rule.ruleId == DEFAULT_GAMES_POOL_ID &&
+                        tickResult.action != EnforcementAction.LOCKED_BUDGET_EXHAUSTED &&
+                        tickResult.action != EnforcementAction.LOCKED_SESSION_COOLDOWN &&
+                        tickResult.action != EnforcementAction.SAVE_GRACE_ACTIVE &&
+                        GameLaunchPromptManager.shouldShowLaunchPrompt(
+                            context = context,
+                            packageName = trigPkg,
+                            remainingBudgetMs = remainingMsForShared,
+                            isScheduledLock = isScheduledLock,
+                            nowElapsedMs = nowElapsed
+                        )
+                    ) {
+                        GameLaunchPromptManager.markAcknowledged(trigPkg, nowElapsed)
+                        val remMin = (remainingMsForShared / 60_000L).toInt().coerceAtLeast(1)
+                        val budgetMin = (effectiveBudgetMs / 60_000L).toInt().coerceAtLeast(remMin)
+                        val promptIntent = Intent(context, LockedAppActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            putExtra(LockedAppActivity.EXTRA_RULE_ID, rule.ruleId)
+                            putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, trigPkg)
+                            putExtra(LockedAppActivity.EXTRA_LAUNCH_PROMPT, true)
+                            putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, remMin)
+                            putExtra(LockedAppActivity.EXTRA_BUDGET_MINUTES, budgetMin)
+                            putExtra(LockedAppActivity.EXTRA_REASON, "$remMin min remaining today")
+                        }
+                        BlockerLauncher.launch(context, promptIntent)
+                    }
+                }
+                if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
+                    runCatching { DailyWrapUpNotifier.maybePostWrapUp(context, dao, rule.ruleId, cycleKey, nowUtc) }
                 }
             } else if (tickResult.resetContinuousSession) {
                 runtimeByRule[rule.ruleId] = runtime.copy(sessionMs = 0L)
