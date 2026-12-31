@@ -130,27 +130,13 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         @Volatile
         private var activeInstance: UrlBarGamingWatcherService? = null
 
-        fun launchOrGoHome(intent: android.content.Intent): Boolean {
+        internal val instance: UrlBarGamingWatcherService? get() = activeInstance
+
+        /** Covers the screen for a moment and goes Home. Returns false when the service is off. */
+        fun shieldAndGoHome(reason: String): Boolean {
             val svc = activeInstance ?: return false
-            val started = runCatching {
-                if (android.os.Build.VERSION.SDK_INT >= 34) {
-                    val opts = android.app.ActivityOptions.makeBasic().apply {
-                        setPendingIntentBackgroundActivityStartMode(
-                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                        )
-                    }.toBundle()
-                    svc.startActivity(intent, opts)
-                } else {
-                    svc.startActivity(intent)
-                }
-                true
-            }.getOrDefault(false)
-            if (!started) {
-                svc.showAccessibilityOverlayShield(
-                    intent.getStringExtra(LockedAppActivity.EXTRA_REASON) ?: "App paused by OmniGuard"
-                )
-                svc.performGlobalAction(GLOBAL_ACTION_HOME)
-            }
+            svc.showAccessibilityOverlayShield(reason)
+            svc.performGlobalAction(GLOBAL_ACTION_HOME)
             return true
         }
     }
@@ -339,7 +325,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                         putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, matchedPkg)
                         putExtra(LockedAppActivity.EXTRA_REASON, "System settings protected by Parent")
                     }
-                    runCatching { startActivity(intent) }
+                    BlockerLauncher.launch(this, intent)
                     return
                 }
             }
@@ -367,7 +353,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 GameLockoutCoordinator.lockedRuleByPackage[pkg]?.let { putExtra(LockedAppActivity.EXTRA_RULE_ID, it) }
                 putExtra(LockedAppActivity.EXTRA_REASON, "Blocked instantly (Accessibility Guard)")
             }
-            runCatching { startActivity(intent) }
+            BlockerLauncher.launch(this, intent)
             return
         }
 

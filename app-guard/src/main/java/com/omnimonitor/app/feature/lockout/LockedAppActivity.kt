@@ -107,13 +107,14 @@ class LockedAppActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (isInMultiWindowMode) {
-            UrlBarGamingWatcherService.launchOrGoHome(
-                Intent(this, LockedAppActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                }
-            )
-        }
+        BlockerLauncher.onLockScreenVisible(true)
+        // A lock screen in half of the display leaves the locked app usable in the other half.
+        if (isInMultiWindowMode) goHome()
+    }
+
+    override fun onPause() {
+        BlockerLauncher.onLockScreenVisible(false)
+        super.onPause()
     }
 
     @Suppress("OVERRIDE_DEPRECATION")

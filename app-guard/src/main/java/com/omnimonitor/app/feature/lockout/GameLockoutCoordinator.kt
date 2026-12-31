@@ -777,7 +777,7 @@ object GameLockoutCoordinator {
                                 putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, remMin)
                                 putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, zeroBudget)
                             }
-                            runCatching { launchBlockerIntent(context, chooserIntent) }
+                            BlockerLauncher.launch(context, chooserIntent)
                             val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
                             effectiveVisiblePackages = visiblePackages.filterNot { pkg ->
                                 SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
@@ -930,6 +930,7 @@ object GameLockoutCoordinator {
         currentlyLockedPackages = desired.packages
         // Practice mode shows what would be locked but must not leave anything suspended.
         reconcileSuspensions(context, dao, if (drillModeEnabled) emptySet() else desired.packages)
+        com.omniguard.app.GuardNotificationListenerService.pausePlayback(if (drillModeEnabled) emptySet() else desired.packages)
     }
 
     private var reconciler: SuspensionReconciler? = null
@@ -1042,16 +1043,6 @@ object GameLockoutCoordinator {
                 LockoutEnforcer.ignorePipWithJournal(dao, packageName, uid, priorMode = priorMode, executor = PrivilegedShellExecutor)
             }
             enforcementDetail = "T2_PRIVILEGED_SUSPEND"
-        } else if (Settings.canDrawOverlays(context)) {
-            // T1 fallback: launch dedicated full-screen LockedAppActivity blocker
-            val intent = Intent(context, LockedAppActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(LockedAppActivity.EXTRA_RULE_ID, ruleId)
-                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
-                putExtra(LockedAppActivity.EXTRA_REASON, reasonOverride ?: "Budget or schedule limit reached")
-            }
-            runCatching { context.startActivity(intent) }
-            enforcementDetail = "T1_REDIRECT"
         } else {
             val intent = Intent(context, LockedAppActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -1059,10 +1050,10 @@ object GameLockoutCoordinator {
                 putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
                 putExtra(LockedAppActivity.EXTRA_REASON, reasonOverride ?: "Budget or schedule limit reached")
             }
-            enforcementDetail = if (UrlBarGamingWatcherService.launchOrGoHome(intent)) {
-                "T1_A11Y_FALLBACK"
-            } else {
-                "NO_OVERLAY_OR_SHIZUKU"
+            enforcementDetail = when (BlockerLauncher.launch(context, intent)) {
+                BlockerLauncher.Route.OVERLAY -> "T1_REDIRECT"
+                BlockerLauncher.Route.ACCESSIBILITY -> "T1_A11Y_FALLBACK"
+                BlockerLauncher.Route.NONE -> "NO_OVERLAY_OR_SHIZUKU"
             }
         }
         dao.insertLockEvent(
@@ -1316,30 +1307,6 @@ object GameLockoutCoordinator {
         if (latestPkg != null) activeSet.add(latestPkg)
         activeSet.addAll(interactiveWindowPackages)
         return latestPkg to activeSet.toSet()
-    }
-
-    private fun launchBlockerIntent(context: Context, intent: Intent) {
-        val startedWithOverlay = if (Settings.canDrawOverlays(context)) {
-            runCatching {
-                if (android.os.Build.VERSION.SDK_INT >= 34) {
-                    val opts = android.app.ActivityOptions.makeBasic().apply {
-                        setPendingIntentBackgroundActivityStartMode(
-                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                        )
-                    }.toBundle()
-                    context.startActivity(intent, opts)
-                } else {
-                    context.startActivity(intent)
-                }
-                true
-            }.getOrDefault(false)
-        } else {
-            false
-        }
-        if (startedWithOverlay) return
-        if (!UrlBarGamingWatcherService.launchOrGoHome(intent)) {
-            runCatching { context.startActivity(intent) }
-        }
     }
 
     private fun queryVisiblePackages(context: Context, nowUtc: Long): Pair<String?, Set<String>> {
