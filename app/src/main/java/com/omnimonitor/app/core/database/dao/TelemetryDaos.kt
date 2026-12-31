@@ -89,6 +89,19 @@ interface SampleDao {
         bytesDelta: Long?
     )
 
+    @Query("SELECT * FROM hotspot_sessions WHERE endTimestampUtc IS NULL AND bootId = :bootId ORDER BY id DESC LIMIT 1")
+    suspend fun openHotspotSession(bootId: String): HotspotSessionEntity?
+
+    /** Ends sessions that the phone or the app was too dead to end, at the last sign of life of that start-up. */
+    @Query(
+        """
+        UPDATE hotspot_sessions SET stateLabel = 'INTERRUPTED', tetheringBytesDelta = NULL, endTimestampUtc = MAX(startTimestampUtc,
+            COALESCE((SELECT MAX(timestampUtc) FROM battery_samples WHERE battery_samples.bootId = hotspot_sessions.bootId), 0))
+        WHERE endTimestampUtc IS NULL AND id IS NOT :keepId
+        """
+    )
+    suspend fun closeInterruptedHotspotSessions(keepId: Long?)
+
     @Query("SELECT * FROM hotspot_sessions ORDER BY startTimestampUtc DESC LIMIT 50")
     fun observeHotspotSessions(): Flow<List<HotspotSessionEntity>>
 
@@ -211,23 +224,22 @@ interface Sprint0Dao {
     @Insert
     suspend fun insertCollectorCoverage(entry: CollectorCoverageEntity)
 
-    @Query("UPDATE collector_coverage SET lastRunUtc = :lastRunUtc, lastSuccessUtc = :lastSuccessUtc, failureCount = :failureCount, status = :status, lastError = :lastError WHERE collectorName = :collectorName")
+    @Query("UPDATE collector_coverage SET lastRunUtc = :lastRunUtc, lastSuccessUtc = COALESCE(:lastSuccessUtc, lastSuccessUtc), failureCount = CASE WHEN :lastSuccessUtc IS NULL THEN failureCount + 1 ELSE 0 END, status = :status, lastError = :lastError WHERE collectorName = :collectorName")
     suspend fun updateCollectorCoverage(
         collectorName: String,
         lastRunUtc: Long,
         lastSuccessUtc: Long?,
-        failureCount: Int,
         status: String,
         lastError: String?
     ): Int
 
+    /** A run without [CollectorCoverageEntity.lastSuccessUtc] counts as a failure and keeps the last success. */
     @androidx.room.Transaction
     suspend fun upsertCollectorCoverage(entry: CollectorCoverageEntity) {
         val updated = updateCollectorCoverage(
             collectorName = entry.collectorName,
             lastRunUtc = entry.lastRunUtc,
             lastSuccessUtc = entry.lastSuccessUtc,
-            failureCount = entry.failureCount,
             status = entry.status,
             lastError = entry.lastError
         )
@@ -244,6 +256,21 @@ interface Sprint0Dao {
 
     @Query("UPDATE charge_sessions SET endTimestampUtc = :endUtc, endPercent = :endPct WHERE id = :id")
     suspend fun closeChargeSession(id: Long, endUtc: Long, endPct: Int)
+
+    @Query("SELECT * FROM charge_sessions WHERE endTimestampUtc IS NULL AND bootId = :bootId ORDER BY id DESC LIMIT 1")
+    suspend fun openChargeSession(bootId: String): ChargeSessionEntity?
+
+    @Query(
+        """
+        UPDATE charge_sessions SET
+            endPercent = (SELECT levelPercent FROM battery_samples WHERE battery_samples.bootId = charge_sessions.bootId
+                ORDER BY timestampUtc DESC LIMIT 1),
+            endTimestampUtc = MAX(startTimestampUtc,
+                COALESCE((SELECT MAX(timestampUtc) FROM battery_samples WHERE battery_samples.bootId = charge_sessions.bootId), 0))
+        WHERE endTimestampUtc IS NULL AND id IS NOT :keepId
+        """
+    )
+    suspend fun closeInterruptedChargeSessions(keepId: Long?)
 
     @Query("SELECT * FROM charge_sessions ORDER BY startTimestampUtc DESC LIMIT 30")
     fun observeChargeSessions(): Flow<List<ChargeSessionEntity>>

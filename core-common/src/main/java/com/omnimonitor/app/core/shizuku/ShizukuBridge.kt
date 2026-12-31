@@ -13,6 +13,7 @@ data class ShizukuStatus(
 object ShizukuBridge {
     private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
     private var deathListener: Shizuku.OnBinderDeadListener? = null
+    private var receivedListener: Shizuku.OnBinderReceivedListener? = null
 
     fun inspect(context: Context): ShizukuStatus {
         val installed = try {
@@ -42,12 +43,17 @@ object ShizukuBridge {
         )
     }
 
-    fun registerDeathRecipient(onDead: () -> Unit) {
+    /** Reports false when Shizuku stops and true when it is there again. Replaces the previous watcher. */
+    fun watchBinder(onChange: (Boolean) -> Unit) {
         try {
             deathListener?.let { Shizuku.removeBinderDeadListener(it) }
-            val listener = Shizuku.OnBinderDeadListener { onDead() }
-            deathListener = listener
-            Shizuku.addBinderDeadListener(listener)
+            receivedListener?.let { Shizuku.removeBinderReceivedListener(it) }
+            val died = Shizuku.OnBinderDeadListener { onChange(false) }
+            val received = Shizuku.OnBinderReceivedListener { onChange(true) }
+            deathListener = died
+            receivedListener = received
+            Shizuku.addBinderDeadListener(died)
+            Shizuku.addBinderReceivedListener(received)
         } catch (_: Exception) {
         }
     }

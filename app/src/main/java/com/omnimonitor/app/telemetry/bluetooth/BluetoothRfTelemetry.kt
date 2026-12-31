@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.nfc.NfcAdapter
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 
 data class BleBeaconEntry(
@@ -25,17 +27,29 @@ data class BluetoothRfSnapshot(
     val needsBluetoothPermission: Boolean = false,
     val nfcState: String = "Not present",
     val isScanningBle: Boolean = false,
+    val scanNote: String? = null,
     val bleBeacons: List<BleBeaconEntry> = emptyList()
 )
 
-class BluetoothRfTelemetry(private val context: Context) {
+class BluetoothRfTelemetry(private val context: Context, private val onUpdate: () -> Unit = {}) {
+    @Volatile
     private var activeCallback: ScanCallback? = null
+
+    @Volatile
+    private var scanNote: String? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val stopAfterLimit = Runnable { stopBleScan() }
     private val discovered = linkedMapOf<String, BleBeaconEntry>()
 
     @SuppressLint("MissingPermission")
-    fun sample(isScanning: Boolean = activeCallback != null): BluetoothRfSnapshot {
-        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val adapter = bm?.adapter
+    fun sample(): BluetoothRfSnapshot {
+        val adapter = adapter()
+        if (adapter?.isEnabled != true && activeCallback != null) {
+            // Android ends the scan when Bluetooth is turned off.
+            activeCallback = null
+            scanNote = "The scan ended because Bluetooth was turned off."
+            handler.removeCallbacks(stopAfterLimit)
+        }
 
         val hasBtPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             ContextCompat.checkSelfPermission(
@@ -89,30 +103,29 @@ class BluetoothRfTelemetry(private val context: Context) {
             bondedDevices = bonded,
             needsBluetoothPermission = adapter != null && !hasBtPerm,
             nfcState = nfcState,
-            isScanningBle = isScanning,
+            isScanningBle = activeCallback != null,
+            scanNote = scanNote,
             bleBeacons = beaconsSnapshot
         )
     }
 
-    @SuppressLint("MissingPermission")
-    fun toggleBleScan(onUpdate: () -> Unit): Boolean {
-        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val scanner = bm?.adapter?.bluetoothLeScanner ?: return false
-        if (activeCallback != null) {
-            try {
-                scanner.stopScan(activeCallback)
-            } catch (_: Exception) {
-            }
-            activeCallback = null
-            onUpdate()
-            return false
-        }
+    fun toggleBleScan() = if (activeCallback != null) stopBleScan() else startBleScan()
 
+    @SuppressLint("MissingPermission")
+    private fun startBleScan() {
+        val scanner = adapter()?.bluetoothLeScanner
+        if (scanner == null) {
+            finish("Turn Bluetooth on to scan.")
+            return
+        }
         val hasScanPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) ==
                 PackageManager.PERMISSION_GRANTED
         } else true
-        if (!hasScanPerm) return false
+        if (!hasScanPerm) {
+            finish("Scanning needs the Nearby devices permission.")
+            return
+        }
 
         synchronized(discovered) { discovered.clear() }
         val cb = object : ScanCallback() {
@@ -127,14 +140,38 @@ class BluetoothRfTelemetry(private val context: Context) {
                 }
                 onUpdate()
             }
+
+            override fun onScanFailed(errorCode: Int) = finish("The scan failed (code $errorCode).")
         }
         activeCallback = cb
+        scanNote = null
+        handler.postDelayed(stopAfterLimit, SCAN_LIMIT_MS)
         try {
             scanner.startScan(cb)
-        } catch (_: Exception) {
-            activeCallback = null
+        } catch (e: Exception) {
+            finish("The scan did not start: ${e.message}")
         }
         onUpdate()
-        return activeCallback != null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopBleScan() {
+        val cb = activeCallback ?: return
+        // There is no scanner while Bluetooth is off, and then Android has ended the scan already.
+        runCatching { adapter()?.bluetoothLeScanner?.stopScan(cb) }
+        finish(null)
+    }
+
+    private fun finish(note: String?) {
+        activeCallback = null
+        scanNote = note
+        handler.removeCallbacks(stopAfterLimit)
+        onUpdate()
+    }
+
+    private fun adapter() = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+
+    companion object {
+        const val SCAN_LIMIT_MS = 60_000L
     }
 }

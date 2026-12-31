@@ -9,9 +9,13 @@ import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import java.util.Locale
 
 data class GnssSatelliteInfo(
@@ -88,8 +92,13 @@ class GnssTelemetry(private val context: Context) {
         }
     }
 
+    /** The satellites while [watch] is true, and none otherwise. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeSatellitesWhile(watch: Flow<Boolean>): Flow<List<GnssSatelliteInfo>> =
+        watch.distinctUntilChanged().flatMapLatest { if (it) observeSatellites() else flowOf(emptyList()) }
+
     @SuppressLint("MissingPermission")
-    fun observeSatellites(): Flow<List<GnssSatelliteInfo>> = callbackFlow {
+    private fun observeSatellites(): Flow<List<GnssSatelliteInfo>> = callbackFlow {
         val hasPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION

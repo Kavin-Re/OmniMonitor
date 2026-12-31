@@ -29,9 +29,11 @@ data class HotspotSnapshot(
 class MonitoringCoordinator(
     private val context: Context,
     private val prefs: DataPlanPreferences,
-    private val db: AppDatabase
+    private val db: AppDatabase,
+    private val tetheringSince: (Long) -> Long? = { tetheringBytesSince(context, it) }
 ) {
     private var activeHotspotSessionId: Long? = null
+    private val hotspotStart = context.getSharedPreferences("hotspot_session", Context.MODE_PRIVATE)
     private var lastHotspotState: Boolean? = null
     private var notified80PercentCharge: Boolean = false
 
@@ -47,11 +49,16 @@ class MonitoringCoordinator(
 
     suspend fun syncHotspotSessionIfChanged(snapshot: HotspotSnapshot) {
         val current = snapshot.isApEnabled ?: return
-        val prev = lastHotspotState
-        if (prev == current) return
-        lastHotspotState = current
-        // Avoid recording a spurious "Hotspot turned OFF" event on initial startup when AP is already off.
-        if (prev == null && !current) return
+        if (lastHotspotState == current) return
+        if (lastHotspotState == null) {
+            // The app may have been closed while the hotspot was on.
+            activeHotspotSessionId = db.sampleDao().openHotspotSession(TimeUtils.bootId())?.id
+            db.sampleDao().closeInterruptedHotspotSessions(activeHotspotSessionId)
+            if (current == (activeHotspotSessionId != null)) {
+                lastHotspotState = current
+                return
+            }
+        }
 
         val now = TimeUtils.nowUtcMs()
         val elapsed = TimeUtils.elapsedMs()
@@ -66,11 +73,11 @@ class MonitoringCoordinator(
                     bootId = boot,
                     detectionSource = snapshot.apDetectionSource,
                     confidence = 0.85f,
-                    tetheringBytesDelta = snapshot.tetheringBytes24h,
                     stateLabel = "ACTIVE"
                 )
             )
             activeHotspotSessionId = id
+            rememberTetheringAtStart(id, now)
             db.timelineDao().insertDeviceEvent(
                 DeviceEventEntity(
                     timestampUtc = now,
@@ -85,7 +92,7 @@ class MonitoringCoordinator(
             )
         } else {
             activeHotspotSessionId?.let { id ->
-                sampleDao.closeHotspotSession(id, now, "STOPPED", snapshot.tetheringBytes24h)
+                sampleDao.closeHotspotSession(id, now, HotspotSessionEntity.ENDED, tetheringOf(id))
                 activeHotspotSessionId = null
             }
             db.timelineDao().insertDeviceEvent(
@@ -101,10 +108,27 @@ class MonitoringCoordinator(
                 )
             )
         }
+        lastHotspotState = current
     }
 
-    fun checkBatteryHealthAlert(levelPercent: Int, isCharging: Boolean) {
-        if (!isCharging) {
+    /** Android keeps traffic in long blocks. Both readings start at the same time, so their difference is the session. */
+    private fun rememberTetheringAtStart(sessionId: Long, now: Long) {
+        val since = now - 24L * 60 * 60 * 1000L
+        val before = runCatching { tetheringSince(since) ?: 0L }
+        hotspotStart.edit().clear().apply {
+            before.onSuccess { putLong("id", sessionId).putLong("since", since).putLong("bytes", it) }
+        }.apply()
+    }
+
+    private fun tetheringOf(sessionId: Long): Long? {
+        if (hotspotStart.getLong("id", -1L) != sessionId) return null
+        val total = runCatching { tetheringSince(hotspotStart.getLong("since", 0L)) }.getOrNull() ?: return null
+        return (total - hotspotStart.getLong("bytes", 0L)).coerceAtLeast(0L)
+    }
+
+    fun checkBatteryHealthAlert(levelPercent: Int, isPlugged: Boolean) {
+        // Battery protection switches charging on and off near 80%, which is not a new charge.
+        if (!isPlugged || levelPercent < 75) {
             notified80PercentCharge = false
             return
         }
@@ -172,31 +196,27 @@ class MonitoringCoordinator(
         }
     }
 
-    fun queryTetheringBytes24h(): Long? {
-        if (!PermissionChecker.hasUsageStatsPermission(context)) return null
-        return try {
+    fun queryTetheringBytes24h(): Long? =
+        runCatching { tetheringSince(System.currentTimeMillis() - 24L * 60 * 60 * 1000L) }.getOrNull()
+
+    companion object {
+        /** Null when this phone reports no hotspot traffic. Throws without usage access. */
+        private fun tetheringBytesSince(context: Context, startMs: Long): Long? {
+            check(PermissionChecker.hasUsageStatsPermission(context)) { "No usage access" }
             val nsm = context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
-            val end = System.currentTimeMillis()
-            val start = end - 24L * 60 * 60 * 1000L
             @Suppress("DEPRECATION")
-            val stats = nsm.querySummary(ConnectivityManager.TYPE_MOBILE, null, start, end)
-            var total = 0L
-            var found = false
+            val stats = nsm.querySummary(ConnectivityManager.TYPE_MOBILE, null, startMs, System.currentTimeMillis())
+            var total: Long? = null
             try {
                 val bucket = NetworkStats.Bucket()
                 while (stats.hasNextBucket()) {
                     stats.getNextBucket(bucket)
-                    if (bucket.uid == NetworkStats.Bucket.UID_TETHERING) {
-                        found = true
-                        total += bucket.rxBytes + bucket.txBytes
-                    }
+                    if (bucket.uid == NetworkStats.Bucket.UID_TETHERING) total = (total ?: 0L) + bucket.rxBytes + bucket.txBytes
                 }
             } finally {
                 stats.close()
             }
-            if (found) total else null
-        } catch (_: Exception) {
-            null
+            return total
         }
     }
 }

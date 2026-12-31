@@ -37,7 +37,10 @@ data class FailureDetection(
     val recoverable: Boolean = true
 )
 
-class MonitorRuntime(private val context: Context) {
+class MonitorRuntime(
+    private val context: Context,
+    watchShizuku: ((Boolean) -> Unit) -> Unit = ShizukuBridge::watchBinder
+) {
     @Volatile
     var shizukuBinderDied: Boolean = false
         private set
@@ -47,9 +50,7 @@ class MonitorRuntime(private val context: Context) {
         private set
 
     init {
-        ShizukuBridge.registerDeathRecipient {
-            shizukuBinderDied = true
-        }
+        watchShizuku { alive -> shizukuBinderDied = !alive }
     }
 
     fun startForegroundMonitorSafely(): Boolean {

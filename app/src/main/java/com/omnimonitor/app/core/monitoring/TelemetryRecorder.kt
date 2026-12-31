@@ -14,7 +14,7 @@ class TelemetryRecorder(
     private val recipes: RecipeRunner
 ) {
     private var lastTransport: String? = null
-    private var lastCharging: Boolean? = null
+    private var lastPlugged: Boolean? = null
     private var chargeSessionId: Long? = null
     private var lastRowAt: Long? = null
     private var lastDeadzoneAt: Long? = null
@@ -39,7 +39,8 @@ class TelemetryRecorder(
             isCharging = battery.statusLabel == "Charging" || battery.statusLabel == "Full"
         )
         val measured = sample.network.hasUsagePermission
-        timeline.recordNetworkSample(
+        // Right after a change of network there is no speed to store.
+        if (sample.network.speedMeasured) timeline.recordNetworkSample(
             rxBytesPerSec = sample.network.rxBytesPerSec,
             txBytesPerSec = sample.network.txBytesPerSec,
             wifiBytes24h = if (measured) sample.network.wifiBytes24h else null,
@@ -48,17 +49,24 @@ class TelemetryRecorder(
             activeTransport = transport
         )
         sample.planUsage?.let { coordinator.checkDataPlanAlerts(it) }
-        coordinator.checkBatteryHealthAlert(battery.levelPercent, battery.statusLabel == "Charging")
+        coordinator.checkBatteryHealthAlert(battery.levelPercent, battery.isPlugged)
         recipes.run(sample)
     }
 
     private suspend fun recordCharging(sample: LiveSample) {
         val battery = sample.battery
-        val charging = battery.statusLabel == "Charging"
-        if (lastCharging == charging) return
-        lastCharging = charging
+        // A session lasts from plugging in to unplugging, also when the phone pauses charging at a limit.
+        val plugged = battery.isPlugged
+        if (lastPlugged == plugged) return
+        if (lastPlugged == null) {
+            // The app may have been closed during the charge.
+            chargeSessionId = db.sprint0Dao().openChargeSession(TimeUtils.bootId())?.id
+            db.sprint0Dao().closeInterruptedChargeSessions(chargeSessionId)
+        }
+        lastPlugged = plugged
+        if (plugged && chargeSessionId != null) return
         val now = TimeUtils.nowUtcMs()
-        if (charging) {
+        if (plugged) {
             chargeSessionId = db.sprint0Dao().insertChargeSession(
                 ChargeSessionEntity(
                     startTimestampUtc = now,

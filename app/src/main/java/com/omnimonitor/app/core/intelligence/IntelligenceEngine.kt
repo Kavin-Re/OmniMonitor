@@ -107,9 +107,6 @@ object IntelligenceEngine {
         if (state.cpuRam.isLowMemory || ramPct >= 85L) {
             add("#112", "High Memory Pressure", "WARN", "RAM at $ramPct% (${FormatUtils.formatBytes(state.cpuRam.availableRamBytes)} free)", 10)
         }
-        // #113 Daily Health Score Summary
-        add("#113", "Daily Device Health Score", "INFO", "Composite Score: $score / 100 (${list.size} active signals)")
-
         // #114 Background vs Foreground Data Ratio
         val totalAppNet = state.network.topApps.sumOf { it.totalBytes }
         if (totalAppNet > 10L * 1024L * 1024L) {
@@ -206,6 +203,9 @@ object IntelligenceEngine {
         if (unaligned > 0) {
             add("#132", "16KB Page Alignment", "INFO", "$unaligned native libraries lack 16KB alignment")
         }
+
+        // #113 Daily Health Score Summary, last because every rule above can lower the score
+        add("#113", "Daily Device Health Score", "INFO", "Composite Score: $score / 100 (${list.size} active signals)")
 
         return IntelligenceReport(healthScore = score, insights = list)
     }

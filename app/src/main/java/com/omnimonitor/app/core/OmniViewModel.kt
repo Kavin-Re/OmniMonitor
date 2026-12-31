@@ -173,10 +173,6 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                 runCatching { db.meshDao().getAllPeers() }.getOrDefault(emptyList())
             }
-        },
-        omniAuthValidator = { header ->
-            val configured = com.omnimonitor.app.core.automation.AutomationReceiver.getToken(context)
-            com.omnimonitor.app.core.automation.AutomationReceiver.verifyToken(configured, header)
         }
     )
 
@@ -186,7 +182,9 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     private val logReader = SystemLogReader()
     private val sensorTelemetry = SensorTelemetry(context)
     private val hardwareTelemetry = HardwareTelemetry(context)
-    private val bluetoothRfTelemetry = BluetoothRfTelemetry(context)
+    private val bluetoothRfTelemetry: BluetoothRfTelemetry = BluetoothRfTelemetry(context) { showBluetooth() }
+
+    private fun showBluetooth() = _uiState.update { it.copy(bluetoothRf = bluetoothRfTelemetry.sample()) }
     private val gnssTelemetry = GnssTelemetry(context)
 
     private val _uiState = MutableStateFlow(
@@ -353,11 +351,9 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleBleScan() {
-        bluetoothRfTelemetry.toggleBleScan {
-            _uiState.update { it.copy(bluetoothRf = bluetoothRfTelemetry.sample()) }
-        }
-    }
+    fun toggleBleScan() = bluetoothRfTelemetry.toggleBleScan()
+
+    fun stopBleScan() = bluetoothRfTelemetry.stopBleScan()
 
     fun toggleWebCompanion(allowTailscale: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -391,6 +387,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         sensorJob?.cancel()
+        bluetoothRfTelemetry.stopBleScan()
         webCompanionServer.stop()
         super.onCleared()
     }
@@ -566,13 +563,15 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             val next = it.copy(
                 capabilities = capabilities,
-                network = sample.network,
+                network = if (sample.network.speedMeasured) sample.network else sample.network.copy(
+                    rxBytesPerSec = it.network.rxBytesPerSec, txBytesPerSec = it.network.txBytesPerSec
+                ),
                 planUsage = sample.planUsage,
                 cpuRam = cpuRam,
                 battery = battery,
                 batteryAnalytics = analytics,
                 batteryHistoryLevels = batteryRows.reversed().map { row -> row.levelPercent.toFloat() },
-                networkSpeedHistoryKb = (it.networkSpeedHistoryKb + speedKb).takeLast(30),
+                networkSpeedHistoryKb = if (sample.network.speedMeasured) (it.networkSpeedHistoryKb + speedKb).takeLast(30) else it.networkSpeedHistoryKb,
                 ramUsageHistoryPercent = (it.ramUsageHistoryPercent + ramPercent).takeLast(30),
                 radio = sample.radio.copy(internetHealth = it.radio.internetHealth),
                 hotspot = sample.hotspot
@@ -625,7 +624,12 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            gnssTelemetry.observeSatellites().collect { sats ->
+            // Again after the permission was given, and only while the app is on screen.
+            val watch = combine(
+                _uiState.map { it.capabilities.hasLocation },
+                _uiState.subscriptionCount.map { it > 0 }
+            ) { allowed, onScreen -> allowed && onScreen }
+            gnssTelemetry.observeSatellitesWhile(watch).collect { sats ->
                 _uiState.update { state ->
                     state.copy(gnss = state.gnss.copy(satellites = sats))
                 }

@@ -111,7 +111,12 @@ data class HotspotSessionEntity(
     val confidence: Float,
     val tetheringBytesDelta: Long? = null,
     val stateLabel: String
-)
+) {
+    companion object {
+        /** Older versions wrote STOPPED, with the traffic of the last 24 hours instead of the session's. */
+        const val ENDED = "ENDED"
+    }
+}
 
 @Entity(
     tableName = "notification_records",

@@ -19,7 +19,8 @@ data class BatterySnapshot(
     val healthLabel: String = "Unknown",
     val technology: String = "Unknown",
     val cycleCount: Int? = null,
-    val thermalHeadroom: Float? = null
+    val thermalHeadroom: Float? = null,
+    val isPlugged: Boolean = false
 )
 
 class BatteryTelemetry(private val context: Context) {
@@ -108,7 +109,8 @@ class BatteryTelemetry(private val context: Context) {
             healthLabel = health,
             technology = tech,
             cycleCount = cycleCount,
-            thermalHeadroom = headroom
+            thermalHeadroom = headroom,
+            isPlugged = (intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
         )
     }
 }

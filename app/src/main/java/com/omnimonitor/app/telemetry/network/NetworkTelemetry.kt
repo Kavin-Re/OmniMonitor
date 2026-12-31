@@ -28,25 +28,23 @@ data class NetworkSnapshot(
     val mobileBytes24h: Long = 0L,
     val rollingAvgBytesPerHour: Long = 0L,
     val topApps: List<AppNetworkUsage> = emptyList(),
-    val hasUsagePermission: Boolean = false
+    val hasUsagePermission: Boolean = false,
+    /** False for the first reading, and for the one after a change of network. */
+    val speedMeasured: Boolean = true
 )
 
-class NetworkTelemetry(private val context: Context) {
-    private fun readCounters(): Pair<Long, Long> {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val iface = cm?.getLinkProperties(cm.activeNetwork)?.interfaceName
-        // The per-interface counters are public only from Android 12.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !iface.isNullOrBlank() && !iface.startsWith("clat")) {
-            val rx = TrafficStats.getRxBytes(iface)
-            val tx = TrafficStats.getTxBytes(iface)
-            if (rx >= 0L && tx >= 0L) return rx to tx
-        }
-        return TrafficStats.getTotalRxBytes().coerceAtLeast(0L) to TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
-    }
+/** [source] names the network interface, because each one counts on its own. */
+internal data class TrafficCounters(val source: String, val rxBytes: Long, val txBytes: Long)
 
-    private var lastRxBytes: Long = readCounters().first
-    private var lastTxBytes: Long = readCounters().second
-    private var lastSampleTimeMs: Long = SystemClock.elapsedRealtime()
+class NetworkTelemetry internal constructor(
+    private val context: Context,
+    private val elapsedMs: () -> Long,
+    private val counters: () -> TrafficCounters
+) {
+    constructor(context: Context) : this(context, SystemClock::elapsedRealtime, { readCounters(context) })
+
+    private var previous: TrafficCounters? = null
+    private var lastSampleTimeMs: Long = 0L
     @Volatile private var lastHeavyQueryMs: Long = 0L
     @Volatile private var cachedWifi24h: Long = 0L
     @Volatile private var cachedMobile24h: Long = 0L
@@ -54,15 +52,13 @@ class NetworkTelemetry(private val context: Context) {
 
     @Synchronized
     fun sampleSpeedOnly(): NetworkSnapshot {
-        val nowMs = SystemClock.elapsedRealtime()
-        val (currentRx, currentTx) = readCounters()
-        val elapsedMs = (nowMs - lastSampleTimeMs).coerceAtLeast(1L)
-
-        val rxSpeed = ((currentRx - lastRxBytes).coerceAtLeast(0L) * 1000L) / elapsedMs
-        val txSpeed = ((currentTx - lastTxBytes).coerceAtLeast(0L) * 1000L) / elapsedMs
-
-        lastRxBytes = currentRx
-        lastTxBytes = currentTx
+        val nowMs = elapsedMs()
+        val current = counters()
+        val before = previous?.takeIf { it.source == current.source }
+        val elapsed = (nowMs - lastSampleTimeMs).coerceAtLeast(1L)
+        val rxSpeed = before?.let { (current.rxBytes - it.rxBytes).coerceAtLeast(0L) * 1000L / elapsed } ?: 0L
+        val txSpeed = before?.let { (current.txBytes - it.txBytes).coerceAtLeast(0L) * 1000L / elapsed } ?: 0L
+        previous = current
         lastSampleTimeMs = nowMs
 
         return NetworkSnapshot(
@@ -72,7 +68,8 @@ class NetworkTelemetry(private val context: Context) {
             mobileBytes24h = cachedMobile24h,
             rollingAvgBytesPerHour = (cachedWifi24h + cachedMobile24h) / 24L,
             topApps = cachedTopApps,
-            hasUsagePermission = PermissionChecker.hasUsageStatsPermission(context)
+            hasUsagePermission = PermissionChecker.hasUsageStatsPermission(context),
+            speedMeasured = before != null
         )
     }
 
@@ -83,7 +80,7 @@ class NetworkTelemetry(private val context: Context) {
             return speedSnap
         }
 
-        val nowMs = SystemClock.elapsedRealtime()
+        val nowMs = elapsedMs()
         if (nowMs - lastHeavyQueryMs < 45_000L && lastHeavyQueryMs > 0L) {
             return speedSnap
         }
@@ -109,7 +106,8 @@ class NetworkTelemetry(private val context: Context) {
             mobileBytes24h = mobileTotal,
             rollingAvgBytesPerHour = (wifiTotal + mobileTotal) / 24L,
             topApps = topApps,
-            hasUsagePermission = true
+            hasUsagePermission = true,
+            speedMeasured = speedSnap.speedMeasured
         )
     }
 
@@ -187,6 +185,22 @@ class NetworkTelemetry(private val context: Context) {
             pm.getApplicationLabel(appInfo).toString()
         } catch (_: Exception) {
             pkg
+        }
+    }
+
+    private companion object {
+        fun readCounters(context: Context): TrafficCounters {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val iface = cm?.getLinkProperties(cm.activeNetwork)?.interfaceName
+            // The per-interface counters are public only from Android 12.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !iface.isNullOrBlank() && !iface.startsWith("clat")) {
+                val rx = TrafficStats.getRxBytes(iface)
+                val tx = TrafficStats.getTxBytes(iface)
+                if (rx >= 0L && tx >= 0L) return TrafficCounters(iface, rx, tx)
+            }
+            return TrafficCounters(
+                "all", TrafficStats.getTotalRxBytes().coerceAtLeast(0L), TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+            )
         }
     }
 }

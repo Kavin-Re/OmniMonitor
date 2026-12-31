@@ -45,10 +45,10 @@ object TelemetryExporter {
         return arr.toString(2)
     }
 
-    fun sensorCsv(rows: List<Triple<Long, String, String>>): String = buildString {
-        append("timestampUtc,sensor,values\n")
-        rows.forEach { (ts, name, values) -> append("$ts,${neutralizeCsvCell(name)},${neutralizeCsvCell(values)}\n") }
-    }
+    const val SENSOR_CSV_HEADER = "timestampUtc,sensor,values\n"
+
+    fun sensorCsvRow(timestampUtc: Long, name: String, values: String): String =
+        "$timestampUtc,${neutralizeCsvCell(name)},${neutralizeCsvCell(values)}\n"
 
     fun fileName(kind: String, extension: String): String =
         "omnimonitor_${kind}_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.$extension"
