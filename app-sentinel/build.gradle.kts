@@ -15,7 +15,8 @@ android {
         targetSdk = 36
         // CI counts up, so that an update is always newer than the installed version.
         versionCode = System.getenv("OMNI_VERSION_CODE")?.toIntOrNull()?.takeIf { it > 0 } ?: 1
-        versionName = "0.3.0-sentinel"
+        // The release workflow passes the version of the tag.
+        versionName = (System.getenv("OMNI_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.3.0") + "-sentinel"
     }
 
     buildTypes {

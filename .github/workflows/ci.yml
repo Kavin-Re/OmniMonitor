@@ -54,10 +54,55 @@ jobs:
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Check that R8 kept the Shizuku call that is found by name
+        run: scripts/check-r8.sh
+
+      - name: Collect the release APKs for the smoke test
+        run: scripts/collect-release-apks.sh release-apks
+
+      - name: Hand them to the smoke test
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-release-apks
+          path: release-apks
+          if-no-files-found: error
+          retention-days: 7
+
+  # Releases need a green CI run of their commit, so this covers tags as well.
+  release-smoke:
+    needs: build-test-lint
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Get the release APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-release-apks
+          path: release-apks
+
+      - name: Sign them with a key that exists only in this job
         run: |
-          for variant in sharedPhoneRelease familyRelease; do
-            sed -n '/^rikka.shizuku.Shizuku -> rikka.shizuku.Shizuku:/,/^[^ #]/p' \
-              app-guard/build/outputs/mapping/$variant/mapping.txt | grep -q ' newProcess(.* -> newProcess$'
+          keytool -genkeypair -keystore "$RUNNER_TEMP/smoke.jks" -storepass smoke-test -alias smoke -dname CN=Smoke \
+            -keyalg RSA -keysize 2048 -validity 2
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
+          for apk in release-apks/*.apk; do
+            "$tools/zipalign" -f -p 4 "$apk" aligned.apk
+            "$tools/apksigner" sign --ks "$RUNNER_TEMP/smoke.jks" --ks-pass pass:smoke-test --out "$apk" aligned.apk
           done
-          sed -n '/^rikka.shizuku.Shizuku -> rikka.shizuku.Shizuku:/,/^[^ #]/p' \
-            app-sentinel/build/outputs/mapping/release/mapping.txt | grep -q ' newProcess(.* -> newProcess$'
+
+      - name: Allow hardware acceleration for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install and start every release APK on Android 14
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: scripts/smoke-test.sh release-apks

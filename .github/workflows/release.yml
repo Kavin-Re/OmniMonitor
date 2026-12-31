@@ -1,4 +1,4 @@
-name: OmniGuard Signed Release
+name: OmniMonitor Suite Signed Release
 
 on:
   push:
@@ -8,15 +8,39 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: omniguard-release
   cancel-in-progress: false
+  # Without this GitHub drops the waiting run when a third one starts, and that tag would never be released.
+  queue: max
 
 jobs:
-  release-guard:
+  preflight:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout with the full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check that this tag may be released
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
+          scripts/check-release-tag.sh
+
+  release-guard:
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,6 +51,7 @@ jobs:
           OMNI_KEYSTORE_PASSWORD: ${{ secrets.OMNI_KEYSTORE_PASSWORD }}
           OMNI_KEY_ALIAS: ${{ secrets.OMNI_KEY_ALIAS }}
           OMNI_KEY_PASSWORD: ${{ secrets.OMNI_KEY_PASSWORD }}
+          OMNI_CERT_SHA256: ${{ vars.OMNI_CERT_SHA256 }}
         run: |
           missing=0
           for name in OMNI_KEYSTORE_BASE64 OMNI_KEYSTORE_PASSWORD OMNI_KEY_ALIAS OMNI_KEY_PASSWORD; do
@@ -35,6 +60,10 @@ jobs:
               missing=1
             fi
           done
+          if [ -z "$OMNI_CERT_SHA256" ]; then
+            echo "::error::The repository variable OMNI_CERT_SHA256 is missing. README.md says how to read it from the key."
+            missing=1
+          fi
           [ "$missing" -eq 0 ]
           umask 077
           printf '%s' "$OMNI_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/omni-release.jks"
@@ -46,10 +75,6 @@ jobs:
           # Keep this file's name: GitHub counts the runs per workflow file, and a lower code is refused by phones.
           echo "OMNI_VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-              echo "::error::Tag $GITHUB_REF_NAME is not a version such as v0.4.0"
-              exit 1
-            fi
             echo "OMNI_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           fi
 
@@ -75,26 +100,30 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/omni-release.jks"
 
-      - name: Check signatures and write SHA-256 checksums
+      - name: Check that R8 kept the Shizuku call that is found by name
+        run: scripts/check-r8.sh
+
+      - name: Check keys and versions, and write SHA-256 checksums
+        env:
+          OMNI_CERT_SHA256: ${{ vars.OMNI_CERT_SHA256 }}
         run: |
-          # AppUpdateManager.apkAssetName expects exact app-guard names.
-          mkdir release-assets
-          cp app-guard/build/outputs/apk/sharedPhone/release/app-guard-sharedPhone-release.apk release-assets/
-          cp app-guard/build/outputs/apk/family/release/app-guard-family-release.apk release-assets/
-          cp app/build/outputs/apk/release/app-release.apk release-assets/
-          cp app-sentinel/build/outputs/apk/release/app-sentinel-release.apk release-assets/
-          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
-          for apk in release-assets/*.apk; do
-            "$apksigner" verify --verbose --print-certs "$apk" | tee certs.txt
-            if grep -q 'CN=Android Debug' certs.txt; then
-              echo "::error::$apk is signed with a debug key"
-              exit 1
-            fi
-          done
+          scripts/collect-release-apks.sh release-assets
+          scripts/check-release-apks.sh release-assets
           cd release-assets
           sha256sum *.apk > sha256sums.txt
           sha256sum --check --strict sha256sums.txt
           cat sha256sums.txt
+
+      - name: Pack the mapping files
+        run: zip -r release-assets/r8-mappings.zip app*/build/outputs/mapping -i '*/mapping.txt'
+
+      - name: Keep the mapping files, which make crash reports readable
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mappings
+          path: release-assets/r8-mappings.zip
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
@@ -102,7 +131,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The app reads the versionCode line. gh uploads every file to a draft first and then publishes it.
-          printf 'OmniGuard release `%s`\n\nversionCode: %s\n' "$GITHUB_REF_NAME" "$OMNI_VERSION_CODE" > notes.md
-          options=(--verify-tag --title "OmniGuard $GITHUB_REF_NAME" --notes-file notes.md)
-          case "$GITHUB_REF_NAME" in *-*) options+=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" "${options[@]}" release-assets/*.apk release-assets/sha256sums.txt
+          cat > notes.md <<NOTES
+          OmniMonitor Suite release \`$GITHUB_REF_NAME\`
+
+          versionCode: $OMNI_VERSION_CODE
+
+          | File | Install it on |
+          | --- | --- |
+          | app-guard-sharedPhone-release.apk | One phone that parent and child share (OmniGuard Shared) |
+          | app-guard-family-release.apk | A parent's and a child's own phones (OmniGuard) |
+          | app-release.apk | Your own phone, to watch battery, data and apps (OmniMonitor) |
+          | app-sentinel-release.apk | Your own phone, to look for stalkerware and tampering (ATIS Sentinel) |
+
+          Only OmniGuard updates itself. \`r8-mappings.zip\` is for reading crash reports.
+          NOTES
+          options=(--verify-tag --title "OmniMonitor Suite $GITHUB_REF_NAME" --notes-file notes.md)
+          case "$GITHUB_REF_NAME" in
+            *-*) options+=(--prerelease --latest=false) ;;
+            *) options+=(--latest) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" "${options[@]}" release-assets/*
