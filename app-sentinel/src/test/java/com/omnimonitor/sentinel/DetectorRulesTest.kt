@@ -203,19 +203,50 @@ class DetectorRulesTest {
 
     private fun gnss(name: String) = GnssWatch(GainRange(context.getSharedPreferences(name, Context.MODE_PRIVATE)))
 
+    private fun agc(db: Double, perBand: Boolean = false) = GainReading(listOf(db), perBand)
+
+    /** The receiver wakes for a moment every two minutes, so the readings of one attack are minutes apart. */
+    @Test
+    fun gpsAttackIsConfirmedAcrossFixes() {
+        fun learned(name: String) = gnss(name).also { w -> for (hour in 0..8 * 24) w.feed(sky, agc(-3.0), 1, day + hour * 3_600_000L) }
+        val attackAt = 10 * day
+        fun GnssWatch.at(fix: Int, cn0: List<Double> = flat) = feed(cn0, agc(-25.0), 1, attackAt + fix * GnssWatch.FIX_INTERVAL_MS).severity
+
+        val watch = learned("sparse")
+        assertEquals(
+            listOf(SurveillanceSeverity.INFO, SurveillanceSeverity.INFO, SurveillanceSeverity.CRITICAL), (0..2).map { watch.at(it) }
+        )
+        // A normal sky in between starts the count again, and so does a long time without GPS.
+        val mixed = learned("mixed")
+        assertTrue((0..8).all { mixed.at(it, if (it % 3 == 2) sky else flat) == SurveillanceSeverity.INFO })
+        val rare = learned("rare")
+        assertTrue((0..8).all { rare.at(it * 4) == SurveillanceSeverity.INFO })
+    }
+
+    @Test
+    fun gainComesFromTheNewApiWhereTheChipFillsIt() {
+        assertEquals(GainReading(listOf(1.0), true), GainReading.choose(listOf(1.0), listOf(9.0)))
+        assertEquals(GainReading(listOf(9.0), false), GainReading.choose(emptyList(), listOf(9.0)))
+        // What is normal for one source says nothing about the other.
+        val range = GainRange(context.getSharedPreferences("sources", Context.MODE_PRIVATE))
+        for (d in 1L..9L) range.isAbnormal(agc(40.0), d * day)
+        assertTrue(range.isAbnormal(agc(10.0), 10 * day))
+        assertTrue(!range.isAbnormal(agc(10.0, perBand = true), 10 * day))
+    }
+
     @Test
     fun gpsWarnsOnlyWhenTwoSignsLast() {
         val restarts = gnss("restarts")
-        val normal = (0 until 200).map { restarts.feed(sky, listOf(-14.0), clockCount = it / 10, nowMs = day + it * 5_000L) }
+        val normal = (0 until 200).map { restarts.feed(sky, agc(-14.0), clockCount = it / 10, nowMs = day + it * 5_000L) }
         assertTrue(normal.all { it.severity == SurveillanceSeverity.INFO })
 
         val watch = gnss("spoof")
-        for (hour in 0..8 * 24) watch.feed(sky, listOf(-3.0), 1, day + hour * 3_600_000L)
+        for (hour in 0..8 * 24) watch.feed(sky, agc(-3.0), 1, day + hour * 3_600_000L)
         val attackAt = 10 * day
-        val results = (0..8).map { watch.feed(flat, listOf(-25.0), 1, attackAt + it * 5_000L).severity }
+        val results = (0..8).map { watch.feed(flat, agc(-25.0), 1, attackAt + it * 5_000L).severity }
         assertEquals(List(6) { SurveillanceSeverity.INFO } + List(3) { SurveillanceSeverity.CRITICAL }, results)
         // One sign alone, however long.
-        assertTrue((0..100).all { watch.feed(flat, listOf(-3.0), 1, attackAt + day + it * 5_000L).severity == SurveillanceSeverity.INFO })
+        assertTrue((0..100).all { watch.feed(flat, agc(-3.0), 1, attackAt + day + it * 5_000L).severity == SurveillanceSeverity.INFO })
     }
 
     private val challenge = "fixed-test-challenge".toByteArray()

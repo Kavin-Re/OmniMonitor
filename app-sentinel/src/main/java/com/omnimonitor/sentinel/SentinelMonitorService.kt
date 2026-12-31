@@ -177,7 +177,7 @@ class SentinelMonitorService : Service() {
         val manager = getSystemService(LocationManager::class.java) ?: return
         watchingGps = runCatching {
             manager.registerGnssMeasurementsCallback(gnssCallback, mainHandler)
-            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 120_000L, 100f, locationListener, Looper.getMainLooper())
+            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, GnssWatch.FIX_INTERVAL_MS, 100f, locationListener, Looper.getMainLooper())
         }.isSuccess
     }
 
