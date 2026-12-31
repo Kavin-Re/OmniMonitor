@@ -42,6 +42,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -82,6 +83,7 @@ import kotlinx.coroutines.withContext
  */
 class LockedAppActivity : ComponentActivity() {
     private var intentState by mutableStateOf<Intent?>(null)
+    private val isSelfTest: Boolean get() = intentState?.getBooleanExtra(EXTRA_SELF_TEST, false) == true
     private var ruleIdState by mutableStateOf(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
     private var pkgNameState by mutableStateOf("unknown")
     private var reasonState by mutableStateOf("Daily time budget reached")
@@ -110,6 +112,7 @@ class LockedAppActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         BlockerLauncher.onLockScreenVisible(true)
+        if (isSelfTest) LockSelfTest.onLockScreenShown()
         // A lock screen in half of the display leaves the locked app usable in the other half.
         if (isInMultiWindowMode) goHome()
     }
@@ -133,7 +136,7 @@ class LockedAppActivity : ComponentActivity() {
         applyIntentExtras(intent)
 
         setContent {
-            BackHandler { goHome() }
+            BackHandler { if (isSelfTest) finish() else goHome() }
             val ruleId = ruleIdState
             val pkgName = pkgNameState
             val reason = reasonState
@@ -147,6 +150,10 @@ class LockedAppActivity : ComponentActivity() {
                 themeMode = planSettings.themeMode,
                 useDynamicColor = planSettings.useDynamicColor
             ) {
+                if (isSelfTest) {
+                    SelfTestScreen(onDone = ::finish)
+                    return@OmniMonitorTheme
+                }
                 val scope = rememberCoroutineScope()
                 var totpCode by remember { mutableStateOf("") }
                 var useRecoveryText by remember { mutableStateOf(false) }
@@ -180,6 +187,19 @@ class LockedAppActivity : ComponentActivity() {
                     while (countdownSec > 0) {
                         delay(1_000L)
                         countdownSec--
+                    }
+                }
+
+                // Locks that come from no rule, such as protected settings pages, carry no rule id.
+                val explained = intentState?.hasExtra(EXTRA_RULE_ID) == true && !isMindfulPause &&
+                    (!isSharedChooser || sharedZeroBudget)
+                val explanation by produceState<Pair<LockExplanation, String>?>(null, intentState) {
+                    value = null
+                    if (explained) {
+                        value = withContext(Dispatchers.IO) {
+                            val nowUtc = TrustedTimeClock.now(context = applicationContext).trustedUtcMs
+                            LockExplanation.load(applicationContext, ruleId, nowUtc)?.let { it to it.opensAgain(nowUtc) }
+                        }
                     }
                 }
 
@@ -280,6 +300,26 @@ class LockedAppActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
+
+                        explanation?.let { (lock, opensAgain) ->
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "Rule: ${lock.ruleName}\n${lock.cause}. $opensAgain",
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (ParentCommandEngine.getPairedSecretBase32(applicationContext) != null) {
+                                    "You can ask for more time, use a pass or go Home."
+                                } else {
+                                    "You can use a pass or go Home."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
 
                         Spacer(Modifier.height(22.dp))
                         GroupedSection {
@@ -762,8 +802,28 @@ class LockedAppActivity : ComponentActivity() {
         const val EXTRA_REASON = "extra_reason"
         const val EXTRA_MINDFUL_PAUSE = "extra_mindful_pause"
         const val EXTRA_SHARED_CHOOSER = "extra_shared_chooser"
+        const val EXTRA_SELF_TEST = "extra_self_test"
         const val EXTRA_REMAINING_MINUTES = "extra_remaining_minutes"
         const val EXTRA_SHARED_ZERO_BUDGET = "extra_shared_zero_budget"
+    }
+}
+
+@Composable
+private fun SelfTestScreen(onDone: () -> Unit) {
+    LaunchedEffect(Unit) {
+        delay(3_000L)
+        onDone()
+    }
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("The lock works", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Text("This screen covers a locked app. It closes by itself.", textAlign = TextAlign.Center)
+            Button(onClick = onDone) { Text("Close") }
+        }
     }
 }
 
