@@ -12,19 +12,19 @@ import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 object LockoutEnforcer {
     private val SAFE_PKG = Regex("^[a-zA-Z0-9_.]{1,128}$")
 
-    private fun isSafeTarget(packageName: String, userSerial: Int): Boolean =
-        userSerial >= 0 && SAFE_PKG.matches(packageName)
+    private fun isSafeTarget(packageName: String, userId: Int): Boolean =
+        userId >= 0 && SAFE_PKG.matches(packageName)
 
-    fun executeSuspendCommand(packageName: String, userSerial: Int, executor: ShellCommandExecutor): Pair<Int, String> {
-        if (!isSafeTarget(packageName, userSerial)) return -1 to "INVALID_PACKAGE_OR_USER"
-        val primary = executor.run("cmd package suspend --user $userSerial $packageName")
-        return if (primary.first == 0) primary else executor.run("pm suspend --user $userSerial $packageName")
+    fun executeSuspendCommand(packageName: String, userId: Int, executor: ShellCommandExecutor): Pair<Int, String> {
+        if (!isSafeTarget(packageName, userId)) return -1 to "INVALID_PACKAGE_OR_USER"
+        val primary = executor.run("cmd package suspend --user $userId $packageName")
+        return if (primary.first == 0) primary else executor.run("pm suspend --user $userId $packageName")
     }
 
-    fun executeUnsuspendCommand(packageName: String, userSerial: Int, executor: ShellCommandExecutor): Pair<Int, String> {
-        if (!isSafeTarget(packageName, userSerial)) return -1 to "INVALID_PACKAGE_OR_USER"
-        val primary = executor.run("cmd package unsuspend --user $userSerial $packageName")
-        return if (primary.first == 0) primary else executor.run("pm unsuspend --user $userSerial $packageName")
+    fun executeUnsuspendCommand(packageName: String, userId: Int, executor: ShellCommandExecutor): Pair<Int, String> {
+        if (!isSafeTarget(packageName, userId)) return -1 to "INVALID_PACKAGE_OR_USER"
+        val primary = executor.run("cmd package unsuspend --user $userId $packageName")
+        return if (primary.first == 0) primary else executor.run("pm unsuspend --user $userId $packageName")
     }
 
     suspend fun suspendPackageWithJournal(
@@ -45,7 +45,7 @@ object LockoutEnforcer {
             (flags and ApplicationInfo.FLAG_SUSPENDED) != 0
         }.getOrDefault(false)
 
-        val (exit, output) = executeSuspendCommand(packageName, userSerial, executor)
+        val (exit, output) = executeSuspendCommand(packageName, ReinstallGuard.currentUserId(), executor)
         val verifiedSuspended = if (exit == 0) {
             runCatching {
                 val flags = context.packageManager.getApplicationInfo(packageName, 0).flags
@@ -126,7 +126,7 @@ object LockoutEnforcer {
         executor: ShellCommandExecutor
     ): Boolean {
         val nowUtc = System.currentTimeMillis()
-        val (exit, output) = executeUnsuspendCommand(packageName, userSerial, executor)
+        val (exit, output) = executeUnsuspendCommand(packageName, ReinstallGuard.currentUserId(), executor)
         if (exit == 0) {
             dao.markSuspensionRestored(packageName, userSerial, nowUtc)
         }
@@ -154,9 +154,10 @@ object LockoutEnforcer {
         bootId: String,
         executor: ShellCommandExecutor
     ): Boolean {
-        if (!isSafeTarget(packageName, userSerial)) return false
+        val userId = ReinstallGuard.currentUserId()
+        if (!isSafeTarget(packageName, userId)) return false
         val nowUtc = System.currentTimeMillis()
-        val (exit, output) = executor.run("am force-stop --user $userSerial $packageName")
+        val (exit, output) = executor.run("am force-stop --user $userId $packageName")
         dao.insertLockEvent(
             LockEventEntity(
                 timestampUtc = nowUtc,

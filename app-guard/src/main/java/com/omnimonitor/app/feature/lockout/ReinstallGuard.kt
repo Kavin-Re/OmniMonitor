@@ -36,6 +36,9 @@ object ReinstallGuard {
         return um.getSerialNumberForUser(Process.myUserHandle()).toInt()
     }
 
+    /** What `--user` expects. The serial number is for storage: it differs once a user or work profile was deleted. */
+    fun currentUserId(): Int = Process.myUid() / 100_000
+
     fun getSignerSha256(context: Context, packageName: String): String? {
         return runCatching {
             val pm = context.packageManager
