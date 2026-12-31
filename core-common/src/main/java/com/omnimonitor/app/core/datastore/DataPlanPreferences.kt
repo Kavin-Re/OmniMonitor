@@ -35,6 +35,8 @@ data class DataPlanSettings(
     val warnAt80Percent: Boolean = true,
     val warnAt100Percent: Boolean = true,
     val lastWarnedCyclePercent: Int = 0,
+    /** First day of the billing cycle that [lastWarnedCyclePercent] belongs to. */
+    val lastWarnedCycleKey: String? = null,
     val usageIngestionCheckpointUtc: Long = 0L,
     val storeNotificationTitles: Boolean = false,
     val notificationRetentionDays: Int = 14,
@@ -53,6 +55,7 @@ class DataPlanPreferences(private val context: Context) {
         val WARN_80 = booleanPreferencesKey("warn_80")
         val WARN_100 = booleanPreferencesKey("warn_100")
         val LAST_WARNED_PCT = intPreferencesKey("last_warned_pct")
+        val LAST_WARNED_CYCLE = stringPreferencesKey("last_warned_cycle")
         val USAGE_CHECKPOINT_UTC = longPreferencesKey("usage_checkpoint_utc")
         val STORE_NOTIF_TITLES = booleanPreferencesKey("store_notif_titles")
         val NOTIF_RETENTION_DAYS = intPreferencesKey("notif_retention_days")
@@ -71,6 +74,7 @@ class DataPlanPreferences(private val context: Context) {
             warnAt80Percent = prefs[Keys.WARN_80] ?: true,
             warnAt100Percent = prefs[Keys.WARN_100] ?: true,
             lastWarnedCyclePercent = prefs[Keys.LAST_WARNED_PCT] ?: 0,
+            lastWarnedCycleKey = prefs[Keys.LAST_WARNED_CYCLE],
             usageIngestionCheckpointUtc = prefs[Keys.USAGE_CHECKPOINT_UTC] ?: 0L,
             storeNotificationTitles = prefs[Keys.STORE_NOTIF_TITLES] ?: false,
             notificationRetentionDays = prefs[Keys.NOTIF_RETENTION_DAYS] ?: 14,
@@ -97,6 +101,12 @@ class DataPlanPreferences(private val context: Context) {
         warnAt100: Boolean
     ) {
         context.dataStore.edit { prefs ->
+            val samePlan = prefs[Keys.MOBILE_QUOTA_MB] == mobileQuotaMb.coerceAtLeast(100L) &&
+                prefs[Keys.BILLING_CYCLE_DAY] == billingCycleStartDay.coerceIn(1, 28)
+            if (!samePlan) {
+                prefs.remove(Keys.LAST_WARNED_PCT)
+                prefs.remove(Keys.LAST_WARNED_CYCLE)
+            }
             prefs[Keys.MOBILE_QUOTA_MB] = mobileQuotaMb.coerceAtLeast(100L)
             prefs[Keys.WIFI_QUOTA_MB] = wifiQuotaMb.coerceAtLeast(100L)
             prefs[Keys.BILLING_CYCLE_DAY] = billingCycleStartDay.coerceIn(1, 28)
@@ -105,8 +115,11 @@ class DataPlanPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setLastWarnedPercent(percent: Int) {
-        context.dataStore.edit { it[Keys.LAST_WARNED_PCT] = percent }
+    suspend fun setLastWarned(percent: Int, cycleKey: String) {
+        context.dataStore.edit {
+            it[Keys.LAST_WARNED_PCT] = percent
+            it[Keys.LAST_WARNED_CYCLE] = cycleKey
+        }
     }
 
     suspend fun setUsageCheckpoint(utcMs: Long) {

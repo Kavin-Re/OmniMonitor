@@ -468,7 +468,10 @@ fun OmniMonitorApp(
                     summary = uiState.timelineSummary,
                     onSelectHoursWindow = viewModel::selectTimelineWindow,
                     onSelectCustomRange = viewModel::selectCustomTimelineRange,
-                    onAddNote = viewModel::addTimelineNote
+                    onAddNote = viewModel::addTimelineNote,
+                    hasMore = viewModel.timelineHasMore.collectAsStateWithLifecycle().value,
+                    onLoadOlder = viewModel::loadOlderTimeline,
+                    loadAllEvents = viewModel::allTimelineEvents
                 )
             }
             composable("hotspot") {
@@ -480,8 +483,9 @@ fun OmniMonitorApp(
             composable("dataplan") {
                 DataPlanScreen(
                     settings = uiState.dataPlanSettings,
-                    mobileUsedBytes = uiState.network.mobileBytes24h,
-                    wifiUsedBytes = uiState.network.wifiBytes24h,
+                    mobileCycleBytes = uiState.planMobileBytes,
+                    wifiCycleBytes = uiState.planUsage?.wifiBytes,
+                    mobileBytes24h = uiState.network.mobileBytes24h,
                     onSavePlan = viewModel::saveDataPlan
                 )
             }

@@ -36,10 +36,11 @@ import kotlinx.coroutines.launch
 import com.omnimonitor.app.core.export.SafeReportExporter
 import com.omnimonitor.app.core.export.TelemetryExporter
 import com.omnimonitor.app.core.timeline.BetweenWindowSummary
+import com.omnimonitor.app.core.timeline.TimelineEvent
 import com.omnimonitor.app.core.timeline.TimelineComparisonEngine
 import com.omnimonitor.app.ui.components.KeyValueRow
 import com.omnimonitor.app.ui.components.SegmentedPillTabs
-import java.io.File
+import com.omnimonitor.app.ui.components.rememberDocumentSaver
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -50,13 +51,17 @@ fun TimelineScreen(
     summary: BetweenWindowSummary,
     onSelectHoursWindow: (Int) -> Unit,
     onSelectCustomRange: (Long, Long) -> Unit,
-    onAddNote: (String) -> Unit = {}
+    onAddNote: (String) -> Unit = {},
+    hasMore: Boolean = false,
+    onLoadOlder: () -> Unit = {},
+    loadAllEvents: suspend () -> List<TimelineEvent> = { summary.events }
 ) {
     var selectedHours by remember { mutableIntStateOf(6) }
     var isCustomMode by remember { mutableStateOf(false) }
     var customStartUtc by remember(summary.startUtc) { mutableLongStateOf(summary.startUtc) }
     var customEndUtc by remember(summary.endUtc) { mutableLongStateOf(summary.endUtc) }
     var exportStatus by remember { mutableStateOf<String?>(null) }
+    val saver = rememberDocumentSaver { exportStatus = it }
     var noteInput by remember { mutableStateOf("") }
     var askQuery by remember { mutableStateOf("") }
     var askAnswer by remember { mutableStateOf<String?>(null) }
@@ -65,22 +70,7 @@ fun TimelineScreen(
     val scope = rememberCoroutineScope()
     val fmt = remember { SimpleDateFormat("MMM dd HH:mm:ss", Locale.getDefault()) }
     val entityEvents = remember(summary.events) {
-        summary.events.map {
-            com.omnimonitor.app.core.database.entity.DeviceEventEntity(
-                id = it.id,
-                timestampUtc = it.timestampUtc,
-                elapsedRealtimeMs = 0L,
-                bootId = it.bootId,
-                endTimestampUtc = null,
-                durationMs = null,
-                eventType = it.eventType,
-                source = it.source,
-                sourceEventKey = null,
-                confidence = it.confidence,
-                summary = it.summary,
-                metadataJson = null
-            )
-        }
+        summary.events.map(::toEntity)
     }
 
     LazyColumn(
@@ -181,39 +171,17 @@ fun TimelineScreen(
                     KeyValueRow("Hotspot Events", summary.hotspotEventsCount.toString())
                     Spacer(modifier = Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                val file = TelemetryExporter.exportTimelineCsv(context, summary.events)
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    exportStatus = "Saved CSV: ${file.name}"
-                                }
+                        fun export(extension: String, mimeType: String, render: (List<TimelineEvent>) -> String) =
+                            saver.save(TelemetryExporter.fileName("timeline", extension), mimeType) {
+                                it.write(render(loadAllEvents()).toByteArray())
                             }
-                        }) { Text("CSV") }
+                        OutlinedButton(onClick = { export("csv", "text/csv", TelemetryExporter::timelineCsv) }) { Text("CSV") }
+                        OutlinedButton(onClick = { export("json", "application/json", TelemetryExporter::timelineJson) }) { Text("JSON") }
                         OutlinedButton(onClick = {
-                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                val file = TelemetryExporter.exportTimelineJson(context, summary.events)
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    exportStatus = "Saved JSON: ${file.name}"
-                                }
-                            }
-                        }) { Text("JSON") }
-                        OutlinedButton(onClick = {
-                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                val html = SafeReportExporter.exportSafeHtml("OmniMonitor Timeline", entityEvents)
-                                val f = File(context.filesDir, "timeline_report_${System.currentTimeMillis()}.html").apply { writeText(html) }
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    exportStatus = "Saved Safe HTML: ${f.name}"
-                                }
-                            }
+                            export("html", "text/html") { SafeReportExporter.exportSafeHtml("OmniMonitor Timeline", it.map(::toEntity)) }
                         }) { Text("HTML") }
                         OutlinedButton(onClick = {
-                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                val md = SafeReportExporter.exportMarkdown("OmniMonitor Timeline", entityEvents)
-                                val f = File(context.filesDir, "timeline_report_${System.currentTimeMillis()}.md").apply { writeText(md) }
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    exportStatus = "Saved MD: ${f.name}"
-                                }
-                            }
+                            export("md", "text/markdown") { SafeReportExporter.exportMarkdown("OmniMonitor Timeline", it.map(::toEntity)) }
                         }) { Text("MD") }
                     }
                     exportStatus?.let { status ->
@@ -287,7 +255,7 @@ fun TimelineScreen(
 
         item {
             Text(
-                text = "Unified Event Feed (${summary.events.size})",
+                text = "Unified Event Feed (${summary.events.size}${if (hasMore) "+" else ""})",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
@@ -306,5 +274,20 @@ fun TimelineScreen(
                 }
             }
         }
+
+        if (hasMore && summary.events.isNotEmpty()) {
+            item { OutlinedButton(onClick = onLoadOlder) { Text("Show older events") } }
+        }
     }
 }
+
+private fun toEntity(event: TimelineEvent) = com.omnimonitor.app.core.database.entity.DeviceEventEntity(
+    id = event.id,
+    timestampUtc = event.timestampUtc,
+    elapsedRealtimeMs = event.elapsedRealtimeMs,
+    bootId = event.bootId,
+    eventType = event.eventType,
+    source = event.source,
+    confidence = event.confidence,
+    summary = event.summary
+)

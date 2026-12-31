@@ -44,6 +44,8 @@ class NotificationHistoryService : NotificationListenerService() {
         )
     }
 
+    private val duplicates = NotificationDuplicateFilter()
+
     @Volatile
     private var storeTitles: Boolean = false
 
@@ -80,6 +82,7 @@ class NotificationHistoryService : NotificationListenerService() {
             runCatching { snoozeNotification(sbn.key, NotificationSnoozeRegistry.snoozeDurationMs) }
         }
         val extras = sbn.notification.extras
+        if (!duplicates.isNew(sbn)) return
         val allowText = storeTitles
         val title = if (allowText) extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty() else ""
         val text = if (allowText) extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().take(120) else ""
@@ -102,6 +105,10 @@ class NotificationHistoryService : NotificationListenerService() {
                 timestampUtc = sbn.postTime
             )
         }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        sbn?.let { duplicates.onRemoved(it.key) }
     }
 
     override fun onDestroy() {

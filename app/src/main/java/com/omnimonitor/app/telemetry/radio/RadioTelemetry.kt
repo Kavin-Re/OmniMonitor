@@ -8,7 +8,6 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
 import android.telephony.TelephonyManager
-import com.omnimonitor.app.core.PermissionChecker
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -40,10 +39,10 @@ class RadioTelemetry(private val context: Context) {
     @Volatile
     private var callbackRegistered = false
 
+    @Synchronized
     private fun ensureWifiCallback(cm: ConnectivityManager?) {
         if (callbackRegistered || cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        callbackRegistered = true
-        runCatching {
+        callbackRegistered = runCatching {
             val req = android.net.NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .build()
@@ -57,7 +56,7 @@ class RadioTelemetry(private val context: Context) {
                 }
             }
             cm.registerNetworkCallback(req, cb)
-        }
+        }.isSuccess
     }
 
     @SuppressLint("MissingPermission")
@@ -84,7 +83,8 @@ class RadioTelemetry(private val context: Context) {
 
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         val operator = tm?.networkOperatorName?.ifBlank { "Unknown" } ?: "Unknown"
-        val hasPhonePerm = PermissionChecker.inspect(context).hasPhoneState
+        val hasPhonePerm = context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
         val cellType = if (hasPhonePerm && tm != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 networkTypeLabel(tm.dataNetworkType)

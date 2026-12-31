@@ -1,21 +1,22 @@
 package com.omnimonitor.app.core.monitoring
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
-import androidx.core.app.NotificationCompat
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.DeviceEventEntity
 import com.omnimonitor.app.core.database.entity.HotspotSessionEntity
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.timeline.TimeUtils
-import com.omnimonitor.app.core.timeline.TimelineRepository
+import com.omnimonitor.app.core.notifications.NotificationTier
+import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.rules.AutomationRulesEngine
+import java.time.ZonedDateTime
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import java.lang.reflect.Method
 
 data class HotspotSnapshot(
@@ -27,24 +28,20 @@ data class HotspotSnapshot(
 
 class MonitoringCoordinator(
     private val context: Context,
-    private val db: AppDatabase,
     private val prefs: DataPlanPreferences,
-    private val timelineRepo: TimelineRepository
+    private val db: AppDatabase
 ) {
-    companion object {
-        @Volatile private var activeHotspotSessionId: Long? = null
-        @Volatile private var lastHotspotState: Boolean? = null
-        @Volatile private var notified80PercentCharge: Boolean = false
-    }
+    private var activeHotspotSessionId: Long? = null
+    private var lastHotspotState: Boolean? = null
+    private var notified80PercentCharge: Boolean = false
 
-    fun sampleHotspotStateAndAccounting(): HotspotSnapshot {
+    fun hotspotSnapshot(tetheringBytes24h: Long?): HotspotSnapshot {
         val apEnabled = readWifiApEnabled()
-        val tetherBytes = queryTetheringBytes24h()
         return HotspotSnapshot(
             isApEnabled = apEnabled,
             apDetectionSource = if (apEnabled != null) "WifiManager.isWifiApEnabled" else "OEM Restricted",
-            tetheringBytes24h = tetherBytes,
-            tetheringAvailable = tetherBytes != null
+            tetheringBytes24h = tetheringBytes24h,
+            tetheringAvailable = tetheringBytes24h != null
         )
     }
 
@@ -113,62 +110,55 @@ class MonitoringCoordinator(
         }
         if (levelPercent >= 80 && !notified80PercentCharge) {
             notified80PercentCharge = true
-            postQuotaNotification(
-                title = "Battery Reached $levelPercent%",
-                message = "Consider unplugging at 80% to reduce long-term battery wear.",
-                notifId = 9001
+            OmniNotificationRouter.post(
+                context = context,
+                tier = NotificationTier.P2_HEADS_UP,
+                notificationId = 9001,
+                dedupKey = "battery_80",
+                title = "Battery at $levelPercent%",
+                body = "Unplugging at 80% reduces long-term battery wear.",
+                targetRoute = "battery"
             )
         }
     }
 
-    suspend fun checkDataPlanAlerts(mobileBytesUsed24h: Long) {
+    suspend fun checkDataPlanAlerts(usage: PlanUsage) {
+        val mobileBytes = usage.mobileBytes ?: return
         val plan = prefs.settings.first()
-        val quotaBytes = plan.mobileQuotaMb * 1024L * 1024L
-        if (quotaBytes <= 0L) return
-        val cycleUsed = queryMobileBytesSinceCycleStart(plan.billingCycleStartDay) ?: mobileBytesUsed24h
-        val pct = ((cycleUsed * 100L) / quotaBytes).toInt()
-
-        if (pct >= 100 && plan.warnAt100Percent && plan.lastWarnedCyclePercent < 100) {
-            postQuotaNotification("Mobile Data Limit Reached (100%)", "You have reached your ${plan.mobileQuotaMb} MB cycle quota.", notifId = 9002)
-            prefs.setLastWarnedPercent(100)
-        } else if (pct >= 80 && plan.warnAt80Percent && plan.lastWarnedCyclePercent < 80) {
-            postQuotaNotification("Mobile Data Warning (80%)", "You have used $pct% of your ${plan.mobileQuotaMb} MB cycle quota.", notifId = 9002)
-            prefs.setLastWarnedPercent(80)
-        }
+        val percent = DataPlan.percentUsed(mobileBytes, plan)
+        val dataSaver = "data_saver" in AutomationRulesEngine.getEnabledRecipeIds(context) && !AutomationRulesEngine.globalKillSwitch
+        val threshold = DataPlan.warningDue(percent, plan, usage.cycleStart, plan.warnAt80Percent || dataSaver) ?: return
+        prefs.setLastWarned(threshold, usage.cycleStart.toString())
+        val used = "You have used $percent% of your ${plan.mobileQuotaMb} MB for this billing cycle."
+        OmniNotificationRouter.post(
+            context = context,
+            tier = NotificationTier.P2_HEADS_UP,
+            notificationId = 9002,
+            dedupKey = "data_plan_${usage.cycleStart}_${plan.mobileQuotaMb}_$threshold",
+            title = if (threshold == 100) "Mobile data limit reached" else "Mobile data at $percent%",
+            body = if (dataSaver) "$used Tap to choose which apps may use mobile data." else used,
+            targetRoute = if (dataSaver) "firewall" else "dataplan"
+        )
     }
 
-    private fun queryMobileBytesSinceCycleStart(cycleDay: Int): Long? {
+    fun queryPlanUsage(now: ZonedDateTime = ZonedDateTime.now()): PlanUsage {
+        val start = DataPlan.cycleStart(now, runBlocking { prefs.settings.first() }.billingCycleStartDay)
+        val startMs = start.atStartOfDay(now.zone).toInstant().toEpochMilli()
+        @Suppress("DEPRECATION")
+        return PlanUsage(
+            cycleStart = start,
+            mobileBytes = bytesSince(ConnectivityManager.TYPE_MOBILE, startMs),
+            wifiBytes = bytesSince(ConnectivityManager.TYPE_WIFI, startMs)
+        )
+    }
+
+    private fun bytesSince(networkType: Int, startMs: Long): Long? {
         if (!PermissionChecker.hasUsageStatsPermission(context)) return null
-        return try {
-            val nsm = context.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager ?: return null
-            val now = java.time.ZonedDateTime.now()
-            val safeDay = cycleDay.coerceIn(1, 28)
-            val startZdt = if (now.dayOfMonth >= safeDay) {
-                now.withDayOfMonth(safeDay).toLocalDate().atStartOfDay(now.zone)
-            } else {
-                now.minusMonths(1).withDayOfMonth(safeDay).toLocalDate().atStartOfDay(now.zone)
-            }
-            @Suppress("DEPRECATION")
-            val bucket = nsm.querySummaryForDevice(ConnectivityManager.TYPE_MOBILE, null, startZdt.toInstant().toEpochMilli(), System.currentTimeMillis())
+        return runCatching {
+            val stats = context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
+            val bucket = stats.querySummaryForDevice(networkType, null, startMs, System.currentTimeMillis())
             bucket.rxBytes + bucket.txBytes
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun postQuotaNotification(title: String, message: String, notifId: Int) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val channelId = "omnimonitor_alerts"
-        val channel = NotificationChannel(channelId, "Data Plan Alerts", NotificationManager.IMPORTANCE_DEFAULT)
-        nm.createNotificationChannel(channel)
-
-        val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
-            .setContentTitle(title)
-            .setContentText(message)
-            .setAutoCancel(true)
-            .build()
-        nm.notify(notifId, notification)
+        }.getOrNull()
     }
 
     private fun readWifiApEnabled(): Boolean? {
@@ -182,7 +172,7 @@ class MonitoringCoordinator(
         }
     }
 
-    private fun queryTetheringBytes24h(): Long? {
+    fun queryTetheringBytes24h(): Long? {
         if (!PermissionChecker.hasUsageStatsPermission(context)) return null
         return try {
             val nsm = context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager

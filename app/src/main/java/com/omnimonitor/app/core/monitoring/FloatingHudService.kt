@@ -16,13 +16,12 @@ import android.view.WindowManager
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.omnimonitor.app.core.FormatUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -70,8 +69,8 @@ class FloatingHudService : Service() {
             setTextColor(Color.WHITE)
             textSize = 11f
             setPadding(16, 8, 16, 8)
-            contentDescription = "OmniMonitor 1Hz Telemetry HUD"
-            text = "OMNI 1Hz HUD"
+            contentDescription = "OmniMonitor speed and battery overlay"
+            text = "Measuring…"
         }
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -94,11 +93,9 @@ class FloatingHudService : Service() {
             wm.addView(tv, params)
             hudView = tv
             tickerJob = scope.launch {
-                while (isActive) {
-                    val rt = Runtime.getRuntime()
-                    val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
-                    tv.text = "OMNI • Heap ${usedMb}MB"
-                    delay(1_000L)
+                TelemetryHub.get(applicationContext).live.collect { sample ->
+                    tv.text = "↓${FormatUtils.formatBytesPerSec(sample.network.rxBytesPerSec)} " +
+                        "↑${FormatUtils.formatBytesPerSec(sample.network.txBytesPerSec)} • ${sample.battery.levelPercent}%"
                 }
             }
         }

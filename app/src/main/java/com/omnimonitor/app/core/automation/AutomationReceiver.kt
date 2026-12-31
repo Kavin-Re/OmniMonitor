@@ -7,9 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.omnimonitor.app.core.monitoring.LiveMonitorService
-import com.omnimonitor.app.telemetry.battery.BatteryTelemetry
-import com.omnimonitor.app.telemetry.network.NetworkTelemetry
-import com.omnimonitor.app.telemetry.radio.RadioTelemetry
+import com.omnimonitor.app.core.monitoring.TelemetryHub
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -41,20 +43,27 @@ class AutomationReceiver : BroadcastReceiver() {
 
         when (action) {
             ACTION_GET_SNAPSHOT -> {
-                val batt = BatteryTelemetry(context).sample()
-                val net = NetworkTelemetry(context).sample()
-                val radio = RadioTelemetry(context).sample()
-                val json = JSONObject().apply {
-                    put("batteryPercent", batt.levelPercent)
-                    put("batteryStatus", batt.statusLabel)
-                    put("powerWatts", batt.powerWatts)
-                    put("activeTransport", radio.activeTransport)
-                    put("mobileBytes24h", net.mobileBytes24h)
-                    put("wifiBytes24h", net.wifiBytes24h)
-                }.toString()
-                if (isOrderedBroadcast) {
-                    resultCode = Activity.RESULT_OK
-                    resultData = json
+                if (!isOrderedBroadcast) return
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val sample = withTimeout(8_000L) { TelemetryHub.get(context).current() }
+                        val json = JSONObject().apply {
+                            put("batteryPercent", sample.battery.levelPercent)
+                            put("batteryStatus", sample.battery.statusLabel)
+                            put("powerWatts", sample.battery.powerWatts)
+                            put("activeTransport", sample.radio.activeTransport)
+                            put("mobileBytes24h", sample.network.mobileBytes24h)
+                            put("wifiBytes24h", sample.network.wifiBytes24h)
+                        }
+                        pending.setResultCode(Activity.RESULT_OK)
+                        pending.setResultData(json.toString())
+                    } catch (_: Exception) {
+                        pending.setResultCode(Activity.RESULT_CANCELED)
+                        pending.setResultData("{\"error\":\"SAMPLE_FAILED\"}")
+                    } finally {
+                        pending.finish()
+                    }
                 }
             }
             ACTION_TOGGLE_LIVE_MONITOR -> {

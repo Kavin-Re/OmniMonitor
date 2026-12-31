@@ -65,6 +65,7 @@ import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import com.omnimonitor.app.ui.components.KeyValueRow
 import com.omnimonitor.app.ui.components.MetricLineChart
 import com.omnimonitor.app.ui.components.PermissionBanner
+import com.omnimonitor.app.ui.components.rememberDocumentSaver
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,6 +81,7 @@ fun SystemLogsScreen(
     var levelFilter by remember { mutableStateOf("ALL") }
     var search by remember { mutableStateOf("") }
     var exportNote by remember { mutableStateOf<String?>(null) }
+    val saver = rememberDocumentSaver { exportNote = it }
 
     val filtered = remember(state.logs, levelFilter, search) {
         state.logs.filter { entry ->
@@ -102,8 +104,8 @@ fun SystemLogsScreen(
                         Button(onClick = onLoadLogs) { Text("Load Logs") }
                         if (filtered.isNotEmpty()) {
                             Button(onClick = {
-                                val f = TelemetryExporter.exportLogsTxt(context, filtered.map { it.rawLine })
-                                exportNote = "Saved: ${f.name}"
+                                val lines = filtered.joinToString("\n") { it.rawLine }
+                                saver.save(TelemetryExporter.fileName("logs", "txt"), "text/plain") { it.write(lines.toByteArray()) }
                             }) { Text("Export .txt") }
                         }
                     }
@@ -141,6 +143,7 @@ fun SensorsScreen(state: OmniUiState) {
     var isRecording by remember { mutableStateOf(false) }
     val recordedRows = remember { mutableStateListOf<Triple<Long, String, String>>() }
     var exportNote by remember { mutableStateOf<String?>(null) }
+    val saver = rememberDocumentSaver { exportNote = it }
 
     LaunchedEffect(isRecording, state.sensors) {
         if (isRecording) {
@@ -193,8 +196,8 @@ fun SensorsScreen(state: OmniUiState) {
                         }
                         if (!isRecording && recordedRows.isNotEmpty()) {
                             Button(onClick = {
-                                val f = TelemetryExporter.exportSensorCsv(context, recordedRows.toList())
-                                exportNote = "Saved: ${f.name}"
+                                val csv = TelemetryExporter.sensorCsv(recordedRows.toList())
+                                saver.save(TelemetryExporter.fileName("sensors", "csv"), "text/csv") { it.write(csv.toByteArray()) }
                             }) { Text("Export CSV") }
                         }
                     }

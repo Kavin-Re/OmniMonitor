@@ -13,8 +13,7 @@ import com.omnimonitor.app.MainActivity
 import com.omnimonitor.app.R
 import com.omnimonitor.app.core.FormatUtils
 import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.telemetry.battery.BatteryTelemetry
-import com.omnimonitor.app.telemetry.network.NetworkTelemetry
+import com.omnimonitor.app.core.monitoring.TelemetryHub
 import com.omnimonitor.app.telemetry.screentime.ScreenTimeTelemetry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,8 +56,9 @@ class OmniWidgetProvider : AppWidgetProvider() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 withTimeoutOrNull(8_000L) {
-                    val battery = BatteryTelemetry(appCtx).sample()
-                    val net = NetworkTelemetry(appCtx).sampleSpeedOnly()
+                    val sample = TelemetryHub.get(appCtx).current()
+                    val battery = sample.battery
+                    val net = sample.network
                     val screen = ScreenTimeTelemetry(appCtx).collectLast24Hours()
 
                     val focusSummary = runCatching {

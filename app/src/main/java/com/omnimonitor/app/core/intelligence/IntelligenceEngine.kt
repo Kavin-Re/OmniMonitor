@@ -70,8 +70,8 @@ object IntelligenceEngine {
         }
         // #105 Mobile Quota Pressure
         val quotaBytes = state.dataPlanSettings.mobileQuotaMb * 1024L * 1024L
-        if (quotaBytes > 0L && state.network.mobileBytes24h >= (quotaBytes * 80L) / 100L) {
-            add("#105", "Data Quota Warning", "WARN", "${FormatUtils.formatBytes(state.network.mobileBytes24h)} used of ${state.dataPlanSettings.mobileQuotaMb} MB", 8)
+        if (quotaBytes > 0L && state.planMobileBytes >= (quotaBytes * 80L) / 100L) {
+            add("#105", "Data Quota Warning", "WARN", "${FormatUtils.formatBytes(state.planMobileBytes)} used of ${state.dataPlanSettings.mobileQuotaMb} MB", 8)
         }
         // #106 Storage Headroom
         if (state.storage.totalBytes > 0L && state.storage.freeBytes < 10L * 1024L * 1024L * 1024L) {
@@ -188,7 +188,7 @@ object IntelligenceEngine {
             add("#128", "Recent Process Exits", "INFO", "${state.exitReasons.size} recorded app exit reasons")
         }
         // #129 Heavy Hotspot + Mobile Quota Combo
-        if (tetherBytes >= 500_000_000L && quotaBytes > 0L && state.network.mobileBytes24h >= quotaBytes / 2L) {
+        if (tetherBytes >= 500_000_000L && quotaBytes > 0L && state.planMobileBytes >= quotaBytes / 2L) {
             add("#129", "Hotspot + Quota Pressure", "WARN", "Tethering is consuming limited mobile quota", 4)
         }
         // #130 GNSS Cold/Sparse Fix Watch

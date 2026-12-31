@@ -35,11 +35,21 @@ interface TimelineDao {
         """
         SELECT * FROM device_events
         WHERE timestampUtc BETWEEN :startUtc AND :endUtc
-        ORDER BY timestampUtc DESC
+        ORDER BY timestampUtc DESC, id DESC
         LIMIT :limit
         """
     )
     suspend fun queryBetween(startUtc: Long, endUtc: Long, limit: Int = 500): List<DeviceEventEntity>
+
+    @Query(
+        """
+        SELECT * FROM device_events
+        WHERE timestampUtc >= :startUtc AND (timestampUtc < :beforeUtc OR (timestampUtc = :beforeUtc AND id < :beforeId))
+        ORDER BY timestampUtc DESC, id DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun queryOlder(startUtc: Long, beforeUtc: Long, beforeId: Long, limit: Int): List<DeviceEventEntity>
 
     @Query("SELECT * FROM device_events ORDER BY timestampUtc DESC LIMIT :limit")
     fun observeRecent(limit: Int = 100): Flow<List<DeviceEventEntity>>
@@ -135,9 +145,6 @@ interface SampleDao {
 
     @Query("SELECT * FROM notification_records ORDER BY timestampUtc DESC LIMIT :limit")
     fun observeNotificationRecords(limit: Int = 100): Flow<List<NotificationRecordEntity>>
-
-    @Query("DELETE FROM notification_records WHERE timestampUtc < :cutoffUtc")
-    suspend fun pruneOldNotifications(cutoffUtc: Long): Int
 
     @Transaction
     suspend fun recordBatteryWithEvent(

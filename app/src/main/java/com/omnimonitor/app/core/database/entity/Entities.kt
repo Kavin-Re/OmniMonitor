@@ -55,8 +55,9 @@ data class NetworkSampleEntity(
     val bootId: String,
     val rxBytesPerSec: Long,
     val txBytesPerSec: Long,
-    val wifiBytes24h: Long,
-    val mobileBytes24h: Long,
+    /** Null when it was not measured, for example without usage access. */
+    val wifiBytes24h: Long?,
+    val mobileBytes24h: Long?,
     val tetheringBytes24h: Long?,
     val activeTransport: String
 )
@@ -243,4 +244,16 @@ data class SignalDeadzoneEntity(
     val rssiDbm: Int,
     val detail: String,
     val bootId: String
+)
+
+/** Figures for one hour or one day, kept after the samples behind them are deleted. */
+@Entity(tableName = "metric_rollups", primaryKeys = ["metric", "bucketMs", "bucketStartUtc"])
+data class MetricRollupEntity(
+    val metric: String,
+    val bucketMs: Long,
+    val bucketStartUtc: Long,
+    val samples: Int,
+    val minValue: Double,
+    val maxValue: Double,
+    val avgValue: Double
 )

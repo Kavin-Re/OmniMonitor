@@ -438,7 +438,7 @@ fun NetworkTabScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 HubActionRow(
                     title = "Data Plans & Quota Alerts",
-                    subtitle = "Mobile ${FormatUtils.formatBytes(state.network.mobileBytes24h)} / ${state.dataPlanSettings.mobileQuotaMb} MB (Day ${state.dataPlanSettings.billingCycleStartDay})",
+                    subtitle = "Mobile ${FormatUtils.formatBytes(state.planMobileBytes)} / ${state.dataPlanSettings.mobileQuotaMb} MB (Day ${state.dataPlanSettings.billingCycleStartDay})",
                     icon = Icons.Outlined.Speed,
                     onClick = { onOpenRoute("dataplan") }
                 )

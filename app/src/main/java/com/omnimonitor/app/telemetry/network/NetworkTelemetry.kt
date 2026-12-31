@@ -52,6 +52,7 @@ class NetworkTelemetry(private val context: Context) {
     @Volatile private var cachedMobile24h: Long = 0L
     @Volatile private var cachedTopApps: List<AppNetworkUsage> = emptyList()
 
+    @Synchronized
     fun sampleSpeedOnly(): NetworkSnapshot {
         val nowMs = SystemClock.elapsedRealtime()
         val (currentRx, currentTx) = readCounters()
@@ -75,6 +76,7 @@ class NetworkTelemetry(private val context: Context) {
         )
     }
 
+    @Synchronized
     fun sample(): NetworkSnapshot {
         val speedSnap = sampleSpeedOnly()
         if (!speedSnap.hasUsagePermission) {
