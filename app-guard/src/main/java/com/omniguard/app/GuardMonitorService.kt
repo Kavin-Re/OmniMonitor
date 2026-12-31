@@ -22,6 +22,7 @@ import com.omnimonitor.app.feature.lockout.PackageChangeReceiver
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
 import com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService
 import com.omnimonitor.app.feature.lockout.WifiP2pSyncManager
+import com.omnimonitor.app.feature.lockout.WindDownReminder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -160,6 +161,7 @@ class GuardMonitorService : Service() {
                     }
                     wasAccessibilityEnabled = a11yNow
                     runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
+                    runCatching { WindDownReminder.check(applicationContext) }
                     val pauseMs = if (screenInteractive) {
                         GameLockoutCoordinator.nextTickDelayMs(applicationContext, UrlBarGamingWatcherService.instance != null)
                     } else 30_000L

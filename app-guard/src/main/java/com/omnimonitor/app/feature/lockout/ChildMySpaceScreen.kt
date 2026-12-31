@@ -139,8 +139,7 @@ fun ChildMySpaceScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var flexPaused by remember { mutableStateOf(prefs.getBoolean("flex_paused", false)) }
-    var windDownChoice by remember { mutableIntStateOf(prefs.getInt("wind_down_min", 5)) }
-    var splitChoice by remember { mutableStateOf(prefs.getString("split_choice", "Balanced") ?: "Balanced") }
+    var windDownChoice by remember { mutableIntStateOf(WindDownReminder.minutesBefore(context)) }
     var askReason by remember { mutableStateOf("Finishing match") }
     var askMinutes by remember { mutableIntStateOf(15) }
     var askResult by remember { mutableStateOf<String?>(null) }
@@ -668,7 +667,7 @@ fun ChildMySpaceScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Pick how you want your reminders and rhythm set inside your daily plan.",
+                                text = "Pick how early you want to hear that Night Quiet is about to start.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -678,31 +677,14 @@ fun ChildMySpaceScreen(
                     item {
                         GroupedSection(title = "Wind-Down Reminder") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(10, 5, 2).forEach { mins ->
+                                WindDownReminder.CHOICES.forEach { mins ->
                                     FilterChip(
                                         selected = windDownChoice == mins,
                                         onClick = {
                                             windDownChoice = mins
-                                            prefs.edit().putInt("wind_down_min", mins).apply()
+                                            WindDownReminder.setMinutesBefore(context, mins)
                                         },
                                         label = { Text("${mins}m before") }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        GroupedSection(title = "My Schedule Preference") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("Afternoon", "Balanced", "Evening").forEach { mode ->
-                                    FilterChip(
-                                        selected = splitChoice == mode,
-                                        onClick = {
-                                            splitChoice = mode
-                                            prefs.edit().putString("split_choice", mode).apply()
-                                        },
-                                        label = { Text(mode) }
                                     )
                                 }
                             }
