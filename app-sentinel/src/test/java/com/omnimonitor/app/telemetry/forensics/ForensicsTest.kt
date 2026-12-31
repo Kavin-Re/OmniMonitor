@@ -29,7 +29,7 @@ class ForensicsTest {
             0xFF.toByte(), 0xE1.toByte(), 0x00, 0x04, 'E'.code.toByte(), 'X'.code.toByte(),
             0xFF.toByte(), 0xD9.toByte()
         )
-        val stripped = ForensicsTools.stripJpegExifMetadata(jpegWithExif)
+        val stripped = ForensicsTools.stripJpegMetadata(jpegWithExif)
         assertEquals(4, stripped.size)
         assertFalse(stripped.contains(0xE1.toByte()))
     }
