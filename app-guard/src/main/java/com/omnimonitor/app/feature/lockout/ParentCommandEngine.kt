@@ -85,6 +85,7 @@ object ParentCommandEngine {
     private const val PREFS = "omnimonitor_parent_child"
     private const val KEY_ALIAS = "omni_parent_pair_aes"
     private const val MAX_FUTURE_SKEW_MS = 60_000L
+    private const val REQUEST_LIFETIME_MS = 24 * 3_600_000L
     private val RULE_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,48}$")
 
     fun sanitizeRuleId(raw: String): String {
@@ -182,12 +183,18 @@ object ParentCommandEngine {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("child_applied_seqs", "").orEmpty()
             .split(',').mapNotNull { it.toLongOrNull() }
 
-    fun getLastAcceptedRequestSequence(context: Context): Long {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("req_last_seq", 0L)
-    }
-
-    fun setLastAcceptedRequestSequence(context: Context, seq: Long) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("req_last_seq", seq).apply()
+    /**
+     * False when this very request was accepted before. Several children share one pairing, and each counts
+     * its own sequence, so a lower number does not mean a repeat. A request is valid for a day, as is this list.
+     */
+    fun acceptChildRequest(context: Context, req: SignedChildRequest, nowUtcMs: Long): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val accepted = prefs.getStringSet("accepted_requests", emptySet()).orEmpty()
+            .filter { nowUtcMs - (it.substringBefore(':').toLongOrNull() ?: 0L) <= REQUEST_LIFETIME_MS }
+        val entry = "${req.issuedAtUtc}:${req.signatureHex}"
+        if (entry in accepted) return false
+        prefs.edit().putStringSet("accepted_requests", (accepted + entry).toSet()).apply()
+        return true
     }
 
     fun isPairOfferConsumed(context: Context, offerKey: String): Boolean {
@@ -382,7 +389,7 @@ object ParentCommandEngine {
         val seq = parts[4].toLongOrNull() ?: return null
         val issued = parts[5].toLongOrNull() ?: return null
         val sigHex = parts[6]
-        if (issued > nowUtcMs + MAX_FUTURE_SKEW_MS || nowUtcMs - issued > 24 * 3_600_000L) return null
+        if (issued > nowUtcMs + MAX_FUTURE_SKEW_MS || nowUtcMs - issued > REQUEST_LIFETIME_MS) return null
         val payload = "REQ|$pairId|$minutes|$reason|$seq|$issued"
         val expected = hmacSha256Hex(secretBytes, payload)
         if (!MessageDigest.isEqual(expected.toByteArray(), sigHex.toByteArray())) return null

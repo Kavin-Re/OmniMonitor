@@ -70,7 +70,6 @@ object QrPairingAndCommandHandler {
             ParentCommandEngine.setPeerSecretBase32(context, offer.pairId, offer.secretBase32)
             ParentCommandEngine.setLastAcceptedChildSequence(context, 0L)
             ParentCommandEngine.forgetApplied(context)
-            ParentCommandEngine.setLastAcceptedRequestSequence(context, 0L)
             runCatching {
                 val meshDao = com.omnimonitor.app.core.database.AppDatabase.getInstance(context).meshDao()
                 meshDao.upsertPeer(
@@ -141,17 +140,15 @@ object QrPairingAndCommandHandler {
             }
         }
 
-        // 3. Signed Time Request (OMNI_REQ1|...) — replay-protected by sequence
+        // 3. Signed Time Request (OMNI_REQ1|...) — each one is accepted once
         if (trimmed.startsWith("OMNI_REQ1|")) {
             val b32 = ParentCommandEngine.getPairedSecretBase32(context)
                 ?: return QrFamilyOutcome.Rejected("Pair devices first to verify time requests.")
             val req = ParentCommandEngine.verifyChildRequest(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid or expired time request QR.")
-            val lastReqSeq = ParentCommandEngine.getLastAcceptedRequestSequence(context)
-            if (req.sequence <= lastReqSeq) {
+            if (!ParentCommandEngine.acceptChildRequest(context, req, nowUtcMs)) {
                 return QrFamilyOutcome.Rejected("Time request already processed (replay rejected).")
             }
-            ParentCommandEngine.setLastAcceptedRequestSequence(context, req.sequence)
             return QrFamilyOutcome.ChildRequestReceived(req)
         }
 
