@@ -307,7 +307,7 @@ fun LockoutRoute(
     val canDrawOverlays = remember(selectedTab, resumeTick) { Settings.canDrawOverlays(context) }
 
     val isOwner = remember(selectedTab) { DeviceOwnerEnforcer.isDeviceOwner(context) }
-    val effectiveRole = if (isOwner) DeviceRole.CHILD_MANAGED else deviceRole
+    val effectiveRole = if (isOwner && !sharedOnly) DeviceRole.CHILD_MANAGED else deviceRole
     val isChildLocked = ChildModePolicy.isChildRestricted(effectiveRole, isOwner)
 
     OwnerGateDialog(gate)

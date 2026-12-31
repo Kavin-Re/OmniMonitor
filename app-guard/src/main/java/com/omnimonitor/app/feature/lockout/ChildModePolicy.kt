@@ -91,9 +91,12 @@ object ChildModePolicy {
         "com.samsung.android.packageinstaller"
     )
 
-    fun isChildRestricted(role: DeviceRole, isDeviceOwner: Boolean): Boolean {
-        return isDeviceOwner || role == DeviceRole.CHILD_MANAGED
-    }
+    /** On a shared phone Device Owner only protects the app: the owner is an adult who uses the phone too. */
+    fun isChildRestricted(
+        role: DeviceRole,
+        isDeviceOwner: Boolean,
+        sharedPhoneOnly: Boolean = com.omniguard.app.BuildConfig.SHARED_PHONE_ONLY
+    ): Boolean = role == DeviceRole.CHILD_MANAGED || (isDeviceOwner && !sharedPhoneOnly)
 
     fun canSwitchRole(
         currentRole: DeviceRole,
