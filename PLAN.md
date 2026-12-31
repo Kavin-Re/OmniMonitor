@@ -349,3 +349,18 @@ Grounded in Android Restricted Settings drop-off research (60–80%), blocker ch
 - **F3 — Jargon-Free `FOCUS_FIRST` & Masked Quick PIN:** Mask Quick PIN in `LockoutScreen.kt` (`PasswordVisualTransformation` + `KeyboardType.NumberPassword`, matching `SettingsScreen.kt`), offer 1-tap emergency recovery codes on PIN setup, and tuck `T0/T1/T2`, `Shizuku`, `ADB`, `Coverage Ledger`, `Boot Sessions`, and `Web Companion` under a collapsed `Technical & Diagnostics ▾` section when `FOCUS_FIRST` is active.
 - **F4 — Section 13 (`Adult Session`) Polish:** Give `Until I Close` a 30–45s brief-switch grace (while `Until I Lock` / `ACTION_SCREEN_OFF` still ends in 0ms), and scope browser YouTube (`youtube.com`/`m.youtube.com`/`youtu.be`) strictly to YouTube URLs without blocking normal browser tabs.
 - **F5 — Human Friction QA Pass:** Verify first-60s setup, live mode switch, Restricted Settings rescue, masked Quick PIN, and `Adult Session` on real devices (`ZA222KLZL3` & `RZ8T30YGA8Z`).
+
+## 15. Future Plans — Cross-Device Free Pool & Optional Per-App Caps (Phone + Tablet + Laptop)
+
+- **Status:** Planned (logged for future implementation).
+- **1. Free Shared Pool by Default + Optional Per-App Caps:**
+  - Every enrolled app/site defaults to **`Free (Pool Only)`** so the user can spend the shared pool budget freely across any chosen apps without per-app restrictions.
+  - Optional per-app cap (`perAppCapMs: Long? = null`) can be set per app/site when desired; effective remaining time is `min(poolRemaining, appRemaining)` (or just `poolRemaining` when `perAppCapMs == null`).
+  - Unified UI in `LockoutScreen` / `Rules` / `LaunchPromptScreen` showing both pool remaining and any optional per-app cap.
+- **2. Multi-Device CRDT Shared Pool Sync (Phone + Tablet + Laptop):**
+  - Replace last-writer-wins status totals with a **CRDT per-device usage vector**: `(cycleKey, ruleOrAppKey, deviceId) -> usedMs`, where each device only increments its own monotonic counter and total usage is `sum(usedMs across all devices)` — commutative, idempotent, and safe across offline periods.
+  - Config changes (pool budget, enrolled apps, optional per-app caps) carry a signed `configVersion` so configuring on any owner-unlocked device updates all paired devices.
+- **3. Transport & Laptop Companion:**
+  - End-to-end encrypted (`AES-GCM` + HMAC using the pairing key) **`ntfy` SSE** + local LAN/Tailscale sync so Phone (4G/5G), Tablet (Wi-Fi), and Laptop (Wi-Fi/Ethernet) stay synchronized in near-real time with zero central proprietary server.
+  - Lightweight **Laptop daemon/tray companion** (Linux/Windows/macOS) tracking active window/browser domain, publishing its own `(deviceId, usedMs)` CRDT deltas, and enforcing pool/cap lockouts & 5m/1m break warnings on the laptop.
+
