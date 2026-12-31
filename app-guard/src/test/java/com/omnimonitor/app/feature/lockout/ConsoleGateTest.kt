@@ -127,7 +127,7 @@ class ConsoleGateTest {
     @Test
     fun everyConsoleControl_isGatedOrKnownToBeHarmless() {
         val harmless = listOf(
-            "context.startActivity(", "openOemAutostartOrBatterySettings(context)", "GameLockoutCoordinator.startEnforcementService(context)",
+            "context.startActivity(", "openSettings(", "openOemAutostartOrBatterySettings(context)", "GameLockoutCoordinator.startEnforcementService(context)",
             "showA11yPrePrompt", "OwnerSession.clear()", "markRecoveryCodesSaved", "cancelTotpSetup",
             "confirmTotpSetup", "includeYoutube = it", "includeSpotify = it", "useShuffledKeypad", "sharedPinInput",
             "shuffledDigits", "expandedRuleApps = !", "setPrimaryClip", "shareTokenLink", "showTechDiagnostics = !",

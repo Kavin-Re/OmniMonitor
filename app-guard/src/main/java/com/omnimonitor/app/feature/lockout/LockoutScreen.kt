@@ -77,6 +77,7 @@ import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.qr.QrScannerDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -203,10 +204,12 @@ fun LockoutRoute(
     var showQrScanner by remember { mutableStateOf(false) }
     var autoSetChildAfterScan by remember { mutableStateOf(false) }
     var scannedChildRequest by remember { mutableStateOf<SignedChildRequest?>(null) }
-    var liveA11yEnabled by remember { mutableStateOf(UrlBarGamingWatcher.isServiceEnabled(context)) }
-    var liveUsageGranted by remember(usageAccessGranted) {
-        mutableStateOf(usageAccessGranted || com.omnimonitor.app.core.PermissionChecker.hasUsageStatsPermission(context))
-    }
+    var access by remember(usageAccessGranted) { mutableStateOf(LiveAccess.read(context)) }
+    val liveA11yEnabled = access.watcher
+    val liveUsageGranted = access.usage
+    val ignoringBatteryOpt = access.unrestrictedBattery
+    val canDrawOverlays = access.overlay
+    val isOwner = access.deviceOwner
     var attemptedA11yEnable by remember { mutableStateOf(false) }
     var showA11yPrePrompt by remember { mutableStateOf(false) }
     var useShuffledKeypad by remember { mutableStateOf(false) }
@@ -217,6 +220,14 @@ fun LockoutRoute(
     }
     var showTechDiagnostics by remember { mutableStateOf(!isFocusFirstMode) }
 
+    /** Some makers leave out a settings page. The main page always exists. */
+    fun openSettings(intent: Intent) {
+        runCatching { context.startActivity(intent) }.onFailure {
+            runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            statusMessage = "This phone has no direct page for that. Search for it in Settings."
+        }
+    }
+
     LaunchedEffect(secretsVisible) {
         if (!secretsVisible) {
             generatedCommandToken = null
@@ -225,10 +236,8 @@ fun LockoutRoute(
     }
 
     suspend fun refreshState() {
-        val a11yNow = UrlBarGamingWatcher.isServiceEnabled(context)
-        val usageNow = com.omnimonitor.app.core.PermissionChecker.hasUsageStatsPermission(context)
-        liveA11yEnabled = a11yNow
-        liveUsageGranted = usageNow
+        val accessNow = LiveAccess.read(context)
+        access = accessNow
         withContext(Dispatchers.IO) {
             val defaultRule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
             discoveredGames = GameLockoutCoordinator.discoverInstalledGames(context, defaultRule.ruleId)
@@ -241,8 +250,8 @@ fun LockoutRoute(
             val a11yExpected = ParentCommandEngine.hasLocalParentPin(context) || defaultRule.enabled || SelfProtection.isGuarding(context)
             healthStatus = ProtectionHealthMonitor.evaluate(
                 context = context,
-                usageAccessGranted = usageNow,
-                accessibilityWatcherEnabled = a11yNow,
+                usageAccessGranted = accessNow.usage,
+                accessibilityWatcherEnabled = accessNow.watcher,
                 accessibilityExpected = a11yExpected,
                 heartbeatAgeMs = ProtectionHeartbeat.ageMs()
             )
@@ -288,7 +297,6 @@ fun LockoutRoute(
         refreshState()
     }
 
-    val pmPower = remember { context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager }
     var resumeTick by remember { mutableIntStateOf(0) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -301,12 +309,16 @@ fun LockoutRoute(
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
-    val ignoringBatteryOpt = remember(selectedTab, resumeTick) {
-        pmPower?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+    // Android sends no event when a permission changes. In split screen, or with a service that starts a moment after
+    // the return from Settings, this screen does not resume again either.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                kotlinx.coroutines.delay(LiveAccess.RECHECK_MS)
+                if (LiveAccess.read(context) != access) refreshState()
+            }
+        }
     }
-    val canDrawOverlays = remember(selectedTab, resumeTick) { Settings.canDrawOverlays(context) }
-
-    val isOwner = remember(selectedTab) { DeviceOwnerEnforcer.isDeviceOwner(context) }
     val effectiveRole = if (isOwner && !sharedOnly) DeviceRole.CHILD_MANAGED else deviceRole
     val isChildLocked = ChildModePolicy.isChildRestricted(effectiveRole, isOwner)
 
@@ -484,6 +496,8 @@ fun LockoutRoute(
                             "Usage Access and Browser/App Watcher are off. Focus Guard needs them to count time and catch browser YouTube."
                         } else if (!liveUsageGranted) {
                             "Usage Access was turned off — re-enable it so Focus Guard can track daily time."
+                        } else if (UrlBarGamingWatcher.isServiceEnabled(context)) {
+                            "Browser/App Watcher is switched on, but this phone stopped it. In Accessibility settings, turn it off and on again."
                         } else if (attemptedA11yEnable) {
                             "Android 13–16 Restricted Settings guide: 1. Open App Info → 2. Tap ⋮ (top-right) → 3. Tap Allow restricted settings, then tap Enable Watcher."
                         } else {
@@ -577,12 +591,12 @@ fun LockoutRoute(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedButton(onClick = {
                                 when {
-                                    !liveUsageGranted -> context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    !canDrawOverlays -> context.startActivity(
+                                    !liveUsageGranted -> openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    !canDrawOverlays -> openSettings(
                                         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
                                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     )
-                                    !ignoringBatteryOpt -> context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    !ignoringBatteryOpt -> openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                     !liveServiceRunning -> {
                                         GameLockoutCoordinator.startEnforcementService(context)
                                         statusMessage = "Live guard started."
@@ -605,12 +619,12 @@ fun LockoutRoute(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (!liveUsageGranted) {
                                     OutlinedButton(onClick = {
-                                        context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                     }) { Text("Usage Access") }
                                 }
                                 if (!canDrawOverlays) {
                                     Button(onClick = {
-                                        context.startActivity(
+                                        openSettings(
                                             Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
                                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                         )
@@ -627,11 +641,11 @@ fun LockoutRoute(
                                 OutlinedButton(onClick = {
                                     val appInfo = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
                                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    context.startActivity(appInfo)
+                                    openSettings(appInfo)
                                 }) { Text("App Info") }
                                 if (!ignoringBatteryOpt) {
                                     OutlinedButton(onClick = {
-                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                     }) { Text("Unrestricted Battery") }
                                 }
                             }
@@ -1397,7 +1411,7 @@ fun LockoutRoute(
                     SelfProtectionCard(
                         gate = gate,
                         dao = dao,
-                        refreshKey = Triple(resumeTick, totpConfig, noUnlockNeeded),
+                        refreshKey = listOf(resumeTick, access, totpConfig, noUnlockNeeded),
                         onMessage = { statusMessage = it },
                         onChanged = {
                             deviceRole = ParentCommandEngine.getRole(context)

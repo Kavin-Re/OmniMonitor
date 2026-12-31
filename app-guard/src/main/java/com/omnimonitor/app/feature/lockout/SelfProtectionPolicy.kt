@@ -58,6 +58,9 @@ object SelfProtectionPolicy {
     const val SYSTEM = "android"
     const val SETTINGS = "com.android.settings"
 
+    /** One UI keeps the accessibility pages, with the switch of each service, in an app of their own. */
+    const val SAMSUNG_ACCESSIBILITY = "com.samsung.accessibility"
+
     val INSTALLERS = setOf(
         "com.android.packageinstaller", "com.google.android.packageinstaller",
         "com.samsung.android.packageinstaller", "com.miui.packageinstaller"
@@ -67,12 +70,12 @@ object SelfProtectionPolicy {
     val LAUNCHERS_WITH_DIALOG = setOf("com.sec.android.app.launcher", "com.miui.home")
 
     val SETTINGS_APPS = setOf(
-        SETTINGS, "com.miui.securitycenter", "com.oplus.safecenter", "com.coloros.safecenter", "com.samsung.android.lool"
+        SETTINGS, SAMSUNG_ACCESSIBILITY, "com.miui.securitycenter", "com.oplus.safecenter", "com.coloros.safecenter", "com.samsung.android.lool"
     )
 
     val WATCHED = INSTALLERS + LAUNCHERS_WITH_DIALOG + SETTINGS_APPS + SYSTEM
 
-    private val APP_INFO_CLASSES = listOf("InstalledAppDetails", "AppInfoDashboard")
+    private val APP_INFO_CLASSES = listOf("InstalledAppDetails", "AppInfoDashboard", "ApplicationsDetailsActivity")
     private val APP_INFO_BUTTON_IDS = setOf("force_stop_button", "uninstall_button", "left_button", "right_button", "button3")
 
     fun surfaceOf(page: SystemPage, own: OwnLabels, terms: SystemTerms, held: HeldAccess): GuardSurface? = when (page.packageName) {

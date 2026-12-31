@@ -170,6 +170,10 @@ object AccessibilityKeeper {
     private const val PREFS = "omni_self_protection"
     private const val KEY_WAS_ON = "watcher_was_on"
     private const val MAX_PER_HOUR = 5
+    private const val START_TIME_MS = 10_000L
+
+    /** Since when the service is switched on without running. */
+    private var idleSinceMs: Long? = null
 
     private val attempts = ArrayDeque<Long>()
 
@@ -199,19 +203,35 @@ object AccessibilityKeeper {
 
     /** Returns true when the service was turned on again. Gives up for an hour if Android keeps turning it off. */
     @Synchronized
-    fun restoreIfStopped(context: Context, nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+    fun restoreIfStopped(
+        context: Context,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+        isWorking: Boolean = UrlBarGamingWatcher.isWorking(context)
+    ): Boolean {
         if (!SelfProtection.mustBlock(context) || !wasOn(context) || !canRestore(context)) return false
         val component = ComponentName(context, UrlBarGamingWatcherService::class.java)
         val resolver = context.contentResolver
         val listed = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
             .split(':').filter { it.isNotBlank() && it != "null" }
         val masterOn = Settings.Secure.getInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
-        if (masterOn && listed.any { ComponentName.unflattenFromString(it) == component }) return false
+        val isListed = masterOn && listed.any { ComponentName.unflattenFromString(it) == component }
+        if (!isListed || isWorking) idleSinceMs = null
+        if (isListed) {
+            if (isWorking) return false
+            // Android needs a moment to start a service that was just switched on.
+            val since = idleSinceMs ?: nowElapsedMs.also { idleSinceMs = it }
+            if (nowElapsedMs - since < START_TIME_MS) return false
+        }
         while (attempts.isNotEmpty() && nowElapsedMs - attempts.first() >= 60 * 60_000L) attempts.removeFirst()
-        if (attempts.size >= MAX_PER_HOUR) return false
+        // Android starts a crashed service again only after its switch went off and on. The next tick turns it on.
+        if (attempts.size >= if (isListed) MAX_PER_HOUR - 1 else MAX_PER_HOUR) return false
         attempts += nowElapsedMs
         return runCatching {
             val others = listed.filter { ComponentName.unflattenFromString(it) != component }
+            if (isListed) {
+                Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others.joinToString(":"))
+                return@runCatching
+            }
             Settings.Secure.putString(
                 resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, (others + component.flattenToString()).joinToString(":")
             )
@@ -219,5 +239,8 @@ object AccessibilityKeeper {
         }.isSuccess
     }
 
-    internal fun resetForTest() = attempts.clear()
+    internal fun resetForTest() {
+        attempts.clear()
+        idleSinceMs = null
+    }
 }

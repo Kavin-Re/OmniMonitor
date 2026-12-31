@@ -59,7 +59,7 @@ data class SelfProtectionState(
         suspend fun read(context: Context, dao: LockDao) = SelfProtectionState(
             enabled = SelfProtection.isEnabled(context),
             adminActive = SelfProtection.isAdminActive(context),
-            watcherOn = UrlBarGamingWatcher.isServiceEnabled(context),
+            watcherOn = UrlBarGamingWatcher.isWorking(context),
             deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(context),
             hardened = DeviceOwnerEnforcer.isHardened(context),
             canRestoreWatcher = AccessibilityKeeper.canRestore(context),
@@ -287,7 +287,7 @@ internal suspend fun switchProtection(context: Context, dao: LockDao, on: Boolea
     SelfProtection.reconcile(context, dao)
     return when {
         DeviceOwnerEnforcer.isHardened(context) -> "Protected. OmniGuard cannot be uninstalled."
-        SelfProtection.isAdminActive(context) && UrlBarGamingWatcher.isServiceEnabled(context) -> "Protected by your PIN."
+        SelfProtection.isAdminActive(context) && UrlBarGamingWatcher.isWorking(context) -> "Protected by your PIN."
         else -> "Protection is on. Finish the steps below."
     }
 }

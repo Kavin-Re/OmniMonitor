@@ -74,6 +74,33 @@ object GameLockoutCoordinator {
 
     @Volatile
     private var lastTickElapsedMs: Long = 0L
+    private var lastTickUptimeMs: Long = 0L
+    private var lastTickCounted = true
+
+    @Volatile
+    private var screenOffAtElapsedMs: Long = 0L
+
+    /** The phone may sleep before the next tick, so the end of use is remembered here. */
+    fun onScreenOff(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        screenOffAtElapsedMs = nowElapsedMs
+    }
+
+    /**
+     * How much of the time since the last tick was use. [lastCounted]: the screen was on and unlocked at that tick.
+     * Sleep never counts, and nothing counts between the screen going off and the first look after it.
+     */
+    internal fun usedSinceLastTick(
+        elapsedMs: Long, awakeMs: Long, lastCounted: Boolean, screenOffAfterMs: Long?, limitedAppWasVisible: Boolean
+    ): Long {
+        val used = when {
+            screenOffAfterMs != null -> screenOffAfterMs
+            !lastCounted -> elapsedMs.coerceAtMost(FAST_TICK_MS)
+            else -> elapsedMs
+        }
+        return used.coerceAtMost(awakeMs).coerceIn(0L, 60_000L)
+            // Nothing limited was open at the last tick, so an app open now was opened just before this one.
+            .let { if (limitedAppWasVisible) it else it.coerceAtMost(FAST_TICK_MS) }
+    }
 
     private val sentWarnings = mutableSetOf<String>()
     private var foregroundCursor = ForegroundEventCursor()
@@ -614,12 +641,18 @@ object GameLockoutCoordinator {
         }
 
         val nowElapsed = SystemClock.elapsedRealtime()
+        val nowUptime = SystemClock.uptimeMillis()
         val deltaMs = if (lastTickElapsedMs in 1 until nowElapsed) {
-            (nowElapsed - lastTickElapsedMs).coerceAtMost(60_000L)
-                // Nothing limited was open at the last tick, so an app open now was opened just before this one.
-                .let { if (limitedAppVisible) it else it.coerceAtMost(FAST_TICK_MS) }
+            usedSinceLastTick(
+                elapsedMs = nowElapsed - lastTickElapsedMs,
+                awakeMs = nowUptime - lastTickUptimeMs,
+                lastCounted = lastTickCounted,
+                screenOffAfterMs = (screenOffAtElapsedMs - lastTickElapsedMs).takeIf { it > 0L && lastTickCounted },
+                limitedAppWasVisible = limitedAppVisible
+            )
         } else 0L
         lastTickElapsedMs = nowElapsed
+        lastTickUptimeMs = nowUptime
 
         val nowUtc = TrustedTimeClock.now(context = context, elapsedRealtimeMs = nowElapsed).trustedUtcMs
         runCatching { GuestVisitManager.isGuestVisitActive(context, dao, nowUtc, nowElapsed) }
@@ -628,6 +661,7 @@ object GameLockoutCoordinator {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         val isInteractive = pmPower?.isInteractive ?: true
         val isKeyguardLocked = km?.isKeyguardLocked ?: false
+        lastTickCounted = isInteractive && !isKeyguardLocked
         val interruptionFilter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
         val (foregroundPkg, rawMultiWindowPkgs) = queryVisiblePackages(context, nowUtc)
@@ -660,7 +694,7 @@ object GameLockoutCoordinator {
         val rulesLockedThisTick = mutableSetOf<String>()
         var burstThisTick: Boolean? = null // One opening counts once, also for an app in several rules.
         val enforcedThisTick = mutableMapOf<String, String>()
-        val canShowChooser = Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isServiceEnabled(context)
+        val canShowChooser = Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isWorking(context)
         val adultSessionTarget = SharedAppSessionManager.getActiveAdultSession(context, nowElapsed)
             ?.let { SharedAppSessionManager.canonicalTargetKey(it.targetKey) }
 
@@ -798,7 +832,7 @@ object GameLockoutCoordinator {
                     SharedGateDecision.SHOW_CHOOSER_LOCKED_AT_ZERO -> {
                         val remMin = (remainingMsForShared / 60_000L).toInt().coerceAtLeast(0)
                         val zeroBudget = isScheduledLock || remainingMsForShared <= 0L
-                        if (!drillModeEnabled && (Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isServiceEnabled(context))) {
+                        if (!drillModeEnabled && (Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isWorking(context))) {
                             val reasonText = when {
                                 isScheduledLock -> "Night Quiet / Study active — Adult Session (Quick PIN) available"
                                 zeroBudget -> "Daily budget reached — Adult Session (Quick PIN) available"
@@ -1011,6 +1045,8 @@ object GameLockoutCoordinator {
     internal fun resetReconcilerForTest() {
         reconciler = null
         lastTickElapsedMs = 0L
+        lastTickCounted = true
+        screenOffAtElapsedMs = 0L
         foregroundCursor = ForegroundEventCursor()
         openedPkg = null
         lastObservedForegroundPkg = null
@@ -1346,6 +1382,7 @@ object GameLockoutCoordinator {
                 trustedNowMs = nowUtc,
                 elapsedMs = SystemClock.elapsedRealtime()
             ) { start, end -> readTransitions(usm, start, end) }
+            UrlBarGamingWatcherService.instance?.refreshVisiblePackages()
             state.latest to state.visible + UrlBarGamingWatcher.interactiveWindowPackages
         }.getOrDefault(null to emptySet())
     }

@@ -88,7 +88,8 @@ object ChildModePolicy {
     private val PACKAGE_INSTALLER_PACKAGES = setOf(
         "com.android.packageinstaller",
         "com.google.android.packageinstaller",
-        "com.samsung.android.packageinstaller"
+        "com.samsung.android.packageinstaller",
+        "com.miui.packageinstaller"
     )
 
     /** On a shared phone Device Owner only protects the app: the owner is an adult who uses the phone too. */
@@ -146,6 +147,7 @@ object ChildModePolicy {
                 )
         }
         if (packageName != "com.android.settings" &&
+            packageName != SelfProtectionPolicy.SAMSUNG_ACCESSIBILITY &&
             packageName != "com.miui.securitycenter" &&
             packageName != "com.miui.apppredict" &&
             packageName != "com.oplus.safecenter" &&
