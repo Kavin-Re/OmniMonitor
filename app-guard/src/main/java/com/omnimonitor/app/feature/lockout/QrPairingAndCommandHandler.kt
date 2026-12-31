@@ -195,7 +195,7 @@ object QrPairingAndCommandHandler {
                 context = context,
                 tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
                 dedupKey = "peer_gap_${gap.toUtc}",
-                title = "The paired phone was not protected",
+                title = if (gap.webFilterOnly) "The web filter is off on the paired phone" else "The paired phone was not protected",
                 body = gap.describe() + ".",
                 targetRoute = "lockout"
             )

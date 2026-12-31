@@ -92,6 +92,7 @@ import com.omnimonitor.app.telemetry.forensics.ElfAlignmentReport
 import com.omnimonitor.app.telemetry.forensics.ExitReasonEntry
 import com.omnimonitor.app.telemetry.forensics.ForensicsTools
 import com.omnimonitor.app.telemetry.privacy.PrivacyAuditor
+import com.omnimonitor.app.ui.components.VpnSlotDialog
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.HeroMetricCard
 import com.omnimonitor.app.ui.components.KeyValueRow
@@ -1153,28 +1154,18 @@ fun SentinelHomeScreen() {
             )
         }
         if (showVpnConflictDialog) {
-            AlertDialog(
-                onDismissRequest = { showVpnConflictDialog = false },
-                title = { Text("Use Android's 1 VPN slot?") },
-                text = {
-                    Text("Android allows only one active VPN at a time. Turning on ATIS Local DNS Filter will pause or disconnect any other VPN (such as Tailscale, ProtonVPN, or AdGuard) until you turn this off.")
+            VpnSlotDialog(
+                filterName = "the ATIS Local DNS Filter",
+                onConfirm = {
+                    val prep = VpnService.prepare(context)
+                    if (prep != null) {
+                        vpnLauncher.launch(prep)
+                    } else {
+                        LocalFirewallVpnService.setDnsSinkholeMode(context, true)
+                        context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
+                    }
                 },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            showVpnConflictDialog = false
-                            val prep = VpnService.prepare(context)
-                            if (prep != null) vpnLauncher.launch(prep)
-                            else {
-                                LocalFirewallVpnService.setDnsSinkholeMode(context, true)
-                                context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
-                            }
-                        }
-                    ) { Text("Turn On Filter") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showVpnConflictDialog = false }) { Text("Cancel") }
-                }
+                onDismiss = { showVpnConflictDialog = false }
             )
         }
     }

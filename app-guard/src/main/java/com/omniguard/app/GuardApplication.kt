@@ -7,6 +7,7 @@ import com.omnimonitor.app.core.notifications.OmniNotificationRouter
 import com.omnimonitor.app.core.resilience.SelfCrashGuard
 import com.omnimonitor.app.feature.lockout.TimeRequestActionReceiver
 import com.omnimonitor.app.feature.lockout.TrustedTimeClock
+import com.omnimonitor.app.feature.lockout.WebFilterWatch
 import com.omnimonitor.app.feature.lockout.WebGameBlocking
 
 class GuardApplication : Application() {
@@ -15,6 +16,7 @@ class GuardApplication : Application() {
         SelfCrashGuard.install(this)
         TrustedTimeClock.install(this)
         WebGameBlocking.install(this)
+        WebFilterWatch.install()
         OmniNotificationRouter.launchIntentFactory = { ctx, targetRoute ->
             Intent(ctx, GuardMainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

@@ -129,13 +129,14 @@ class ConsoleGateTest {
         val harmless = listOf(
             "context.startActivity(", "openSettings(", "openOemAutostartOrBatterySettings(context)", "GameLockoutCoordinator.startEnforcementService(context)",
             "ParentModeManager.endNow(", "showA11yPrePrompt", "OwnerSession.clear()", "markRecoveryCodesSaved", "cancelTotpSetup",
-            "confirmTotpSetup", "includeYoutube = it", "includeSpotify = it", "useShuffledKeypad", "sharedPinInput",
+            "confirmTotpSetup", "includeYoutube = it", "includeSpotify = it", "useShuffledKeypad", "newPin.",
             "shuffledDigits", "expandedRuleApps = !", "setPrimaryClip", "shareTokenLink", "showTechDiagnostics = !",
-            "showAdbSheet = !", "showComputerSetup = !", "adminRequest.launch(", "copy(\"", "confirmRemoval = false }", "confirmChildSwitch = false }", "showMoreControls = !", "usageOpen = ", "allowNotifications()", "pinWidget()", "applySignedParentCommand"
+            "showAdbSheet = !", "showComputerSetup = !", "adminRequest.launch(", "copy(\"", "confirmRemoval = false }", "confirmChildSwitch = false }", "showMoreControls = !", "usageOpen = ", "selectedTab = 3", "fixWebFilter()", "allowNotifications()", "pinWidget()", "applySignedParentCommand"
         )
         val folder = File("src/main/java/com/omnimonitor/app/feature/lockout")
         val source = File(folder, "LockoutScreen.kt").readText().substringBefore("fun LockoutScreen(") +
-            File(folder, "SelfProtectionCard.kt").readText() + File(folder, "AppUpdateCard.kt").readText()
+            File(folder, "SelfProtectionCard.kt").readText() + File(folder, "AppUpdateCard.kt").readText() +
+            File(folder, "BackupCard.kt").readText()
         val ungated = Regex("(onClick|onCheckedChange) = \\{").findAll(source).map { match ->
             var depth = 0
             var end = match.range.last

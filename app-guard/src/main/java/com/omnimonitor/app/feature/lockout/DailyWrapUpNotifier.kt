@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omnimonitor.app.core.notifications.NotificationAccess
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent

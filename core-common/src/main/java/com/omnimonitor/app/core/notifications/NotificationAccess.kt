@@ -1,4 +1,4 @@
-package com.omnimonitor.app.feature.lockout
+package com.omnimonitor.app.core.notifications
 
 import android.Manifest
 import android.app.Activity

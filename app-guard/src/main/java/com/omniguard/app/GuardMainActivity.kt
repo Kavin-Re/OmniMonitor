@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,23 +11,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,9 +32,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -56,27 +43,24 @@ import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.feature.lockout.ChildModePolicy
 import com.omnimonitor.app.feature.lockout.ChildMySpaceScreen
 import com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer
-import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.FirstRunSetupScreen
+import com.omnimonitor.app.feature.lockout.GuardBackup
 import com.omnimonitor.app.feature.lockout.LockoutRoute
 import com.omnimonitor.app.feature.lockout.ParentCommandEngine
 import com.omnimonitor.app.feature.lockout.QrFamilyOutcome
 import com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
-import com.omnimonitor.app.feature.lockout.SwitchRow
 import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.omnimonitor.app.feature.lockout.OwnerAuth
 import com.omnimonitor.app.feature.lockout.OwnerSession
-import com.omnimonitor.app.feature.lockout.OwnerSetupSecrets
 import com.omnimonitor.app.feature.lockout.OwnerWindow
 import com.omnimonitor.app.feature.lockout.SelfProtection
+import com.omnimonitor.app.feature.lockout.WebFilterWatch
 import com.omnimonitor.app.feature.lockout.rememberOwnerSessionSeconds
-import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.theme.OmniMonitorTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class GuardMainActivity : ComponentActivity() {
     private var deepLinkStatus by mutableStateOf<String?>(null)
@@ -85,6 +69,18 @@ class GuardMainActivity : ComponentActivity() {
     private var navigationRequestState by mutableIntStateOf(0)
     private val deviceAdminRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         OwnerSession.onPickerResult()
+    }
+
+    private val vpnRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        OwnerSession.onPickerResult()
+        if (it.resultCode == RESULT_OK) WebFilterWatch.start(this)
+    }
+
+    /** Turning protection on needs no PIN, also on a child's phone. */
+    private fun turnWebFilterOnAgain() {
+        val question = WebFilterWatch.turnOnAgain(this) ?: return
+        OwnerSession.keepThroughPicker()
+        runCatching { vpnRequest.launch(question) }.onFailure { OwnerSession.onPickerResult() }
     }
 
     private fun askForDeviceAdminIfProtected() {
@@ -136,13 +132,17 @@ class GuardMainActivity : ComponentActivity() {
                     }
                     var showSharedSetup by rememberSaveable {
                         mutableStateOf(
-                            !isChildRestricted &&
-                                !SharedAppSessionManager.isSharedModeActive(this@GuardMainActivity) &&
-                                !ParentCommandEngine.hasLocalParentPin(this@GuardMainActivity)
+                            !isChildRestricted && (
+                                GuardBackup.isWaitingForPin(this@GuardMainActivity) ||
+                                    !SharedAppSessionManager.isSharedModeActive(this@GuardMainActivity) &&
+                                    !ParentCommandEngine.hasLocalParentPin(this@GuardMainActivity)
+                                )
                         )
                     }
                     // The widget and the wrap-up lead to the usage view, not to a setup that was never finished.
-                    LaunchedEffect(navigationRequestState) { if (openUsageState) showSharedSetup = false }
+                    LaunchedEffect(navigationRequestState) {
+                        if (openUsageState && !GuardBackup.isWaitingForPin(this@GuardMainActivity)) showSharedSetup = false
+                    }
                     Column(modifier = Modifier.fillMaxSize()) {
                         deepLinkStatus?.let { msg ->
                             Card(
@@ -177,144 +177,14 @@ class GuardMainActivity : ComponentActivity() {
                             navigationRequest = navigationRequestState
                         )
                     } else if (showSharedSetup) {
-                        var quickPin by remember { mutableStateOf("") }
-                        var includeYoutube by remember { mutableStateOf(true) }
-                        var includeSpotify by remember { mutableStateOf(true) }
-                        var limitMins by remember { mutableIntStateOf(60) }
-                        var protectItself by remember { mutableStateOf(true) }
-                        var setupMsg by remember { mutableStateOf<String?>(null) }
-                        val createdRecoveryCodes by OwnerSetupSecrets.recoveryCodes.collectAsState()
-                        val hasRoot = remember { RootShellExecutor.hasSuBinary() }
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .imePadding()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text("OmniGuard • Shared Phone Setup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(6.dp))
-                            if (createdRecoveryCodes.isNotEmpty() && !ownerUnlocked) {
-                                // The app was left with codes on screen. The console asks for the PIN before showing them.
-                                LaunchedEffect(Unit) { showSharedSetup = false }
-                            } else if (createdRecoveryCodes.isNotEmpty()) {
-                                Text(
-                                    "Save these emergency recovery codes (each can unlock once if PIN is forgotten):",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                GroupedSection(title = "Emergency Recovery Codes") {
-                                    Text(
-                                        createdRecoveryCodes.joinToString("  •  "),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                Spacer(Modifier.height(12.dp))
-                                Button(
-                                    onClick = {
-                                        OwnerSetupSecrets.markRecoveryCodesSaved()
-                                        showSharedSetup = false
-                                        askForDeviceAdminIfProtected()
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("Saved — Open OmniGuard") }
-                            } else {
-                            Text(
-                                "Set a PIN. Games and videos follow a daily limit, and your PIN pauses the limits until the phone locks.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(16.dp))
-                            GroupedSection(title = "Shared Phone Defaults") {
-                                OutlinedTextField(
-                                    value = quickPin,
-                                    onValueChange = { quickPin = it.filter(Char::isDigit).take(8) },
-                                    label = { Text("4–8 Digit Quick PIN") },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                SwitchRow(checked = includeYoutube, onCheckedChange = { includeYoutube = it }) {
-                                    Text("Include YouTube (App + Browser)")
-                                }
-                                SwitchRow(checked = includeSpotify, onCheckedChange = { includeSpotify = it }) {
-                                    Text("Include Spotify")
-                                }
-                                SwitchRow(checked = protectItself, onCheckedChange = { protectItself = it }) {
-                                    Text("Ask for the PIN before OmniGuard can be removed")
-                                }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(30, 60, 90).forEach { m ->
-                                        if (limitMins == m) {
-                                            Button(onClick = {}, modifier = Modifier.weight(1f)) { Text("${m}m") }
-                                        } else {
-                                            OutlinedButton(onClick = { limitMins = m }, modifier = Modifier.weight(1f)) { Text("${m}m") }
-                                        }
-                                    }
-                                }
-                                Button(
-                                    onClick = {
-                                        if (quickPin.length < 4) {
-                                            setupMsg = "Enter at least 4 digits for Quick PIN."
-                                            return@Button
-                                        }
-                                        scope.launch {
-                                            val dao = AppDatabase.getInstance(this@GuardMainActivity).lockDao()
-                                            // This screen also opens when an authenticator lock exists but no PIN does.
-                                            val allowed = withContext(Dispatchers.IO) {
-                                                OwnerAuth.isAuthorized(this@GuardMainActivity, dao)
-                                            }
-                                            if (!allowed) {
-                                                setupMsg = "This phone already has a lock. Open the full console and unlock it there first."
-                                                return@launch
-                                            }
-                                            withContext(Dispatchers.IO) {
-                                                ParentCommandEngine.setLocalParentPin(this@GuardMainActivity, quickPin)
-                                                GameLockoutCoordinator.activateSharedDeviceDefaults(
-                                                    this@GuardMainActivity,
-                                                    includeSpotify = includeSpotify,
-                                                    includeYoutube = includeYoutube
-                                                )
-                                                dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)?.let { rule ->
-                                                    dao.upsertRule(rule.copy(dailyBudgetMs = limitMins * 60_000L, updatedAtUtc = System.currentTimeMillis()))
-                                                }
-                                                if (hasRoot) {
-                                                    val report = RootShellExecutor.bootstrapSharedPhonePermissions(this@GuardMainActivity)
-                                                    withContext(Dispatchers.Main) {
-                                                        Toast.makeText(this@GuardMainActivity, report, Toast.LENGTH_LONG).show()
-                                                    }
-                                                }
-                                                OwnerSession.open()
-                                                OwnerSetupSecrets.ensureRecoveryCodes(dao)
-                                                if (protectItself) {
-                                                    SelfProtection.setEnabled(this@GuardMainActivity, true)
-                                                    SelfProtection.reconcile(this@GuardMainActivity, dao)
-                                                }
-                                            }
-                                            if (OwnerSetupSecrets.recoveryCodes.value.isEmpty()) {
-                                                showSharedSetup = false
-                                                askForDeviceAdminIfProtected()
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(if (hasRoot) "Enable Shared Phone + Root Guard" else "Enable Shared Phone Mode")
-                                }
-                                setupMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            TextButton(
-                                onClick = { showSharedSetup = false },
-                                modifier = Modifier.align(Alignment.End)
-                            ) { Text("Open Full Guard Console") }
-                            }
-                        }
+                        FirstRunSetupScreen(
+                            ownerUnlocked = ownerUnlocked,
+                            onFinished = {
+                                showSharedSetup = false
+                                askForDeviceAdminIfProtected()
+                            },
+                            onOpenConsole = { showSharedSetup = false }
+                        )
                     } else {
                         LockoutRoute(
                             usageAccessGranted = usageAccessGranted,
@@ -369,6 +239,10 @@ class GuardMainActivity : ComponentActivity() {
         }
         when (target) {
             "lockout", "overview", ROUTE_USAGE -> initialTabIndexState = 0
+            WebFilterWatch.ROUTE -> {
+                initialTabIndexState = 0
+                turnWebFilterOnAgain()
+            }
             "apps", "games" -> initialTabIndexState = 1
             "rules" -> initialTabIndexState = 2
             "guard" -> initialTabIndexState = 3

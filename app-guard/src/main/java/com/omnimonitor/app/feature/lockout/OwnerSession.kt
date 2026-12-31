@@ -72,6 +72,15 @@ object OwnerSetupSecrets {
     private val _recoveryCodes = MutableStateFlow<List<String>>(emptyList())
     val recoveryCodes: StateFlow<List<String>> = _recoveryCodes.asStateFlow()
 
+    private val _recoveryCodesKept = MutableStateFlow(false)
+
+    /** True once the owner copied or saved the codes, or typed one of them. Only then may they go away. */
+    val recoveryCodesKept: StateFlow<Boolean> = _recoveryCodesKept.asStateFlow()
+
+    fun markRecoveryCodesKept() {
+        _recoveryCodesKept.value = true
+    }
+
     fun beginTotpSetup(): String =
         TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20)).also { _pendingTotpSecret.value = it }
 
@@ -118,11 +127,13 @@ object OwnerSetupSecrets {
         val (plain, entities) = TotpEngine.generateRecoveryCodes(6)
         dao.clearRecoveryCodes()
         dao.insertRecoveryCodes(entities)
+        _recoveryCodesKept.value = false
         _recoveryCodes.value = plain
     }
 
     fun markRecoveryCodesSaved() {
         _recoveryCodes.value = emptyList()
+        _recoveryCodesKept.value = false
     }
 }
 

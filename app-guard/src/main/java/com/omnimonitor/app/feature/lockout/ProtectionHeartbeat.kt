@@ -11,11 +11,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-data class ProtectionGap(val fromUtc: Long, val toUtc: Long) {
+/** [webFilterOnly]: apps were still limited, but web games and videos inside other apps were not. */
+data class ProtectionGap(val fromUtc: Long, val toUtc: Long, val webFilterOnly: Boolean = false) {
     fun describe(zone: ZoneId = ZoneId.systemDefault()): String {
         val time = DateTimeFormatter.ofPattern("HH:mm").withZone(zone)
         val day = DateTimeFormatter.ofPattern("d MMM ").withZone(zone)
         val from = Instant.ofEpochMilli(fromUtc)
+        if (webFilterOnly) return "The web filter was turned off on ${day.format(from)}at ${time.format(from)}"
         val to = Instant.ofEpochMilli(toUtc)
         val endDay = if (day.format(from) == day.format(to)) "" else day.format(to)
         return "Protection was off from ${day.format(from)}${time.format(from)} to $endDay${time.format(to)}"
@@ -72,6 +74,11 @@ object ProtectionHeartbeat {
             body = gap.describe() + ". Check its battery settings.",
             targetRoute = "lockout"
         )
+        tellParent(context, gap)
+    }
+
+    /** Only a child's phone has a parent to tell. */
+    suspend fun tellParent(context: Context, gap: ProtectionGap) {
         if (ParentCommandEngine.getRole(context) != DeviceRole.CHILD_MANAGED) return
         val secret = ParentCommandEngine.getPairedSecretBase32(context)?.let(TotpEngine::decodeBase32) ?: return
         FamilyOutbox.enqueue(context, ParentCommandEngine.signProtectionGap(secret, ParentCommandEngine.getPairId(context), gap))

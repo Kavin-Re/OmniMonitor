@@ -111,4 +111,116 @@ class GuardBackupTest {
         assertFalse(GuardBackup.restore(context, backup.inputStream(), pass) { true }.authenticatorMustBeSetUpAgain)
         assertTrue(db.lockDao().getTotpConfig()!!.enabled)
     }
+
+    private fun fullExport() = ByteArrayOutputStream().also { GuardBackup.export(context, it, pass) }.toByteArray()
+
+    private fun choose(on: Boolean) = with(GameLockoutCoordinator) {
+        setSleepWindow(context, if (on) 21 * 60 else 60, if (on) 6 * 60 else 120)
+        setScheduleEnabled(context, "sleep", on)
+        setScheduleEnabled(context, "study", on)
+        setMindfulPauseEnabled(context, on)
+        setCountOnlyYoutubeEnabled(context, on)
+        UrlBarGamingWatcher.setShortsBlockingEnabled(context, on)
+        DailyWrapUpNotifier.setEnabled(context, !on)
+        GameLaunchPromptManager.setEnabled(context, !on)
+        SharedAppSessionManager.setSharedModeEnabled(context, on)
+    }
+
+    private fun webBlocking() = context.getSharedPreferences("omni_firewall_config", Context.MODE_PRIVATE).getBoolean("gaming_pack", false)
+
+    private fun assertChosen(on: Boolean) {
+        val label = "choices of the ${if (on) "first" else "second"} kind"
+        assertEquals(label, if (on) 21 * 60 else 60, GameLockoutCoordinator.sleepSchedule.startMinuteOfDay)
+        assertEquals(label, on, GameLockoutCoordinator.sleepSchedule.enabled)
+        assertEquals(label, on, GameLockoutCoordinator.studySchedule.enabled)
+        assertEquals(label, on, GameLockoutCoordinator.mindfulPauseEnabled)
+        assertEquals(label, on, GameLockoutCoordinator.isCountOnlyYoutubeEnabled(context))
+        assertEquals(label, on, UrlBarGamingWatcher.loadShortsBlockingPref(context))
+        assertEquals(label, !on, DailyWrapUpNotifier.isEnabled(context))
+        assertEquals(label, !on, GameLaunchPromptManager.isEnabled(context))
+        assertEquals(label, on, SharedAppSessionManager.isSharedModeActive(context))
+    }
+
+    @Test
+    fun theSwitches_comeBackToo_onANewInstallation() = runBlocking {
+        choose(true)
+        WebGameBlocking.setEnabled(context, true)
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        SelfProtection.setEnabled(context, true)
+        val backup = fullExport()
+
+        // A new installation: other choices, no PIN, no protection.
+        choose(false)
+        WebGameBlocking.setEnabled(context, false)
+        ParentCommandEngine.clearLocalParentPin(context)
+        SelfProtection.setEnabled(context, false)
+        setBudget(10)
+        val notice = GuardBackup.restore(context, backup.inputStream(), pass).notice
+        assertEquals(45, budget())
+        assertChosen(true)
+        assertTrue(webBlocking())
+        assertTrue(notice.restored.any { "Night Quiet (21:00–06:00): on" in it })
+
+        // The PIN is not in the file, and without one protection would lock everybody out.
+        assertTrue(GuardBackup.isWaitingForPin(context))
+        assertFalse(SelfProtection.isEnabled(context))
+        assertFalse(GuardBackup.finishWithNewPin(context, db.lockDao(), "12"))
+        assertTrue(GuardBackup.finishWithNewPin(context, db.lockDao(), "7315"))
+        assertFalse(GuardBackup.isWaitingForPin(context))
+        assertTrue(ParentCommandEngine.verifyLocalParentPin(context, "7315"))
+        assertTrue(SelfProtection.isEnabled(context))
+        assertTrue(GuardBackup.notice(context)!!.steps.isNotEmpty())
+        GuardBackup.dismissNotice(context)
+        assertEquals(null, GuardBackup.notice(context))
+        WebGameBlocking.setEnabled(context, false)
+    }
+
+    @Test
+    fun secretsAndIdentity_areNotInTheFile() {
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        ParentCommandEngine.setPairedSecretBase32(context, "JBSWY3DPEHPK3PXP")
+        ParentCommandEngine.getDeviceTag(context)
+        ParentCommandEngine.nextParentSequence(context)
+        val settings = GuardSettings.toJson(context)
+        assertFalse("omnimonitor_parent_child" in settings.toString())
+        assertFalse("JBSWY3DPEHPK3PXP" in settings.toString())
+    }
+
+    @Test
+    fun aRefusedFile_changesNoSwitch() = runBlocking {
+        choose(true)
+        val good = fullExport()
+        val broken = ByteArrayOutputStream().also { GuardBackup.of(context).export(it, pass, "{not json".toByteArray()) }.toByteArray()
+        choose(false)
+        for ((bytes, secret) in listOf(good to "wrong horse", good.copyOf(good.size / 2) to "correct horse", broken to "correct horse")) {
+            assertThrows(DatabaseBackup.RejectedException::class.java) {
+                runBlocking { GuardBackup.restore(context, bytes.inputStream(), secret.toCharArray()) }
+            }
+            assertChosen(false)
+            assertEquals(null, GuardBackup.notice(context))
+        }
+    }
+
+    @Test
+    fun anOlderFile_isReadable_andSaysThatTheSwitchesAreMissing() = runBlocking {
+        val old = export()
+        choose(true)
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        val notice = GuardBackup.restore(context, old.inputStream(), pass).notice
+        assertChosen(true)
+        assertTrue(notice.steps.any { "older version" in it })
+        assertFalse("this phone still has its PIN", notice.needsPin)
+        assertTrue(ParentCommandEngine.verifyLocalParentPin(context, "4829"))
+    }
+
+    @Test
+    fun wrongKindsOfValues_fallBackToTheDefault() {
+        choose(true)
+        GuardSettings.apply(context, org.json.JSONObject(
+            """{"prefs":{"omnimonitor_lock_state":{"sleep_start_min":99999,"sleep_enabled":"yes"},"omnimonitor_parent_child":{"role":"CHILD_MANAGED"}}}"""
+        ))
+        assertEquals(24 * 60 - 1, GameLockoutCoordinator.sleepSchedule.startMinuteOfDay)
+        assertFalse(GameLockoutCoordinator.sleepSchedule.enabled)
+        assertEquals(DeviceRole.STANDALONE, ParentCommandEngine.getRole(context))
+    }
 }

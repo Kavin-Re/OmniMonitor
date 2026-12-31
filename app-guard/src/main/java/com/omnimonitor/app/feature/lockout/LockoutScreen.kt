@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omnimonitor.app.core.notifications.NotificationAccess
 import com.omniguard.app.PrivilegedShellExecutor
 import com.omniguard.app.RootShellExecutor
 import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
@@ -11,7 +12,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
-import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
@@ -65,6 +65,7 @@ import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.SegmentedPillTabs
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
+import com.omnimonitor.app.ui.components.VpnSlotDialog
 import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
@@ -108,11 +109,19 @@ fun LockoutRoute(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { res ->
         if (res.resultCode == android.app.Activity.RESULT_OK) {
-            val vpnIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
-                action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
-            }
-            androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
+            WebFilterWatch.start(context)
         }
+    }
+    var askForVpnSlot by remember { mutableStateOf(false) }
+    if (askForVpnSlot) {
+        VpnSlotDialog(
+            filterName = "the OmniGuard web filter",
+            onConfirm = {
+                WebGameBlocking.setSinkholeEnabled(context, true)
+                WebFilterWatch.turnOnAgain(context)?.let(vpnPrepareLauncher::launch)
+            },
+            onDismiss = { askForVpnSlot = false }
+        )
     }
     val liveBanner by GameLockoutCoordinator.liveBanner.collectAsState()
     val liveServiceRunning by GuardMonitorService.isRunning.collectAsState()
@@ -151,7 +160,7 @@ fun LockoutRoute(
     val pendingTotpSecret by OwnerSetupSecrets.pendingTotpSecret.collectAsState()
     val recoveryCodesToSave by OwnerSetupSecrets.recoveryCodes.collectAsState()
     var totpConfirmInput by remember { mutableStateOf("") }
-    var sharedPinInput by remember { mutableStateOf("") }
+    val newPin = remember { NewPinState() }
     var manualPkgInput by remember { mutableStateOf("") }
     var gameSearch by remember { mutableStateOf("") }
     var sleepEnabled by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.enabled) }
@@ -160,55 +169,8 @@ fun LockoutRoute(
     var customRuleName by remember { mutableStateOf("") }
     var customRuleMins by remember { mutableStateOf("30") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
-    var backupPassphrase by remember { mutableStateOf("") }
-    val exportBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri: Uri? ->
-        OwnerSession.onPickerResult()
-        if (uri != null && backupPassphrase.length >= 6) {
-            scope.launch(Dispatchers.IO) {
-                val res = runCatching {
-                    val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("The chosen file cannot be written.")
-                    out.use { GuardBackup.of(context).export(it, backupPassphrase.toCharArray()) }
-                    val saved = context.contentResolver.openInputStream(uri) ?: error("The saved file cannot be read back.")
-                    saved.use { GuardBackup.of(context).verify(it, backupPassphrase.toCharArray()) }
-                    "Encrypted backup saved and checked."
-                }.getOrElse { "Backup export failed: ${it.message}" }
-                withContext(Dispatchers.Main) { statusMessage = res }
-            }
-        } else if (uri != null) {
-            statusMessage = "Enter a backup passphrase (6+ chars) first."
-        }
-    }
-    val importBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        OwnerSession.onPickerResult()
-        if (uri != null && backupPassphrase.length >= 6) {
-            scope.launch(Dispatchers.IO) {
-                val res = runCatching {
-                    val input = context.contentResolver.openInputStream(uri) ?: error("The chosen file cannot be read.")
-                    input.use { GuardBackup.restore(context, it, backupPassphrase.toCharArray()) }
-                }
-                withContext(Dispatchers.Main) {
-                    res.onSuccess {
-                        android.widget.Toast.makeText(
-                            context,
-                            if (it.authenticatorMustBeSetUpAgain) {
-                                "Backup restored. Set up the authenticator again in Guard."
-                            } else {
-                                "Backup restored."
-                            },
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
-                        com.omnimonitor.app.core.resilience.ProcessRestarter.restart(context)
-                    }.onFailure { statusMessage = "Nothing was restored: ${it.message}" }
-                }
-            }
-        } else if (uri != null) {
-            statusMessage = "Enter the backup passphrase (6+ chars) first."
-        }
-    }
+    val backup = rememberBackupActions { statusMessage = it }
+    var restoreNotice by remember { mutableStateOf(GuardBackup.notice(context)) }
     var showAdbSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var autoSetChildAfterScan by remember { mutableStateOf(false) }
@@ -260,6 +222,16 @@ fun LockoutRoute(
         }
     }
 
+    /** The owner already chose the filter, so switching it on again needs no PIN. */
+    fun fixWebFilter() {
+        if (firewall.isActive && firewall.bypassedByPrivateDns) {
+            statusMessage = "Open Private DNS there and choose Automatic."
+            openSettings(Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } else {
+            WebFilterWatch.turnOnAgain(context)?.let(vpnPrepareLauncher::launch)
+        }
+    }
+
     fun pinWidget() {
         widgetFeedback = if (GuardWidgetProvider.requestPin(context)) {
             "Confirm in the window of your home screen."
@@ -271,7 +243,7 @@ fun LockoutRoute(
     LaunchedEffect(secretsVisible) {
         if (!secretsVisible) {
             generatedCommandToken = null
-            sharedPinInput = ""
+            newPin.clear()
         }
     }
 
@@ -319,15 +291,7 @@ fun LockoutRoute(
 
     val secureScreen = partnerMode || generatedCommandToken != null || showQrScanner || ownerUnlocked ||
         pendingTotpSecret != null || recoveryCodesToSave.isNotEmpty()
-    DisposableEffect(secureScreen) {
-        val window = (context as? Activity)?.window
-        if (secureScreen) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            if (secureScreen && !com.omnimonitor.app.core.security.AppLockGuard.flagSecureEnabled) {
-                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
-    }
+    SecureWindowEffect(secureScreen)
 
     // Call only from inside gate.require.
     suspend fun applyQuickPreset(minutes: Int, enable: Boolean) {
@@ -543,17 +507,37 @@ fun LockoutRoute(
             item {
                 GroupedSection(title = "Save your recovery codes") {
                     if (secretsVisible) {
-                        Text(
-                            "Each code unlocks once if you lose your PIN or authenticator. They are shown only now.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(recoveryCodesToSave.joinToString("\n"), fontFamily = FontFamily.Monospace)
-                        Button(onClick = { OwnerSetupSecrets.markRecoveryCodesSaved() }) { Text("I Saved Them") }
+                        RecoveryCodesPanel(recoveryCodesToSave, "I Saved Them") { OwnerSetupSecrets.markRecoveryCodesSaved() }
                     } else {
                         Text("New recovery codes are waiting.", style = MaterialTheme.typography.bodySmall)
                         OutlinedButton(onClick = { gate.require("Show new recovery codes") {} }) { Text("Show") }
                     }
+                }
+            }
+        }
+
+        restoreNotice?.let { notice ->
+            item {
+                GroupedSection(title = "Backup restored") {
+                    RestoreNoticeContent(notice)
+                    TextButton(onClick = {
+                        gate.require("Close this list") {
+                            GuardBackup.dismissNotice(context)
+                            restoreNotice = null
+                        }
+                    }) { Text("Done") }
+                }
+            }
+        }
+
+        if (!isChildLocked && needsBackupBeforeRelease(backup.lastExportUtc)) {
+            item {
+                GroupedSection(title = "Save a backup before you install the signed version") {
+                    Text(
+                        "This is a test build. Android removes it, with all its settings, before the signed version can be installed.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(onClick = { selectedTab = 3 }) { Text("Open Backup") }
                 }
             }
         }
@@ -640,8 +624,11 @@ fun LockoutRoute(
             }
         }
 
+        // Only where the owner turned the filter on.
+        val webFilterOff = WebFilterWatch.isWanted(firewall) && !WebFilterWatch.isWorking(firewall)
+        val readinessChecks = if (WebFilterWatch.isWanted(firewall)) READINESS_CHECKS + 1 else READINESS_CHECKS
         val pendingChecks = listOf(
-            !liveUsageGranted, !liveServiceRunning, !ignoringBatteryOpt, !canDrawOverlays, !access.notifications
+            !liveUsageGranted, !liveServiceRunning, !ignoringBatteryOpt, !canDrawOverlays, !access.notifications, webFilterOff
         ).count { it }
         if (pendingChecks > 0) {
             item {
@@ -654,7 +641,7 @@ fun LockoutRoute(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Guard Readiness (${READINESS_CHECKS - pendingChecks}/$READINESS_CHECKS)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Guard Readiness (${readinessChecks - pendingChecks}/$readinessChecks)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
                                 if (readinessExpanded) "Tap to collapse setup checks" else "1-tap Fix Next, or tap to review all checks",
                                 style = MaterialTheme.typography.bodySmall,
@@ -674,6 +661,7 @@ fun LockoutRoute(
                                         GameLockoutCoordinator.startEnforcementService(context)
                                         statusMessage = "Live guard started."
                                     }
+                                    webFilterOff -> fixWebFilter()
                                     else -> allowNotifications()
                                 }
                             }) { Text("Fix Next") }
@@ -712,6 +700,11 @@ fun LockoutRoute(
                                         GameLockoutCoordinator.startEnforcementService(context)
                                         statusMessage = "Live guard started."
                                     }) { Text("Start Guard") }
+                                }
+                            }
+                            if (webFilterOff) {
+                                OutlinedButton(onClick = { fixWebFilter() }) {
+                                    Text(if (firewall.bypassedByPrivateDns) "Open Network Settings" else "Turn On Web Filter")
                                 }
                             }
                             if (!access.notifications) {
@@ -1023,15 +1016,11 @@ fun LockoutRoute(
                                 onCheckedChange = { enable ->
                                     gate.require(if (enable) "Turn on the DNS sinkhole" else "Turn off the DNS sinkhole") {
                                         if (enable) {
-                                            WebGameBlocking.setSinkholeEnabled(context, true)
-                                            val prep = android.net.VpnService.prepare(context)
-                                            if (prep != null) {
-                                                vpnPrepareLauncher.launch(prep)
+                                            if (android.net.VpnService.prepare(context) != null) {
+                                                askForVpnSlot = true
                                             } else {
-                                                val vpnIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
-                                                    action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
-                                                }
-                                                androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
+                                                WebGameBlocking.setSinkholeEnabled(context, true)
+                                                WebFilterWatch.start(context)
                                             }
                                         } else {
                                             val stopIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
@@ -1145,17 +1134,7 @@ fun LockoutRoute(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            OutlinedTextField(
-                                value = sharedPinInput,
-                                onValueChange = { sharedPinInput = it.filter { c -> c.isDigit() }.take(8) },
-                                label = { Text(if (pinConfigured) "New Quick PIN (4–8 digits, optional)" else "Set 4–8 Digit Quick PIN") },
-                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword
-                                ),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            NewPinFields(newPin, if (pinConfigured) "New Quick PIN (4–8 digits, optional)" else "Set 4–8 Digit Quick PIN")
                             SwitchRow(
                                 checked = useShuffledKeypad,
                                 onCheckedChange = {
@@ -1171,9 +1150,7 @@ fun LockoutRoute(
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                             rowDigits.forEach { digit ->
                                                 OutlinedButton(
-                                                    onClick = {
-                                                        if (sharedPinInput.length < 8) sharedPinInput += digit.toString()
-                                                    },
+                                                    onClick = { newPin.type(digit) },
                                                     modifier = Modifier.weight(1f)
                                                 ) { Text(digit.toString()) }
                                             }
@@ -1181,7 +1158,7 @@ fun LockoutRoute(
                                     }
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         OutlinedButton(
-                                            onClick = { if (sharedPinInput.isNotEmpty()) sharedPinInput = sharedPinInput.dropLast(1) },
+                                            onClick = { newPin.backspace() },
                                             modifier = Modifier.weight(1f)
                                         ) { Text("⌫ Backspace") }
                                         OutlinedButton(
@@ -1195,20 +1172,22 @@ fun LockoutRoute(
                                 Button(onClick = {
                                     gate.require("Change Shared Phone Mode and its PIN") {
                                         scope.launch {
-                                            if (sharedPinInput.length >= 4) {
-                                                ParentCommandEngine.setLocalParentPin(context, sharedPinInput)
+                                            // With a PIN already set, empty fields mean that it stays.
+                                            if (!pinConfigured || !newPin.isEmpty) {
+                                                newPin.problem?.let {
+                                                    statusMessage = it
+                                                    return@launch
+                                                }
+                                                ParentCommandEngine.setLocalParentPin(context, newPin.pin)
                                                 pinConfigured = true
                                                 // Whoever set the PIN is the owner, so show them the codes without asking again.
                                                 OwnerSession.open()
                                                 withContext(Dispatchers.IO) { OwnerSetupSecrets.ensureRecoveryCodes(dao) }
-                                            } else if (!pinConfigured) {
-                                                statusMessage = "Enter at least 4 digits for the Quick PIN."
-                                                return@launch
                                             }
                                             withContext(Dispatchers.IO) {
                                                 GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify, includeYoutube)
                                             }
-                                            sharedPinInput = ""
+                                            newPin.clear()
                                             statusMessage = "Shared Phone Mode active (Games${if (includeYoutube) " + YouTube" else ""}${if (includeSpotify) " + Spotify" else ""} & Night Quiet locked)."
                                             refreshState()
                                         }
@@ -1221,7 +1200,7 @@ fun LockoutRoute(
                                         gate.require("Remove the Quick PIN") {
                                             ParentCommandEngine.clearLocalParentPin(context)
                                             pinConfigured = false
-                                            sharedPinInput = ""
+                                            newPin.clear()
                                             statusMessage = "Quick PIN cleared."
                                             scope.launch {
                                                 // Without any code left, nobody could get past the protection.
@@ -1612,6 +1591,7 @@ fun LockoutRoute(
                         }
                     )
                 }
+                item { BackupCard(gate, backup) }
                 item {
                     AppUpdateCard(gate = gate, refreshKey = listOf(resumeTick, access), onMessage = { statusMessage = it })
                 }
@@ -2415,44 +2395,12 @@ fun LockoutRoute(
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
-                                androidx.compose.material3.HorizontalDivider()
-                                Text("Encrypted Settings & Rules Backup (.ombk)", fontWeight = FontWeight.Medium)
                                 if (safeModeActive) {
                                     Text(
                                         "Safe Mode Notice: Recent crash loop detected; heavy watchers are throttled for stability.",
                                         color = MaterialTheme.colorScheme.error,
                                         style = MaterialTheme.typography.bodySmall
                                     )
-                                }
-                                OutlinedTextField(
-                                    value = backupPassphrase,
-                                    onValueChange = { backupPassphrase = it },
-                                    label = { Text("Backup Passphrase (6+ chars)") },
-                                    singleLine = true,
-                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = {
-                                        gate.require("Export a backup") {
-                                            if (backupPassphrase.length < 6) {
-                                                statusMessage = "Enter a passphrase (6+ chars) before exporting."
-                                            } else {
-                                                OwnerSession.keepThroughPicker()
-                                                exportBackupLauncher.launch("omniguard_backup.ombk")
-                                            }
-                                        }
-                                    }) { Text("Export .ombk") }
-                                    OutlinedButton(onClick = {
-                                        gate.require("Restore a backup") {
-                                            if (backupPassphrase.length < 6) {
-                                                statusMessage = "Enter the passphrase (6+ chars) before restoring."
-                                            } else {
-                                                OwnerSession.keepThroughPicker()
-                                                importBackupLauncher.launch(arrayOf("*/*"))
-                                            }
-                                        }
-                                    }) { Text("Restore .ombk") }
                                 }
                             }
                         }

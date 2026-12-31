@@ -7,9 +7,12 @@ import android.os.Build
 import androidx.annotation.VisibleForTesting
 import androidx.annotation.WorkerThread
 import androidx.room.RoomDatabase
+import java.io.DataInputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.SequenceInputStream
+import java.nio.ByteBuffer
 
 /**
  * Encrypted backup and restore of one Room database, shared by all three apps.
@@ -30,23 +33,29 @@ class DatabaseBackup<T : RoomDatabase>(
 
     class RejectedException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-    /** Writes a complete, consistent copy, including changes that are still in the write-ahead log. */
+    /**
+     * Writes a complete, consistent copy, including changes that are still in the write-ahead log. [settings] is
+     * whatever the app keeps outside the database. Without it the file has the first format, which older versions read.
+     */
     @WorkerThread
-    fun export(output: OutputStream, passphrase: CharArray) {
+    fun export(output: OutputStream, passphrase: CharArray, settings: ByteArray? = null) {
         val snapshot = File(appContext.cacheDir, "$databaseName.snapshot")
         try {
             snapshot.delete()
             writeSnapshot(snapshot)
-            snapshot.inputStream().use { EncryptedBackupEngine.encryptChunked(it, output, passphrase) }
+            snapshot.inputStream().use { database ->
+                val content = if (settings == null) database else SequenceInputStream(envelopeStart(settings).inputStream(), database)
+                EncryptedBackupEngine.encryptChunked(content, output, passphrase)
+            }
         } finally {
             snapshot.delete()
         }
     }
 
-    /** Decrypts the whole backup and checks the database inside, without changing anything. */
+    /** Decrypts the whole backup and checks the database inside, without changing anything. Returns its settings. */
     @WorkerThread
-    fun verify(input: InputStream, passphrase: CharArray) {
-        try {
+    fun verify(input: InputStream, passphrase: CharArray): ByteArray? {
+        return try {
             decryptAndCheck(input, passphrase)
         } finally {
             deleteWithLogs(appContext.getDatabasePath(candidateName))
@@ -99,7 +108,7 @@ class DatabaseBackup<T : RoomDatabase>(
         error("The database is busy. Try again in a moment.")
     }
 
-    private fun decryptAndCheck(input: InputStream, passphrase: CharArray, adjust: (T) -> Unit = {}) {
+    private fun decryptAndCheck(input: InputStream, passphrase: CharArray, adjust: (T) -> Unit = {}): ByteArray? {
         val candidate = appContext.getDatabasePath(candidateName)
         candidate.parentFile?.mkdirs()
         deleteWithLogs(candidate)
@@ -108,6 +117,7 @@ class DatabaseBackup<T : RoomDatabase>(
         } catch (e: Exception) {
             throw RejectedException("Wrong passphrase or damaged file.", e)
         }
+        val settings = takeSettingsOut(candidate)
         val header = candidate.inputStream().use { ins -> ByteArray(16).also { ins.read(it) } }
         if (!EncryptedBackupEngine.hasValidSqliteHeader(header)) throw RejectedException("This is not a database backup.")
         val healthy = runCatching {
@@ -130,6 +140,32 @@ class DatabaseBackup<T : RoomDatabase>(
             room.close()
         }
         check(File(candidate.path + "-wal").length() == 0L) { "The restored database could not be finished." }
+        return settings
+    }
+
+    private fun envelopeStart(settings: ByteArray): ByteArray =
+        ByteBuffer.allocate(ENVELOPE_MAGIC.size + 4 + settings.size).put(ENVELOPE_MAGIC).putInt(settings.size).put(settings).array()
+
+    /** Leaves only the database in [file]. Null for the first format, which is nothing but the database. */
+    private fun takeSettingsOut(file: File): ByteArray? {
+        val database = File(file.path + "-content")
+        try {
+            val settings = DataInputStream(file.inputStream().buffered()).use { content ->
+                val magic = ByteArray(ENVELOPE_MAGIC.size)
+                runCatching { content.readFully(magic) }
+                if (!magic.contentEquals(ENVELOPE_MAGIC)) return null
+                val size = runCatching { content.readInt() }.getOrDefault(-1)
+                if (size !in 0..MAX_SETTINGS_BYTES) throw RejectedException("This backup is from a newer version.")
+                ByteArray(size).also { settings ->
+                    runCatching { content.readFully(settings) }.onFailure { throw RejectedException("This backup is damaged.", it) }
+                    database.outputStream().use { content.copyTo(it) }
+                }
+            }
+            check(file.delete() && database.renameTo(file)) { "The backup could not be unpacked." }
+            return settings
+        } finally {
+            database.delete()
+        }
     }
 
     private fun swapIn(candidate: File) {
@@ -153,6 +189,12 @@ class DatabaseBackup<T : RoomDatabase>(
 
     private fun deleteWithLogs(file: File) {
         for (suffix in listOf("", "-wal", "-shm", "-journal")) File(file.path + suffix).delete()
+    }
+
+    private companion object {
+        /** Starts the second format: this, the length of the settings, the settings, the database. */
+        val ENVELOPE_MAGIC = "OMNIBAK2".toByteArray(Charsets.US_ASCII)
+        const val MAX_SETTINGS_BYTES = 1024 * 1024
     }
 }
 

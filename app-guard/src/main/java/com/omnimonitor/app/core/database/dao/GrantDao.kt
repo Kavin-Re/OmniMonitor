@@ -32,6 +32,9 @@ interface GrantDao {
     @Query("UPDATE lock_timers SET active = 0 WHERE ruleId = :ruleId AND timerType IN ('PASS', 'BREAK_GLASS') AND active = 1")
     suspend fun endPasses(ruleId: String)
 
+    @Query("UPDATE lock_timers SET active = 0 WHERE ruleId = :ruleId AND timerType = 'STUDY_SPRINT' AND active = 1")
+    suspend fun endStudySprint(ruleId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTimer(timer: LockTimerEntity)
 
@@ -41,8 +44,10 @@ interface GrantDao {
         upsert(grant)
     }
 
+    /** A lock-now and a study sprint outrank a pass, so without ending them the pass would open nothing. */
     @Transaction
     suspend fun startPass(timer: LockTimerEntity, lockNowType: String) {
+        endStudySprint(timer.ruleId)
         endType(timer.ruleId, lockNowType)
         upsertTimer(timer)
     }

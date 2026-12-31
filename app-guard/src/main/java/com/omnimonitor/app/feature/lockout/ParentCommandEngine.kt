@@ -346,7 +346,7 @@ object ParentCommandEngine {
     }
 
     fun signProtectionGap(secretBytes: ByteArray, pairId: String, gap: ProtectionGap): String {
-        val fields = "${sanitizeRuleId(pairId)}|${gap.fromUtc}|${gap.toUtc}"
+        val fields = "${sanitizeRuleId(pairId)}|${gap.fromUtc}|${gap.toUtc}" + if (gap.webFilterOnly) "|$GAP_WEB_FILTER" else ""
         return "$GAP_PREFIX$fields|${hmacSha256Hex(secretBytes, "GAP|$fields")}"
     }
 
@@ -354,8 +354,10 @@ object ParentCommandEngine {
         val fields = token.trim().removePrefix(GAP_PREFIX).substringBeforeLast('|')
         val expected = hmacSha256Hex(secretBytes, "GAP|$fields")
         if (!MessageDigest.isEqual(expected.toByteArray(), token.trim().substringAfterLast('|').toByteArray())) return null
-        val (_, from, to) = fields.split('|').takeIf { it.size == 3 } ?: return null
-        return ProtectionGap(from.toLongOrNull() ?: return null, to.toLongOrNull() ?: return null)
+        val parts = fields.split('|')
+        val webFilterOnly = parts.size == 4 && parts[3] == GAP_WEB_FILTER
+        if (parts.size != 3 && !webFilterOnly) return null
+        return ProtectionGap(parts[1].toLongOrNull() ?: return null, parts[2].toLongOrNull() ?: return null, webFilterOnly)
     }
 
     /** False when this gap, or a later one, was reported before. */
@@ -367,6 +369,7 @@ object ParentCommandEngine {
     }
 
     const val GAP_PREFIX = "OMNI_GAP1|"
+    private const val GAP_WEB_FILTER = "WEB"
 
     fun signChildRequest(
         secretBytes: ByteArray,

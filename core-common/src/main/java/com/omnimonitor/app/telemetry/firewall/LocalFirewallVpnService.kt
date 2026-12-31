@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -76,6 +78,18 @@ internal object TunnelAddresses {
     fun isOwn(address: InetAddress): Boolean = address in own
 }
 
+/** Why the filter does nothing although it is switched on. */
+enum class FirewallProblem {
+    /** Another VPN took Android's only slot, or the VPN was turned off in Android's settings. */
+    REVOKED,
+
+    /** Private DNS uses a fixed provider, so names go around the filter. */
+    BYPASSED
+}
+
+/** How the service presents itself. Each app sets its own words. */
+data class FirewallNotice(val title: String, val text: String)
+
 /**
  * Lightweight local VPN firewall that drops traffic for user-selected packages, or answers DNS questions
  * for blocked names itself and passes the others on.
@@ -84,6 +98,7 @@ class LocalFirewallVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val reader = TunnelReader(scope)
     private var watchJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val forwarder = DnsForwarder(
         scope = scope,
         servers = ::upstreamServers,
@@ -101,6 +116,29 @@ class LocalFirewallVpnService : VpnService() {
                 .drop(1)
                 .collect { if (_state.value.isActive) rebuildTunnel() }
         }
+        watchPrivateDns()
+    }
+
+    /** Private DNS can be changed at any time, also by a child, and the tunnel does not notice. */
+    private fun watchPrivateDns() {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = checkPrivateDns()
+        }
+        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback) }
+            .onSuccess { networkCallback = callback }
+    }
+
+    private fun checkPrivateDns() {
+        if (!isFilteringNames()) return
+        val bypassed = usesFixedPrivateDns()
+        val before = _state.getAndUpdate { it.copy(bypassedByPrivateDns = bypassed) }.bypassedByPrivateDns
+        if (before != bypassed) reportHealth(bypassed)
+    }
+
+    private fun isFilteringNames() = _state.value.run { isActive && dnsSinkholeMode && !dnsSinkholePaused }
+
+    private fun reportHealth(bypassed: Boolean) {
+        onHealthChanged?.invoke(applicationContext, if (bypassed) FirewallProblem.BYPASSED else null)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -122,10 +160,13 @@ class LocalFirewallVpnService : VpnService() {
 
     override fun onRevoke() {
         stopFirewall()
+        // The owner's switch goes through ACTION_STOP, so this is always somebody or something else.
+        onHealthChanged?.invoke(applicationContext, FirewallProblem.REVOKED)
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        networkCallback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
         stopFirewall()
         watchJob?.cancel()
         scope.cancel()
@@ -142,8 +183,8 @@ class LocalFirewallVpnService : VpnService() {
         }
         val notif = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("OmniMonitor Local Firewall")
-            .setContentText("Filtering selected apps locally")
+            .setContentTitle(notice.title)
+            .setContentText(notice.text)
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -166,6 +207,11 @@ class LocalFirewallVpnService : VpnService() {
                 bypassedByPrivateDns = plan == TunnelPlan.DnsOnly && usesFixedPrivateDns()
             )
         }
+        if (tun == null && plan != TunnelPlan.Off) {
+            onHealthChanged?.invoke(applicationContext, FirewallProblem.REVOKED)
+        } else if (plan == TunnelPlan.DnsOnly) {
+            reportHealth(_state.value.bypassedByPrivateDns)
+        }
         if (tun == null) {
             // Nothing to do, or the VPN permission went to another app.
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -178,7 +224,7 @@ class LocalFirewallVpnService : VpnService() {
 
     private fun newBuilder(plan: TunnelPlan): Builder? {
         val builder = Builder()
-            .setSession("OmniMonitor Firewall")
+            .setSession(notice.title)
             // Otherwise Android calls every network metered while the VPN is up, and holds back updates and backups on Wi-Fi.
             .setMetered(false)
             .addAddress(TunnelAddresses.PHONE_V4, 32)
@@ -320,6 +366,13 @@ class LocalFirewallVpnService : VpnService() {
 
         private val FALLBACK_SERVER: InetAddress = InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))
 
+        @Volatile
+        var notice = FirewallNotice("OmniMonitor Local Firewall", "Filtering selected apps locally")
+
+        /** Called with the problem, or with null while names are filtered. The owner's own switch is no problem. */
+        @Volatile
+        var onHealthChanged: ((Context, FirewallProblem?) -> Unit)? = null
+
         private val _state = MutableStateFlow(FirewallState())
         val state: StateFlow<FirewallState> = _state.asStateFlow()
 
@@ -366,7 +419,10 @@ class LocalFirewallVpnService : VpnService() {
         fun resumeIfEnabled(context: Context) {
             if (!config(context).enabled || _state.value.isActive) return
             runCatching {
-                if (prepare(context) != null) return
+                if (prepare(context) != null) {
+                    onHealthChanged?.invoke(context.applicationContext, FirewallProblem.REVOKED)
+                    return
+                }
                 val intent = Intent(context, LocalFirewallVpnService::class.java).setAction(ACTION_START)
                 androidx.core.content.ContextCompat.startForegroundService(context, intent)
             }
