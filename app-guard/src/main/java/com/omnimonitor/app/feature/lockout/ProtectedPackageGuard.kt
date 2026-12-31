@@ -6,6 +6,7 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.provider.Telephony
 import android.telephony.TelephonyManager
@@ -83,6 +84,41 @@ object ProtectedPackageGuard {
     fun shouldYieldOverlayForCallState(callState: Int): Boolean {
         return callState == TelephonyManager.CALL_STATE_RINGING ||
             callState == TelephonyManager.CALL_STATE_OFFHOOK
+    }
+
+    /** Apps whose full-screen call must stay visible. */
+    private val CALL_APP_PACKAGES = setOf(
+        "com.google.android.dialer",
+        "com.android.dialer",
+        "com.samsung.android.dialer",
+        "com.samsung.android.incallui",
+        "com.android.incallui",
+        "com.android.server.telecom",
+        "com.android.phone",
+        "com.whatsapp",
+        "com.whatsapp.w4b",
+        "org.telegram.messenger",
+        "org.thoughtcrime.securesms",
+        "com.google.android.apps.tachyon",
+        "com.google.android.apps.meetings",
+        "com.microsoft.teams",
+        "us.zoom.videomeetings",
+        "com.skype.raider",
+        "com.viber.voip",
+        "com.facebook.orca"
+    )
+
+    fun shouldYieldForCall(
+        callState: Int,
+        audioMode: Int,
+        foregroundPkg: String?,
+        defaultDialer: String? = null
+    ): Boolean = when {
+        shouldYieldOverlayForCallState(callState) -> true
+        audioMode == AudioManager.MODE_RINGTONE || audioMode == AudioManager.MODE_IN_CALL -> true
+        audioMode == AudioManager.MODE_IN_COMMUNICATION ->
+            foregroundPkg != null && (foregroundPkg in CALL_APP_PACKAGES || foregroundPkg == defaultDialer)
+        else -> false
     }
 
     fun collectDynamicProtectedPackages(context: Context): Set<String> {

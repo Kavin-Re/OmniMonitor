@@ -147,81 +147,61 @@ object ForensicsTools {
         return if (kept.isEmpty()) "$base$fragment" else "$base?${kept.joinToString("&")}$fragment"
     }
 
+    private const val MAX_IMAGE_BYTES = 25 * 1024 * 1024
+    private val ICC_PROFILE = "ICC_PROFILE".toByteArray()
+
     /**
-     * Strips JPEG APP1 (EXIF/XMP) metadata segments from a JPEG byte array,
-     * removing embedded GPS coordinates and camera metadata.
+     * Copies only what is needed to show the picture. Location, camera details, captions, previews and anything
+     * after the end of the picture are left out. Fails when the bytes are not a complete JPEG.
      */
-    fun stripJpegExifMetadata(jpegBytes: ByteArray): ByteArray {
-        if (jpegBytes.size < 4 || jpegBytes[0] != 0xFF.toByte() || jpegBytes[1] != 0xD8.toByte()) {
-            return jpegBytes
-        }
-        val out = ByteArrayOutputStream()
-        out.write(0xFF)
-        out.write(0xD8)
+    fun stripJpegMetadata(jpeg: ByteArray): ByteArray {
+        fun byteAt(i: Int): Int = if (i < jpeg.size) jpeg[i].toInt() and 0xFF else throw IllegalArgumentException("The picture is damaged.")
+        require(jpeg.size >= 4 && byteAt(0) == 0xFF && byteAt(1) == 0xD8) { "This is not a JPEG picture." }
+        val out = ByteArrayOutputStream(jpeg.size)
+        out.write(jpeg, 0, 2)
         var pos = 2
-        while (pos + 1 < jpegBytes.size) {
-            // Skip 0xFF fill bytes per JPEG spec
-            while (pos < jpegBytes.size && jpegBytes[pos] != 0xFF.toByte()) {
-                out.write(jpegBytes[pos].toInt() and 0xFF)
-                pos++
+        while (true) {
+            require(byteAt(pos) == 0xFF) { "The picture is damaged." }
+            while (byteAt(pos + 1) == 0xFF) pos++ // Fill bytes.
+            val marker = byteAt(pos + 1)
+            if (marker == 0xD9) {
+                out.write(jpeg, pos, 2)
+                return out.toByteArray()
             }
-            if (pos + 1 >= jpegBytes.size) break
-            while (pos + 1 < jpegBytes.size && jpegBytes[pos + 1] == 0xFF.toByte()) {
-                pos++
+            val length = (byteAt(pos + 2) shl 8) or byteAt(pos + 3)
+            require(length >= 2 && pos + 2 + length <= jpeg.size) { "The picture is damaged." }
+            var end = pos + 2 + length
+            if (marker == 0xDA) { // The picture data runs until the next real marker.
+                while (byteAt(end) != 0xFF || byteAt(end + 1) == 0x00 || byteAt(end + 1) in 0xD0..0xD7) end++
             }
-            if (pos + 1 >= jpegBytes.size) break
-            val marker = jpegBytes[pos + 1].toInt() and 0xFF
-            if (marker == 0x00 || marker in 0xD0..0xD7 || marker == 0x01) {
-                out.write(0xFF)
-                out.write(marker)
-                pos += 2
-                continue
-            }
-            if (marker == 0xDA || marker == 0xD9) { // SOS or EOI
-                out.write(jpegBytes, pos, jpegBytes.size - pos)
-                break
-            }
-            if (pos + 3 >= jpegBytes.size) {
-                out.write(jpegBytes, pos, jpegBytes.size - pos)
-                break
-            }
-            val len = ((jpegBytes[pos + 2].toInt() and 0xFF) shl 8) or (jpegBytes[pos + 3].toInt() and 0xFF)
-            if (len < 2 || pos + 2 + len > jpegBytes.size) {
-                out.write(jpegBytes, pos, jpegBytes.size - pos)
-                break
-            }
-            // Skip APP1 (0xE1) EXIF/XMP
-            if (marker != 0xE1) {
-                out.write(jpegBytes, pos, 2 + len)
-            }
-            pos += 2 + len
+            if (isNeeded(marker, jpeg, pos + 4)) out.write(jpeg, pos, end - pos)
+            pos = end
         }
-        return out.toByteArray()
     }
 
-    fun stripExifFromUri(context: Context, uri: Uri): File? {
-        return try {
-            val maxBytes = 25 * 1024 * 1024
-            val bytes = context.contentResolver.openInputStream(uri)?.use { ins ->
-                val baos = ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                var total = 0
-                while (total < maxBytes) {
-                    val r = ins.read(buf, 0, minOf(buf.size, maxBytes - total))
-                    if (r <= 0) break
-                    baos.write(buf, 0, r)
-                    total += r
-                }
-                baos.toByteArray()
-            } ?: return null
-            val cleaned = stripJpegExifMetadata(bytes)
-            val dir = File(context.cacheDir, "atis_reports").apply { mkdirs() }
-            val outFile = File(dir, "stripped_${System.currentTimeMillis()}.jpg")
-            outFile.writeBytes(cleaned)
-            outFile
-        } catch (_: Exception) {
-            null
+    private fun isNeeded(marker: Int, jpeg: ByteArray, contentAt: Int): Boolean = when (marker) {
+        in 0xC0..0xCF, 0xDA, 0xDB, 0xDD -> true
+        0xE0, 0xEE -> true // JFIF and Adobe: they say how colours are stored.
+        0xE2 -> ICC_PROFILE.indices.all { jpeg.getOrNull(contentAt + it) == ICC_PROFILE[it] }
+        else -> false
+    }
+
+    /** Throws with a message for the user when the picture cannot be cleaned. */
+    fun stripPhoto(context: Context, uri: Uri): File {
+        val bytes = checkNotNull(context.contentResolver.openInputStream(uri)) { "The picture could not be opened." }.use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                require(out.size() + n <= MAX_IMAGE_BYTES) { "The picture is larger than 25 MB." }
+                out.write(buffer, 0, n)
+            }
+            out.toByteArray()
         }
+        val cleaned = stripJpegMetadata(bytes)
+        val dir = File(context.cacheDir, "atis_reports").apply { mkdirs() }
+        return File(dir, "stripped_${System.currentTimeMillis()}.jpg").apply { writeBytes(cleaned) }
     }
 
     fun scanOwnApk16KbAlignment(context: Context): ElfAlignmentReport {

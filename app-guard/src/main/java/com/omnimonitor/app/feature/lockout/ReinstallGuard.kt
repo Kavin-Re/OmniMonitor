@@ -36,6 +36,9 @@ object ReinstallGuard {
         return um.getSerialNumberForUser(Process.myUserHandle()).toInt()
     }
 
+    /** What `--user` expects. The serial number is for storage: it differs once a user or work profile was deleted. */
+    fun currentUserId(): Int = Process.myUid() / 100_000
+
     fun getSignerSha256(context: Context, packageName: String): String? {
         return runCatching {
             val pm = context.packageManager
@@ -64,6 +67,7 @@ object ReinstallGuard {
         nowUtcMs: Long = System.currentTimeMillis(),
         extraBudgetByRuleMs: Map<String, Long> = emptyMap(),
         scheduledLocked: Boolean = false,
+        lockNowRuleIds: Set<String> = emptySet(),
         cycleKeyProvider: suspend (ruleId: String) -> String
     ): ReinstallDecision {
         val members = dao.getMembersByPackage(identity.packageName, identity.userSerial)
@@ -81,6 +85,10 @@ object ReinstallGuard {
             }
             val rule = dao.getRule(member.ruleId) ?: continue
             if (!rule.enabled) continue
+            if (rule.ruleId in lockNowRuleIds) {
+                matchingRuleIds += rule.ruleId
+                continue
+            }
             val ruleTimers = activeTimers.filter { it.ruleId == rule.ruleId }
             val hasPass = ruleTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             if (hasPass) continue
@@ -106,6 +114,7 @@ object ReinstallGuard {
         nowUtcMs: Long = System.currentTimeMillis(),
         extraBudgetByRuleMs: Map<String, Long> = emptyMap(),
         scheduledLocked: Boolean = false,
+        lockNowRuleIds: Set<String> = emptySet(),
         elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
         cycleKeyProvider: suspend (String) -> String
     ): ReinstallDecision {
@@ -115,6 +124,7 @@ object ReinstallGuard {
             nowUtcMs = nowUtcMs,
             extraBudgetByRuleMs = extraBudgetByRuleMs,
             scheduledLocked = scheduledLocked,
+            lockNowRuleIds = lockNowRuleIds,
             cycleKeyProvider = cycleKeyProvider
         )
         if (decision.shouldRelock) {
@@ -150,6 +160,7 @@ class PackageChangeReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                UrlBarGamingWatcher.refreshBrowsers(context)
                 val db = AppDatabase.getInstance(context)
                 val dao = db.lockDao()
                 val userSerial = ReinstallGuard.currentUserSerial(context)
@@ -166,7 +177,9 @@ class PackageChangeReceiver : BroadcastReceiver() {
                 }
                 if (decision.shouldRelock) {
                     if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
-                        DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(pkg), true)
+                        LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
+                            context, dao, decision.matchingRuleIds.first(), pkg, userSerial, nowUtc
+                        )
                     } else if (PrivilegedShellExecutor.isAvailable()) {
                         LockoutEnforcer.suspendPackageWithJournal(
                             context = context,

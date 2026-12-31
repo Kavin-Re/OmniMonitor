@@ -1,11 +1,11 @@
 package com.omnimonitor.sentinel
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.provider.Settings
 import java.security.MessageDigest
 
@@ -42,6 +42,8 @@ object AppIdentityInspector {
         val flags = PackageManager.GET_PERMISSIONS or PackageManager.GET_SIGNING_CERTIFICATES
         val packages = runCatching { pm.getInstalledPackages(flags) }.getOrDefault(emptyList())
 
+        val componentAccess = componentAccess(context)
+
         return packages.mapNotNull { pkgInfo ->
             val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
             val isSys = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
@@ -49,10 +51,10 @@ object AppIdentityInspector {
 
             val label = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault(pkgInfo.packageName)
             val versionCode = pkgInfo.longVersionCode
-            val installer = resolveInstaller(pm, pkgInfo.packageName)
+            val installer = AppSource.installerOf(pm, pkgInfo.packageName)
             val certSha = resolveSigningCertSha256(pkgInfo)
             val grantedSensitive = resolveGrantedSensitive(pkgInfo)
-            val specialAccess = resolveSpecialAccess(pm, pkgInfo)
+            val specialAccess = resolveSpecialAccess(context, appInfo.uid, pkgInfo) + componentAccess.filterValues { pkgInfo.packageName in it }.keys
 
             AppIdentityRecord(
                 packageName = pkgInfo.packageName,
@@ -85,7 +87,7 @@ object AppIdentityInspector {
         "com.google.android.packageinstaller",
         "com.android.packageinstaller",
         "com.samsung.android.packageinstaller" -> "Manual APK / Browser install"
-        "com.android.shell" -> "ADB / Computer install"
+        "com.android.shell" -> "Installed via ADB"
         "com.fdroid.fdroid", "org.fdroid.fdroid" -> "F-Droid"
         "com.amazon.venezia" -> "Amazon Appstore"
         null, "" -> "Pre-installed or unknown source"
@@ -98,22 +100,6 @@ object AppIdentityInspector {
         } else {
             "Work Profile or Private Space apps live in a separate Android user space and are not listed here."
         }
-
-    private fun resolveInstaller(pm: PackageManager, pkg: String): String? = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val info = pm.getInstallSourceInfo(pkg)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                (info.packageSource == android.content.pm.PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE ||
-                    info.packageSource == android.content.pm.PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
-            ) {
-                return@runCatching info.initiatingPackageName ?: "com.android.packageinstaller"
-            }
-            info.initiatingPackageName ?: info.installingPackageName
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getInstallerPackageName(pkg)
-        }
-    }.getOrNull()
 
     private fun resolveSigningCertSha256(pkgInfo: PackageInfo): String? = runCatching {
         val sig = pkgInfo.signingInfo?.apkContentsSigners?.firstOrNull() ?: return@runCatching null
@@ -135,24 +121,35 @@ object AppIdentityInspector {
         return out
     }
 
-    private fun resolveSpecialAccess(pm: PackageManager, pkgInfo: PackageInfo): List<String> {
-        val req = pkgInfo.requestedPermissions ?: return emptyList()
-        val flags = pkgInfo.requestedPermissionsFlags ?: return emptyList()
-        val special = mutableListOf<String>()
-        val targets = setOf(
-            Manifest.permission.SYSTEM_ALERT_WINDOW to "Overlay",
-            Manifest.permission.PACKAGE_USAGE_STATS to "UsageAccess",
-            Manifest.permission.REQUEST_INSTALL_PACKAGES to "InstallUnknown",
-            Manifest.permission.MANAGE_EXTERNAL_STORAGE to "AllFiles"
-        )
-        for (i in req.indices) {
-            val perm = req[i]
-            val granted = (flags.getOrNull(i) ?: 0) and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0
-            val label = targets.firstOrNull { it.first == perm }?.second
-            if (granted && label != null) {
-                special += label
+    /** These are granted in Settings as app operations, so the permission flag alone does not show them. */
+    private val SPECIAL_ACCESS = listOf(
+        Triple(Manifest.permission.SYSTEM_ALERT_WINDOW, "android:system_alert_window", "Overlay"),
+        Triple(Manifest.permission.PACKAGE_USAGE_STATS, "android:get_usage_stats", "UsageAccess"),
+        Triple(Manifest.permission.REQUEST_INSTALL_PACKAGES, "android:request_install_packages", "InstallUnknown"),
+        Triple(Manifest.permission.MANAGE_EXTERNAL_STORAGE, "android:manage_external_storage", "AllFiles")
+    )
+
+    private fun resolveSpecialAccess(context: Context, uid: Int, pkgInfo: PackageInfo): List<String> {
+        val requested = pkgInfo.requestedPermissions.orEmpty()
+        val ops = context.getSystemService(AppOpsManager::class.java)
+        return SPECIAL_ACCESS.filter { (permission, op, _) ->
+            val index = requested.indexOf(permission)
+            if (index < 0) return@filter false
+            when (runCatching { ops.unsafeCheckOpNoThrow(op, uid, pkgInfo.packageName) }.getOrDefault(AppOpsManager.MODE_DEFAULT)) {
+                AppOpsManager.MODE_ALLOWED -> true
+                AppOpsManager.MODE_DEFAULT ->
+                    ((pkgInfo.requestedPermissionsFlags?.getOrNull(index) ?: 0) and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+                else -> false
             }
-        }
-        return special
+        }.map { it.third }
+    }
+
+    private fun componentAccess(context: Context): Map<String, Set<String>> {
+        fun packagesIn(setting: String) = Settings.Secure.getString(context.contentResolver, setting).orEmpty()
+            .split(":").map { it.substringBefore("/") }.filter { it.isNotBlank() }.toSet()
+        return mapOf(
+            "Accessibility" to packagesIn(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+            "NotificationListener" to packagesIn("enabled_notification_listeners")
+        )
     }
 }

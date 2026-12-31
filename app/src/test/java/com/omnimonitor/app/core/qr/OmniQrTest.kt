@@ -1,24 +1,32 @@
 package com.omnimonitor.app.core.qr
 
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
 class OmniQrTest {
     @Test
-    fun `zxing QRCodeWriter encodes OMNI_PAIR1 payload cleanly`() {
+    fun aPairingCodeCanBeScannedBack() {
         val payload = "OMNI_PAIR1|PAIR1234|JBSWY3DPEHPK3PXP|1700000120000|123456"
-        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 256, 256)
-        assertEquals(256, matrix.width)
-        assertEquals(256, matrix.height)
-        assertTrue(matrix[0, 0] || !matrix[0, 0])
+        val bitmap = OmniQr.generateBitmap(payload, 256)!!
+        val pixels = IntArray(256 * 256).also { bitmap.getPixels(it, 0, 256, 0, 0, 256, 256) }
+        val image = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(256, 256, pixels)))
+        assertEquals(payload, QRCodeReader().decode(image).text)
     }
 
     @Test
-    fun `extractTotpSecretFromUri parses valid otpauth secret and rejects non-otpauth`() {
+    fun theSecretIsReadOnlyFromAnOtpauthLink() {
+        assertEquals("JBSWY3DPEHPK3PXP", OmniQr.extractTotpSecretFromUri(" otpauth://totp/Omni:me?secret=jbswy3dpehpk3pxp&issuer=Omni "))
+        assertNull(OmniQr.extractTotpSecretFromUri("otpauth://totp/Omni:me?issuer=Omni"))
         assertNull(OmniQr.extractTotpSecretFromUri("https://example.com/?secret=ABC"))
     }
 }

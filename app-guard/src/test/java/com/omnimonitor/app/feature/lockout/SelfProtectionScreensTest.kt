@@ -1,0 +1,196 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.app.admin.DevicePolicyManager
+import android.content.Context
+import android.content.Intent
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import com.omniguard.app.BuildConfig
+import com.omnimonitor.app.core.database.AppDatabase
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30, 34], application = android.app.Application::class)
+class OwnerPageScreenTest {
+    @get:Rule(order = 0) val state = GuardStateRule()
+
+    @get:Rule(order = 1) val compose = createEmptyComposeRule()
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val dao get() = AppDatabase.getInstance(context).lockDao()
+
+    private fun launch() = ActivityScenario.launch<LockedAppActivity>(
+        LockedAppActivity.ownerPageIntent(context, GuardSurface.APP_INFO, SelfProtectionPolicy.SETTINGS)
+    )
+
+    private fun shows(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+
+    @Before
+    fun setUp() {
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        runBlocking { GameLockoutCoordinator.ensureDefaultGamesPool(context) }
+    }
+
+    @Test
+    fun theRightPin_opensThePage_andGrantsNoAppTime() {
+        launch().use { scenario ->
+            lateinit var activity: LockedAppActivity
+            scenario.onActivity { activity = it }
+            compose.waitUntil(30_000) { shows(GuardSurface.APP_INFO.explanation) }
+            assertFalse(shows("Fingerprint"))
+            compose.onNodeWithTag(OWNER_PAGE_INPUT_TAG).performTextInput("1111")
+            compose.onNodeWithText("Open page").performClick()
+            compose.waitUntil(30_000) { shows("Invalid Quick PIN") }
+            assertFalse(OwnerWindow.isOpen())
+            compose.onNodeWithTag(OWNER_PAGE_INPUT_TAG).performTextInput("4829")
+            compose.onNodeWithText("Open page").performClick()
+            compose.waitUntil(30_000) { activity.isFinishing }
+            assertTrue(OwnerWindow.isOpen())
+            assertTrue(runBlocking { dao.getActiveTimers() }.isEmpty())
+        }
+    }
+
+    @Test
+    fun aRunningPass_doesNotOpenThePage() {
+        runBlocking {
+            val now = TrustedTimeClock.now().trustedUtcMs
+            GrantsLedger.startPass(
+                context, TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, now, "test")
+            )
+        }
+        launch().use { scenario ->
+            compose.waitUntil(30_000) { shows("Open page") }
+            compose.mainClock.advanceTimeBy(5_000)
+            compose.waitForIdle()
+            scenario.onActivity { assertFalse(it.isFinishing) }
+        }
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
+class SelfProtectionCardTest {
+    @get:Rule(order = 0) val state = GuardStateRule()
+
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val dpm = context.getSystemService(DevicePolicyManager::class.java)
+    private var message = ""
+
+    private fun shows(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+
+    private fun waitFor(text: String) = compose.waitUntil(30_000) { shows(text) }
+
+    private fun showCard() {
+        val dao = AppDatabase.getInstance(context).lockDao()
+        compose.setContent {
+            val gate = rememberOwnerGate(dao)
+            OwnerGateDialog(gate)
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                SelfProtectionCard(gate, dao, refreshKey = null, onMessage = { message = it }, onChanged = {})
+            }
+        }
+    }
+
+    private fun enterPin() {
+        compose.waitUntil(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("4829")
+        compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
+    }
+
+    @Test
+    fun withoutAPin_protectionCannotBeTurnedOn() {
+        showCard()
+        waitFor("Set a Quick PIN or an authenticator first.")
+        compose.onNode(isToggleable()).performClick()
+        compose.waitUntil(30_000) { message.isNotEmpty() }
+        assertFalse(SelfProtection.isEnabled(context))
+    }
+
+    @Test
+    fun withoutDeviceOwner_itLeadsToDeviceAdminAndTheService() {
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        showCard()
+        compose.onNode(isToggleable()).performClick()
+        enterPin()
+        waitFor("Not finished")
+        assertTrue(SelfProtection.isEnabled(context))
+        assertTrue(shows("Turn on accessibility service"))
+        compose.onNodeWithText("Turn on device admin").performScrollTo().performClick()
+        val started = shadowOf(compose.activity).nextStartedActivityForResult.intent
+        assertEquals(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN, started.action)
+        assertEquals("Android ignores the request in a new task", 0, started.flags and Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    @Test
+    fun computerSetup_showsTheCommandOfThisFlavor() {
+        showCard()
+        compose.onNodeWithText("Stronger protection with a computer").performScrollTo().performClick()
+        waitFor("dpm set-device-owner ${context.packageName}/com.omnimonitor.app.feature.lockout.OmniDeviceAdminReceiver")
+    }
+
+    @Test
+    fun asDeviceOwner_oneSwitchHardens_andRemovalNeedsThePin() {
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        shadowOf(dpm).setDeviceOwner(SelfProtection.adminComponent(context))
+        showCard()
+        compose.onNode(isToggleable()).performClick()
+        enterPin()
+        waitFor("Cannot be uninstalled")
+        assertTrue(DeviceOwnerEnforcer.isHardened(context))
+        OwnerSession.clear()
+        compose.onNodeWithText("Remove OmniGuard…").performScrollTo().performClick()
+        enterPin()
+        waitFor("Remove OmniGuard?")
+        compose.onNode(hasText("Remove") and hasAnyAncestor(isDialog())).performClick()
+        compose.waitUntil(30_000) { "Protection is off" in message }
+        assertFalse(DeviceOwnerEnforcer.isHardened(context))
+        assertEquals(Intent.ACTION_DELETE, shadowOf(compose.activity).nextStartedActivity.action)
+    }
+
+    @Test
+    fun aSharedPhoneThatWasMadeAChilds_canGoBack() {
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
+        showCard()
+        waitFor("Stronger protection")
+        if (!BuildConfig.SHARED_PHONE_ONLY) {
+            compose.waitForIdle()
+            assertFalse("the Family tab does this", shows("Use as a shared phone"))
+            return
+        }
+        waitFor("Use as a shared phone")
+        compose.onNodeWithText("Use as a shared phone").performScrollTo().performClick()
+        enterPin()
+        compose.waitUntil(30_000) { ParentCommandEngine.getRole(context) == DeviceRole.STANDALONE }
+    }
+}

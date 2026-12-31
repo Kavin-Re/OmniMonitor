@@ -131,6 +131,23 @@ fun QrCodeCard(
     }
 }
 
+/** Owns what the scanner bound to the camera, so closing the dialog frees the camera at once. */
+internal class ScannerCamera {
+    private var unbind: (() -> Unit)? = null
+    private var closed = false
+
+    /** Runs [bind] unless the dialog has already closed. [bind] returns how to undo itself. */
+    fun open(bind: () -> (() -> Unit)) {
+        if (!closed) unbind = bind()
+    }
+
+    fun close() {
+        closed = true
+        unbind?.invoke()
+        unbind = null
+    }
+}
+
 @Composable
 fun QrScannerDialog(
     title: String = "Scan QR Code",
@@ -177,9 +194,11 @@ fun QrScannerDialog(
                 )
                 if (hasCameraPermission) {
                     val executor = remember { Executors.newSingleThreadExecutor() }
+                    val scannerCamera = remember { ScannerCamera() }
                     DisposableEffect(Unit) {
                         onDispose {
                             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+                            runCatching { scannerCamera.close() }
                             executor.shutdown()
                         }
                     }
@@ -232,13 +251,16 @@ fun QrScannerDialog(
                                                     image.close()
                                                 }
                                             }
-                                        provider.unbindAll()
-                                        boundCamera = provider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            CameraSelector.DEFAULT_BACK_CAMERA,
-                                            preview,
-                                            analyzer
-                                        )
+                                        scannerCamera.open {
+                                            provider.unbindAll()
+                                            boundCamera = provider.bindToLifecycle(
+                                                lifecycleOwner,
+                                                CameraSelector.DEFAULT_BACK_CAMERA,
+                                                preview,
+                                                analyzer
+                                            );
+                                            { provider.unbind(preview, analyzer) }
+                                        }
                                     }
                                 }, ContextCompat.getMainExecutor(ctx))
                                 previewView

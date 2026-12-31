@@ -1041,3 +1041,52 @@ PENDING DEVICE VERIFY:
 - **UX Fix:** Pinned the `Game Lockout & Focus` header and `SegmentedPillTabs` (`Overview | Apps | Rules | Guard`) above the `LazyColumn` in `LockoutScreen.kt` so tabs stay reachable while scrolled.
 - **Magisk/KernelSU Priv-App Build:** Added `magisk-omniguard/*.zip` and `magisk-omniguard/system/priv-app/` to `.gitignore`, and built `magisk-omniguard/omniguard-magisk.zip` (18 MB) via `magisk-omniguard/build_magisk_zip.sh sharedPhone`.
 - **Verification:** `./gradlew :app-guard:testSharedPhoneDebugUnitTest :app-guard:testFamilyDebugUnitTest :app-guard:lintSharedPhoneDebug :app-guard:assembleFamilyDebug --no-daemon` (`BUILD SUCCESSFUL`, 120 actionable tasks). `adb devices -l` currently shows no attached devices (`PENDING DEVICE VERIFY` for `ZA222KLZL3` / `RZ8T30YGA8Z` on the pinned-tab build & Magisk zip).
+
+### 149. `:app-guard` Self-Protection With and Without Device Owner
+- **Page guard (`SelfProtectionPolicy`, `UrlBarGamingWatcherService`):** With protection on, OmniGuard's own uninstall dialog, App info, device admin, accessibility and special access pages, the accessibility shortcut chooser, Developer options and the safe mode dialog open only after the owner's PIN or code. Labels are read from the system apps in the phone's language. Other apps' pages and OmniGuard updates stay open, so P2-18 still holds for adults.
+- **Owner check (`OwnerPageScreen`, `OwnerWindow`):** A right code opens the page for 2 minutes or until the owner leaves, and grants no app time.
+- **Device admin (`OmniDeviceAdminReceiver`, `SelfProtectionCard`):** The app can ask for device admin now. A deactivation without the owner is interrupted inside the two seconds that Settings waits.
+- **Device Owner (`DeviceOwnerEnforcer`, `DeviceOwnerPreflight`):** Hardening starts by itself after `dpm set-device-owner`. Each rule is applied on its own. Giving up Device Owner first unsuspends every app, because Android does not. `sharedPhone` never blocks the factory reset or USB debugging.
+- **Lockout safety (`SelfProtection.reconcile`):** Protection ends when no PIN or code is left.
+- **Not covered without Device Owner:** ADB, safe mode started with the hardware keys, and a factory reset from recovery. `PENDING DEVICE VERIFY` on the Moto G34.
+
+### 150. Real-Device Audit — Browser Trees, Sync Loop, NSD on Android 14+, Usage Counting
+- **Browser address (`BrowserAddressReader`, `WebAddress`):** The address field of each browser is looked for first (checked against Chromium, Firefox and Bitwarden's browser list). Frames and icons with a description no longer hide it, and the web page itself is never searched, because Chromium reports HTML ids as view ids. Firefox, Tor, DuckDuckGo and Opera GX are recognised now.
+- **Wi-Fi sync (`WifiP2pSyncManager.flushNow`):** The monitor service asked itself to flush without end and never synced. One flush now runs one session, and requests during it lead to one more. NSD callbacks have an executor that is never shut down, which crashed the app on Android 14+.
+- **Counting (`GameLockoutCoordinator.usedSinceLastTick`):** Sleep and the time after the screen went off are not charged. Visible windows are read again on every tick and forgotten when the accessibility service ends.
+- **Watcher state (`UrlBarGamingWatcher.isWorking`, `LiveAccess`):** A service that is switched on but not running is reported as stopped, and Guard Readiness follows permission changes without a resume.
+- **Makers:** One UI's `com.samsung.accessibility` and HyperOS' App info and installer are guarded.
+- **Others:** The local VPN no longer marks Wi-Fi as metered. The GNSS page switches the receiver on.
+- **Known limit:** Chrome custom tabs show only the host, so YouTube Shorts cannot be told apart there. `PENDING DEVICE VERIFY`.
+
+### 151. Open Real-Device Findings (`P2-1`–`P2-7`) and Reports per Child Phone (`P2-13`)
+- **`P2-1` (`ForegroundEventCursor`):** A rebuild keeps the apps it knew, so an app open for more than 4 hours no longer disappears. The first read after a process start covers 24 hours.
+- **`P2-2` (`TunnelAddresses`):** The local VPN uses `100.127.0.1`, `100.127.0.2` and `fd00:127::/64`, so a router at `10.0.0.1` stays reachable.
+- **`P2-3` (`BleChunkCodec`, `SyncDeadline`):** Frames over 64 chunks use a gzipped long format with up to 4095 chunks. Older versions ignore it. Each packet keeps the session open, for at most 60 seconds. Without a negotiated MTU the smallest packet size is used.
+- **`P2-4` (`BatteryCurrent`):** Readings below 20,000 while charging or discharging are taken as mA, until the phone reports a value that can only be µA.
+- **`P2-5` (`nrArfcnToMhz`):** All three NR-ARFCN ranges of TS 38.104, plus n41 and n77.
+- **`P2-6` (`GainReading`, `GnssWatch`):** Uses the gain per band on Android 13+, with the old value for chips that do not fill it. A warning needs three suspicious readings over at least 30 seconds, and the 2-minute pause between fixes does not reset them.
+- **`P2-7`:** Guard Readiness and the web game switch say that pages inside other apps need the Local DNS Sinkhole.
+- **`P2-13` (`ChildPhone`, `ChildReports`):** `OMNI_STAT1` and `OMNI_APPS1` carry a random phone tag inside the signed pair ID field. The format keeps its fields, so old and new versions understand each other.
+- **Moto G34 (Android 15), checked by the owner on `f530d42`:** YouTube in Chrome and Brave, poki.com in Chrome, screen-off counting, and the PIN on OmniGuard's App info and accessibility pages. The changes of this entry are `PENDING DEVICE VERIFY`.
+
+### 152. Launch Time Dialog, Usage View, Daily Wrap-Up and Home Screen Widget
+- **Launch dialog (`GameLaunchPromptManager`, `LaunchPromptScreen`, `LockedAppActivity`):** Decided after all rules of a tick, so it never replaces a lock screen. It does not appear during calls, adult sessions, picture-in-picture or without a way to show it, and a dialog that Android drops never sends the user home. Time stops while it is open, for at most 60 seconds. Back, Home and `Keep Focus` close it and the next opening asks again. In split screen it only closes itself. With the mindful pause on, the pause shows the time left instead.
+- **Usage view (`UsageTimeScreen`, `UsageSessionAggregator`):** Seven days, time per app, a timeline and the place of each session. Ticks are added up per minute in the query, because the old limit of 5,000 rows lost everything beyond about 2 hours. A changed reset hour or time zone does not hide older days. Browser names and addresses are cleaned before they are stored.
+- **Wrap-up (`DailyWrapUpNotifier`):** Checked by the monitor service and the sync worker from 8 PM, not only while a game is open. A day is marked as sent only if the notification could appear. The lock screen version names no app.
+- **Readiness (`NotificationAccess`, `ProtectionHealthMonitor`):** Also covers notifications switched off in Settings and Android 12 and older. Guard Readiness has 5 checks, and `Allow Notifications` asks or opens the settings.
+- **Widget (`GuardWidgetProvider`):** Three sizes, light and dark colors, a refresh state, and separate request codes. The Guard tab has `Add Home Screen Widget`, with a hint for home screens that cannot pin.
+- **Link (`GuardMainActivity`):** `navigate_to = "usage"` works on a cold start, in an open app and repeatedly, in the console and in the child's space.
+- **Verification:** The full command of the request, green: guard 376 tests per flavor, app 114, core-common 36, sentinel 40, lint for both flavors, debug builds and the R8 release.
+- **Known limits:** The usage view, wrap-up and widget cover the games pool, not custom rules. Time under a pass or an adult session is not in the journal. `PENDING DEVICE VERIFY` on the Moto G34.
+
+### 153. App Updater — Audit, `App Updates` Section and Release Workflow
+- **Never worked on Android 10 and 13 (`verifyDownloadedApk`):** There the framework reads the certificates of an APK file only with `GET_SIGNATURES`, so every update ended as "Signing certificate mismatch". Both flags are set now.
+- **Workflow (`release.yml`):** It was invalid, because `if:` cannot read `secrets`. Now it fails without the four signing secrets, checks each APK with `apksigner`, refuses debug keys, and publishes with `gh`. Version codes start at 1001, above local and CI builds. The version name comes from the tag.
+- **Choice of the APK (`parseReleaseJson`, `resolveExpectedSha256`):** Exact file names per flavor. A checksum counts only for exactly that file, and an unreadable `sha256sums.txt` is an error, not a reason to use the release text.
+- **Checks of the APK:** It must be newer than the installed app, not equal, and have the announced version. A rotated key is accepted when the installed key is in its lineage.
+- **Sessions:** Failed and replaced sessions are abandoned, and reports about replaced ones are ignored. `DISALLOW_INSTALL_APPS` stops a Device Owner too, so it is named as the reason. `DeviceOwnerEnforcer` never sets it, and a test keeps it that way.
+- **Worker:** One release is downloaded once and offered at most three times, three days apart. A refused file is not downloaded again. Without "Install unknown apps" it asks for that instead of downloading.
+- **Dialog (`UpdateInstallReceiver`):** Android drops a dialog from the background without an exception, so the receiver opens it only while OmniGuard is on top and posts a notification otherwise. Only a system app's dialog is opened, without file access. A child's phone no longer closes the update dialog of OmniGuard.
+- **`App Updates` (`AppUpdateCard`):** In the Guard tab, behind the owner's PIN: automatic updates, `Check for Updates`, `Download & Install`, and the "Install unknown apps" page.
+- **Known limits:** No signing key and no release exist yet, so no real update was installed. `PENDING DEVICE VERIFY`.

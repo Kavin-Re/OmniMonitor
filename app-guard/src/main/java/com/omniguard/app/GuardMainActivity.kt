@@ -1,11 +1,14 @@
 package com.omniguard.app
 
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
@@ -60,7 +62,16 @@ import com.omnimonitor.app.feature.lockout.ParentCommandEngine
 import com.omnimonitor.app.feature.lockout.QrFamilyOutcome
 import com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
+import com.omnimonitor.app.feature.lockout.SwitchRow
 import com.omnimonitor.app.feature.lockout.TrustedTimeClock
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.omnimonitor.app.feature.lockout.OwnerAuth
+import com.omnimonitor.app.feature.lockout.OwnerSession
+import com.omnimonitor.app.feature.lockout.OwnerSetupSecrets
+import com.omnimonitor.app.feature.lockout.OwnerWindow
+import com.omnimonitor.app.feature.lockout.SelfProtection
+import com.omnimonitor.app.feature.lockout.rememberOwnerSessionSeconds
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.theme.OmniMonitorTheme
 import kotlinx.coroutines.Dispatchers
@@ -70,25 +81,36 @@ import kotlinx.coroutines.withContext
 class GuardMainActivity : ComponentActivity() {
     private var deepLinkStatus by mutableStateOf<String?>(null)
     private var initialTabIndexState by mutableIntStateOf(0)
+    private var openUsageState by mutableStateOf(false)
+    private var navigationRequestState by mutableIntStateOf(0)
+    private val deviceAdminRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        OwnerSession.onPickerResult()
+    }
+
+    private fun askForDeviceAdminIfProtected() {
+        if (!SelfProtection.isEnabled(this) || SelfProtection.isAdminActive(this)) return
+        OwnerSession.keepThroughPicker()
+        runCatching { deviceAdminRequest.launch(SelfProtection.requestAdminIntent(this)) }
+            .onFailure { OwnerSession.onPickerResult() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         startGuardService()
-        handleIncomingIntent(intent)
+        // On a rotation the same intent comes back, and its link was already handled.
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         val prefs = DataPlanPreferences(applicationContext)
         setContent {
             val settings by prefs.settings.collectAsState(initial = DataPlanSettings())
             val scope = rememberCoroutineScope()
-            var isChildRestricted by remember {
-                mutableStateOf(
-                    !BuildConfig.SHARED_PHONE_ONLY && ChildModePolicy.isChildRestricted(
-                        ParentCommandEngine.getRole(this),
-                        DeviceOwnerEnforcer.isDeviceOwner(this)
-                    )
-                )
-            }
+            val ownerSessionSeconds by rememberOwnerSessionSeconds()
+            val ownerUnlocked = ownerSessionSeconds > 0L
+            var policyRestricted by remember { mutableStateOf(readPolicyRestricted()) }
+            // The role can change during a session, so read it again when the session ends.
+            LaunchedEffect(ownerUnlocked) { policyRestricted = readPolicyRestricted() }
+            val isChildRestricted = policyRestricted && !ownerUnlocked
             OmniMonitorTheme(
                 themeMode = settings.themeMode,
                 useDynamicColor = settings.useDynamicColor
@@ -106,18 +128,21 @@ class GuardMainActivity : ComponentActivity() {
                         val obs = LifecycleEventObserver { _, event ->
                             if (event == Lifecycle.Event.ON_RESUME) {
                                 usageAccessGranted = PermissionChecker.hasUsageStatsPermission(this@GuardMainActivity)
+                                policyRestricted = readPolicyRestricted()
                             }
                         }
                         lifecycleOwner.lifecycle.addObserver(obs)
                         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
                     }
-                    var showSharedSetup by remember {
+                    var showSharedSetup by rememberSaveable {
                         mutableStateOf(
                             !isChildRestricted &&
                                 !SharedAppSessionManager.isSharedModeActive(this@GuardMainActivity) &&
                                 !ParentCommandEngine.hasLocalParentPin(this@GuardMainActivity)
                         )
                     }
+                    // The widget and the wrap-up lead to the usage view, not to a setup that was never finished.
+                    LaunchedEffect(navigationRequestState) { if (openUsageState) showSharedSetup = false }
                     Column(modifier = Modifier.fillMaxSize()) {
                         deepLinkStatus?.let { msg ->
                             Card(
@@ -147,15 +172,18 @@ class GuardMainActivity : ComponentActivity() {
                             onToggleDynamicColor = { enabled ->
                                 scope.launch(Dispatchers.IO) { prefs.setUseDynamicColor(enabled) }
                             },
-                            onParentUnlocked = { isChildRestricted = false }
+                            onParentUnlocked = { policyRestricted = readPolicyRestricted() },
+                            openUsage = openUsageState,
+                            navigationRequest = navigationRequestState
                         )
                     } else if (showSharedSetup) {
                         var quickPin by remember { mutableStateOf("") }
                         var includeYoutube by remember { mutableStateOf(true) }
                         var includeSpotify by remember { mutableStateOf(true) }
                         var limitMins by remember { mutableIntStateOf(60) }
+                        var protectItself by remember { mutableStateOf(true) }
                         var setupMsg by remember { mutableStateOf<String?>(null) }
-                        var createdRecoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
+                        val createdRecoveryCodes by OwnerSetupSecrets.recoveryCodes.collectAsState()
                         val hasRoot = remember { RootShellExecutor.hasSuBinary() }
 
                         Column(
@@ -168,7 +196,10 @@ class GuardMainActivity : ComponentActivity() {
                         ) {
                             Text("OmniGuard • Shared Phone Setup", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(6.dp))
-                            if (createdRecoveryCodes.isNotEmpty()) {
+                            if (createdRecoveryCodes.isNotEmpty() && !ownerUnlocked) {
+                                // The app was left with codes on screen. The console asks for the PIN before showing them.
+                                LaunchedEffect(Unit) { showSharedSetup = false }
+                            } else if (createdRecoveryCodes.isNotEmpty()) {
                                 Text(
                                     "Save these emergency recovery codes (each can unlock once if PIN is forgotten):",
                                     style = MaterialTheme.typography.bodySmall,
@@ -184,7 +215,11 @@ class GuardMainActivity : ComponentActivity() {
                                 }
                                 Spacer(Modifier.height(12.dp))
                                 Button(
-                                    onClick = { showSharedSetup = false },
+                                    onClick = {
+                                        OwnerSetupSecrets.markRecoveryCodesSaved()
+                                        showSharedSetup = false
+                                        askForDeviceAdminIfProtected()
+                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 ) { Text("Saved — Open OmniGuard") }
                             } else {
@@ -204,13 +239,14 @@ class GuardMainActivity : ComponentActivity() {
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                SwitchRow(checked = includeYoutube, onCheckedChange = { includeYoutube = it }) {
                                     Text("Include YouTube (App + Browser)")
-                                    Switch(checked = includeYoutube, onCheckedChange = { includeYoutube = it })
                                 }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                SwitchRow(checked = includeSpotify, onCheckedChange = { includeSpotify = it }) {
                                     Text("Include Spotify")
-                                    Switch(checked = includeSpotify, onCheckedChange = { includeSpotify = it })
+                                }
+                                SwitchRow(checked = protectItself, onCheckedChange = { protectItself = it }) {
+                                    Text("Ask for the PIN before OmniGuard can be removed")
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf(30, 60, 90).forEach { m ->
@@ -228,36 +264,41 @@ class GuardMainActivity : ComponentActivity() {
                                             return@Button
                                         }
                                         scope.launch {
-                                            val codes: List<String> = withContext(Dispatchers.IO) {
+                                            val dao = AppDatabase.getInstance(this@GuardMainActivity).lockDao()
+                                            // This screen also opens when an authenticator lock exists but no PIN does.
+                                            val allowed = withContext(Dispatchers.IO) {
+                                                OwnerAuth.isAuthorized(this@GuardMainActivity, dao)
+                                            }
+                                            if (!allowed) {
+                                                setupMsg = "This phone already has a lock. Open the full console and unlock it there first."
+                                                return@launch
+                                            }
+                                            withContext(Dispatchers.IO) {
                                                 ParentCommandEngine.setLocalParentPin(this@GuardMainActivity, quickPin)
                                                 GameLockoutCoordinator.activateSharedDeviceDefaults(
                                                     this@GuardMainActivity,
                                                     includeSpotify = includeSpotify,
                                                     includeYoutube = includeYoutube
                                                 )
-                                                val dao = AppDatabase.getInstance(this@GuardMainActivity).lockDao()
                                                 dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)?.let { rule ->
                                                     dao.upsertRule(rule.copy(dailyBudgetMs = limitMins * 60_000L, updatedAtUtc = System.currentTimeMillis()))
                                                 }
                                                 if (hasRoot) {
-                                                    RootShellExecutor.bootstrapSharedPhonePermissions(this@GuardMainActivity)
+                                                    val report = RootShellExecutor.bootstrapSharedPhonePermissions(this@GuardMainActivity)
+                                                    withContext(Dispatchers.Main) {
+                                                        Toast.makeText(this@GuardMainActivity, report, Toast.LENGTH_LONG).show()
+                                                    }
                                                 }
-                                                if (dao.getUnusedRecoveryCodes().isEmpty()) {
-                                                    val (plainCodes, entities) = com.omnimonitor.app.feature.lockout.TotpEngine.generateRecoveryCodes(
-                                                        count = 6,
-                                                        nowUtcMs = TrustedTimeClock.now().trustedUtcMs
-                                                    )
-                                                    dao.clearRecoveryCodes()
-                                                    dao.insertRecoveryCodes(entities)
-                                                    plainCodes
-                                                } else {
-                                                    emptyList()
+                                                OwnerSession.open()
+                                                OwnerSetupSecrets.ensureRecoveryCodes(dao)
+                                                if (protectItself) {
+                                                    SelfProtection.setEnabled(this@GuardMainActivity, true)
+                                                    SelfProtection.reconcile(this@GuardMainActivity, dao)
                                                 }
                                             }
-                                            if (codes.isNotEmpty()) {
-                                                createdRecoveryCodes = codes
-                                            } else {
+                                            if (OwnerSetupSecrets.recoveryCodes.value.isEmpty()) {
                                                 showSharedSetup = false
+                                                askForDeviceAdminIfProtected()
                                             }
                                         }
                                     },
@@ -277,7 +318,9 @@ class GuardMainActivity : ComponentActivity() {
                     } else {
                         LockoutRoute(
                             usageAccessGranted = usageAccessGranted,
-                            initialTabIndex = initialTabIndexState
+                            initialTabIndex = initialTabIndexState,
+                            openUsage = openUsageState,
+                            navigationRequest = navigationRequestState
                         )
                     }
                     }
@@ -288,8 +331,26 @@ class GuardMainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
+
+    override fun onResume() {
+        super.onResume()
+        // Coming back means that the owner is done with the system pages.
+        OwnerWindow.close()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        OwnerSession.onHostStopped(isChangingConfigurations)
+    }
+
+    private fun readPolicyRestricted(): Boolean =
+        !BuildConfig.SHARED_PHONE_ONLY && ChildModePolicy.isChildRestricted(
+            ParentCommandEngine.getRole(this),
+            DeviceOwnerEnforcer.isDeviceOwner(this)
+        )
 
     private fun startGuardService() {
         val svc = Intent(this, GuardMonitorService::class.java)
@@ -301,8 +362,13 @@ class GuardMainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        when (intent?.getStringExtra("navigate_to")?.lowercase()) {
-            "lockout", "overview" -> initialTabIndexState = 0
+        val target = intent?.getStringExtra(EXTRA_NAVIGATE_TO)?.lowercase()
+        if (target != null) {
+            navigationRequestState++
+            openUsageState = target == ROUTE_USAGE
+        }
+        when (target) {
+            "lockout", "overview", ROUTE_USAGE -> initialTabIndexState = 0
             "apps", "games" -> initialTabIndexState = 1
             "rules" -> initialTabIndexState = 2
             "guard" -> initialTabIndexState = 3
@@ -314,7 +380,11 @@ class GuardMainActivity : ComponentActivity() {
             val db = AppDatabase.getInstance(applicationContext)
             kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                val outcome = QrPairingAndCommandHandler.handleScannedPayload(applicationContext, db.lockDao(), token, nowUtc)
+                val outcome = QrPairingAndCommandHandler.handleScannedPayload(
+                    applicationContext, db.lockDao(), token, nowUtc,
+                    // Any web page or app can open this link, so it never counts as the owner.
+                    ownerAuthorized = false
+                )
                 deepLinkStatus = when (outcome) {
                     is QrFamilyOutcome.Paired -> outcome.message
                     is QrFamilyOutcome.CommandApplied -> outcome.message
@@ -323,5 +393,15 @@ class GuardMainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_NAVIGATE_TO = "navigate_to"
+        const val ROUTE_USAGE = "usage"
+
+        /** Opens "How Time Was Spent". */
+        fun usageIntent(context: Context): Intent = Intent(context, GuardMainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(EXTRA_NAVIGATE_TO, ROUTE_USAGE)
     }
 }

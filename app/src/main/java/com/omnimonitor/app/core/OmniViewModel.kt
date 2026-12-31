@@ -4,15 +4,14 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.database.entity.BatterySampleEntity
 import com.omnimonitor.app.core.database.entity.BootSessionEntity
-import com.omnimonitor.app.core.database.entity.ChargeSessionEntity
 import com.omnimonitor.app.core.database.entity.CollectorCoverageEntity
 import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
 import com.omnimonitor.app.core.database.entity.DeviceEventEntity
 import com.omnimonitor.app.core.database.entity.HotspotSessionEntity
 import com.omnimonitor.app.core.database.entity.IntelligenceInsightEntity
 import com.omnimonitor.app.core.database.entity.NotificationRecordEntity
-import com.omnimonitor.app.core.database.entity.SignalDeadzoneEntity
 import com.omnimonitor.app.core.database.entity.TimelineNoteEntity
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
@@ -23,8 +22,10 @@ import com.omnimonitor.app.core.intelligence.IntelligenceEngine
 import com.omnimonitor.app.core.monitoring.FailureDetection
 import com.omnimonitor.app.core.monitoring.HotspotSnapshot
 import com.omnimonitor.app.core.monitoring.LiveMonitorService
+import com.omnimonitor.app.core.monitoring.LiveSample
+import com.omnimonitor.app.core.monitoring.PlanUsage
+import com.omnimonitor.app.core.monitoring.TelemetryHub
 import com.omnimonitor.app.core.monitoring.MonitorRuntime
-import com.omnimonitor.app.core.monitoring.MonitoringCoordinator
 import com.omnimonitor.app.core.monitoring.PackageInventoryRepository
 import com.omnimonitor.app.core.monitoring.TelemetryIngestion
 import com.omnimonitor.app.core.monitoring.TelemetryWorker
@@ -33,17 +34,16 @@ import com.omnimonitor.app.core.shizuku.ShizukuBridge
 import com.omnimonitor.app.core.shizuku.ShizukuStatus
 import com.omnimonitor.app.core.timeline.BetweenWindowSummary
 import com.omnimonitor.app.core.timeline.TimeUtils
+import com.omnimonitor.app.core.timeline.TimelineEvent
 import com.omnimonitor.app.core.timeline.TimelineRepository
 import com.omnimonitor.app.core.web.WebCompanionServer
 import com.omnimonitor.app.core.web.WebCompanionState
 import com.omnimonitor.app.telemetry.battery.BatteryAnalytics
 import com.omnimonitor.app.telemetry.battery.BatteryAnalyticsSnapshot
 import com.omnimonitor.app.telemetry.battery.BatterySnapshot
-import com.omnimonitor.app.telemetry.battery.BatteryTelemetry
 import com.omnimonitor.app.telemetry.bluetooth.BluetoothRfSnapshot
 import com.omnimonitor.app.telemetry.bluetooth.BluetoothRfTelemetry
 import com.omnimonitor.app.telemetry.cpuram.CpuRamSnapshot
-import com.omnimonitor.app.telemetry.cpuram.CpuRamTelemetry
 import com.omnimonitor.app.telemetry.firewall.FirewallState
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import com.omnimonitor.app.telemetry.forensics.DeepSleepSnapshot
@@ -56,7 +56,6 @@ import com.omnimonitor.app.telemetry.hardware.HardwareTelemetry
 import com.omnimonitor.app.telemetry.logs.LogEntry
 import com.omnimonitor.app.telemetry.logs.SystemLogReader
 import com.omnimonitor.app.telemetry.network.NetworkSnapshot
-import com.omnimonitor.app.telemetry.network.NetworkTelemetry
 import com.omnimonitor.app.telemetry.notifications.NotificationEvent
 import com.omnimonitor.app.telemetry.notifications.NotificationHistoryStore
 import com.omnimonitor.app.telemetry.privacy.AppPrivacyReport
@@ -76,13 +75,19 @@ import com.omnimonitor.app.telemetry.storage.StorageCleaner
 import com.omnimonitor.app.telemetry.storage.StorageCleanerReport
 import com.omnimonitor.app.telemetry.storage.StorageSnapshot
 import com.omnimonitor.app.telemetry.storage.StorageTelemetry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class OmniUiState(
@@ -100,6 +105,7 @@ data class OmniUiState(
     val hotspotSessions: List<HotspotSessionEntity> = emptyList(),
     val timelineSummary: BetweenWindowSummary = BetweenWindowSummary(0L, 0L),
     val network: NetworkSnapshot = NetworkSnapshot(),
+    val planUsage: PlanUsage? = null,
     val screenTime: ScreenTimeSnapshot = ScreenTimeSnapshot(),
     val storage: StorageSnapshot = StorageSnapshot(),
     val storageCleaner: StorageCleanerReport = StorageCleanerReport(),
@@ -133,14 +139,17 @@ data class OmniUiState(
     val chargePhase: com.omnimonitor.app.telemetry.battery.ChargePhase = com.omnimonitor.app.telemetry.battery.ChargePhase.DISCHARGING,
     val drainAttribution: com.omnimonitor.app.telemetry.battery.DrainAttributionResult? = null,
     val wakeCoincidencesCount: Int = 0
-)
+) {
+    /** What counts against the data plan. The last 24 hours stand in until the cycle has been measured. */
+    val planMobileBytes: Long get() = planUsage?.mobileBytes ?: network.mobileBytes24h
+}
 
 class OmniViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val db = AppDatabase.getInstance(context)
     private val prefs = DataPlanPreferences(context)
     private val timelineRepo = TimelineRepository(context, db, prefs)
-    private val coordinator = MonitoringCoordinator(context, db, prefs, timelineRepo)
+    private val hub = TelemetryHub.get(context)
     private val capabilityManager = CapabilityManager(
         context = context,
         diagnosticsProvider = { com.omnimonitor.app.core.diagnostics.ApiCapabilityChecker.runDiagnostics(it) },
@@ -164,23 +173,18 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                 runCatching { db.meshDao().getAllPeers() }.getOrDefault(emptyList())
             }
-        },
-        omniAuthValidator = { header ->
-            val configured = com.omnimonitor.app.core.automation.AutomationReceiver.getToken(context)
-            com.omnimonitor.app.core.automation.AutomationReceiver.verifyToken(configured, header)
         }
     )
 
-    private val networkTelemetry = NetworkTelemetry(context)
     private val screenTimeTelemetry = ScreenTimeTelemetry(context)
     private val storageTelemetry = StorageTelemetry(context)
-    private val cpuRamTelemetry = CpuRamTelemetry(context)
-    private val batteryTelemetry = BatteryTelemetry(context)
     private val radioTelemetry = RadioTelemetry(context)
     private val logReader = SystemLogReader()
     private val sensorTelemetry = SensorTelemetry(context)
     private val hardwareTelemetry = HardwareTelemetry(context)
-    private val bluetoothRfTelemetry = BluetoothRfTelemetry(context)
+    private val bluetoothRfTelemetry: BluetoothRfTelemetry = BluetoothRfTelemetry(context) { showBluetooth() }
+
+    private fun showBluetooth() = _uiState.update { it.copy(bluetoothRf = bluetoothRfTelemetry.sample()) }
     private val gnssTelemetry = GnssTelemetry(context)
 
     private val _uiState = MutableStateFlow(
@@ -194,11 +198,8 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<OmniUiState> = _uiState.asStateFlow()
 
     private var selectedTimelineHours = 6
-    private var lastPersistenceTick = 0L
-    private var lastDeadzoneInsertMs = 0L
-    private var lastObservedTransport: String? = null
-    private var activeChargeSessionId: Long? = null
-    private var lastChargingState: Boolean? = null
+    private var batteryRows: List<BatterySampleEntity> = emptyList()
+    private var batteryCurveAt = -15_000L
 
     init {
         TelemetryWorker.schedule(context)
@@ -212,8 +213,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val end = TimeUtils.nowUtcMs()
             val start = end - hours * 60L * 60L * 1000L
-            val summary = timelineRepo.queryBetween(start, end)
-            _uiState.update { it.copy(timelineSummary = summary) }
+            showTimeline(timelineRepo.queryBetween(start, end))
         }
     }
 
@@ -221,9 +221,36 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         val safeStart = minOf(startUtc, endUtc)
         val safeEnd = maxOf(startUtc, endUtc)
         viewModelScope.launch(Dispatchers.IO) {
-            val summary = timelineRepo.queryBetween(safeStart, safeEnd)
-            _uiState.update { it.copy(timelineSummary = summary) }
+            showTimeline(timelineRepo.queryBetween(safeStart, safeEnd))
         }
+    }
+
+    private val _timelineHasMore = MutableStateFlow(true)
+    val timelineHasMore: StateFlow<Boolean> = _timelineHasMore.asStateFlow()
+
+    /** Adds the next page to the event feed. */
+    fun loadOlderTimeline() {
+        val summary = _uiState.value.timelineSummary
+        val last = summary.events.lastOrNull() ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val page = timelineRepo.olderEvents(summary.startUtc, last.timestampUtc, last.id, TIMELINE_PAGE)
+            _timelineHasMore.value = page.size == TIMELINE_PAGE
+            _uiState.update {
+                val shown = it.timelineSummary
+                if (shown.events.lastOrNull()?.id != last.id) it else it.copy(timelineSummary = shown.copy(events = shown.events + page))
+            }
+        }
+    }
+
+    /** The whole window, not only the pages on screen. For exports. */
+    suspend fun allTimelineEvents(): List<TimelineEvent> {
+        val window = _uiState.value.timelineSummary
+        return timelineRepo.olderEvents(window.startUtc, window.endUtc + 1, 0L, limit = 100_000)
+    }
+
+    private fun showTimeline(summary: BetweenWindowSummary) {
+        _timelineHasMore.value = summary.events.size >= FIRST_TIMELINE_PAGE
+        _uiState.update { it.copy(timelineSummary = summary) }
     }
 
     fun saveDataPlan(
@@ -324,11 +351,9 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleBleScan() {
-        bluetoothRfTelemetry.toggleBleScan {
-            _uiState.update { it.copy(bluetoothRf = bluetoothRfTelemetry.sample()) }
-        }
-    }
+    fun toggleBleScan() = bluetoothRfTelemetry.toggleBleScan()
+
+    fun stopBleScan() = bluetoothRfTelemetry.stopBleScan()
 
     fun toggleWebCompanion(allowTailscale: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -362,6 +387,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         sensorJob?.cancel()
+        bluetoothRfTelemetry.stopBleScan()
         webCompanionServer.stop()
         super.onCleared()
     }
@@ -459,7 +485,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                 (currentSnapshot.network.mobileBytes24h / (1024.0 * 1024.0)).coerceAtLeast(0.1)
             )
             val remainingMb = (currentSnapshot.dataPlanSettings.mobileQuotaMb -
-                (currentSnapshot.network.mobileBytes24h / (1024.0 * 1024.0))).coerceAtLeast(0.0)
+                (currentSnapshot.planMobileBytes / (1024.0 * 1024.0))).coerceAtLeast(0.0)
             val burnConfidence = com.omnimonitor.app.telemetry.network.NetworkAccountingDepth
                 .computeBurnRateConfidence(dailyMbSample, remainingMb)
             val powerSample = com.omnimonitor.app.telemetry.battery.PowerSample(
@@ -502,126 +528,56 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleBlockedPackage(packageName: String) {
-        LocalFirewallVpnService.toggleBlockedPackage(packageName)
+        LocalFirewallVpnService.toggleBlockedPackage(getApplication(), packageName)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun startLiveTelemetry() {
+        // Only while a screen or the web companion shows the values.
+        val someoneIsLooking = combine(
+            _uiState.subscriptionCount.map { it > 0 },
+            _uiState.map { it.webCompanion.isRunning }.distinctUntilChanged()
+        ) { onScreen, onWeb -> onScreen || onWeb }.distinctUntilChanged()
         viewModelScope.launch(Dispatchers.IO) {
-            while (isActive) {
-                val net = networkTelemetry.sample()
-                val cpuRam = cpuRamTelemetry.sample()
-                val battery = batteryTelemetry.sample()
-                val radio = radioTelemetry.sample(_uiState.value.radio.internetHealth)
-                val prevTransport = lastObservedTransport
-                if (prevTransport != null && prevTransport != radio.activeTransport) {
-                    timelineRepo.recordNetworkSwitch(prevTransport, radio.activeTransport)
-                }
-                lastObservedTransport = radio.activeTransport
-                val hotspot = coordinator.sampleHotspotStateAndAccounting()
-                coordinator.syncHotspotSessionIfChanged(hotspot)
+            someoneIsLooking
+                .flatMapLatest { if (it) hub.live else emptyFlow() }
+                .collect { sample -> runCatching { show(sample) }.onFailure { if (it is CancellationException) throw it } }
+        }
+    }
 
-                val isChargingNow = battery.statusLabel == "Charging"
-                if (lastChargingState != isChargingNow) {
-                    lastChargingState = isChargingNow
-                    if (isChargingNow) {
-                        activeChargeSessionId = db.sprint0Dao().insertChargeSession(
-                            ChargeSessionEntity(
-                                startTimestampUtc = TimeUtils.nowUtcMs(),
-                                startPercent = battery.levelPercent,
-                                avgPowerWatts = battery.powerWatts,
-                                chargerQuality = battery.chargerQuality,
-                                bootId = TimeUtils.bootId()
-                            )
-                        )
-                    } else {
-                        activeChargeSessionId?.let { id ->
-                            db.sprint0Dao().closeChargeSession(id, TimeUtils.nowUtcMs(), battery.levelPercent)
-                            activeChargeSessionId = null
-                        }
-                    }
-                }
-                val now = TimeUtils.nowUtcMs()
-                val isDeadzone = radio.activeTransport == "Offline" || (radio.activeTransport == "Wi-Fi" && radio.wifiRssiDbm in -119..-85)
-                if (isDeadzone && now - lastDeadzoneInsertMs >= 60_000L) {
-                    lastDeadzoneInsertMs = now
-                    db.sprint0Dao().insertDeadzone(
-                        SignalDeadzoneEntity(
-                            timestampUtc = now,
-                            transport = radio.activeTransport,
-                            rssiDbm = radio.wifiRssiDbm,
-                            detail = "Weak/Offline signal",
-                            bootId = TimeUtils.bootId()
-                        )
-                    )
-                }
-
-                if (now - lastPersistenceTick >= 30_000L) {
-                    lastPersistenceTick = now
-                    timelineRepo.recordBatterySample(
-                        levelPercent = battery.levelPercent,
-                        temperatureC = battery.temperatureCelsius,
-                        voltageMv = battery.voltageMv,
-                        currentMicroAmps = battery.currentMicroAmps,
-                        statusLabel = battery.statusLabel,
-                        isCharging = battery.statusLabel == "Charging" || battery.statusLabel == "Full"
-                    )
-                    timelineRepo.recordNetworkSample(
-                        rxBytesPerSec = net.rxBytesPerSec,
-                        txBytesPerSec = net.txBytesPerSec,
-                        wifiBytes24h = net.wifiBytes24h,
-                        mobileBytes24h = net.mobileBytes24h,
-                        tetheringBytes24h = hotspot.tetheringBytes24h,
-                        activeTransport = radio.activeTransport
-                    )
-                    coordinator.checkDataPlanAlerts(net.mobileBytes24h)
-                    coordinator.checkBatteryHealthAlert(
-                        battery.levelPercent,
-                        battery.statusLabel == "Charging"
-                    )
-                }
-
-                val battSamples = db.sampleDao().recentBatterySamples(60)
-                val battAnalytics = BatteryAnalytics.compute(
-                    battSamples,
-                    battery.levelPercent,
-                    battery.statusLabel == "Charging" || battery.statusLabel == "Full"
-                )
-                val battCurve = battSamples.reversed().map { it.levelPercent.toFloat() }
-                val speedKb = ((net.rxBytesPerSec + net.txBytesPerSec) / 1024f)
-                val ramPct = if (cpuRam.totalRamBytes > 0L) {
-                    (cpuRam.usedRamBytes.toFloat() / cpuRam.totalRamBytes.toFloat()) * 100f
-                } else 0f
-                val caps = PermissionChecker.inspect(context)
-                val snapshotForEval = _uiState.value.copy(
-                    capabilities = caps,
-                    network = net,
-                    cpuRam = cpuRam,
-                    battery = battery,
-                    batteryAnalytics = battAnalytics,
-                    batteryHistoryLevels = battCurve,
-                    radio = radio,
-                    hotspot = hotspot
-                )
-                val report = IntelligenceEngine.evaluate(snapshotForEval)
-
-                _uiState.update {
-                    it.copy(
-                        capabilities = caps,
-                        network = net,
-                        cpuRam = cpuRam,
-                        battery = battery,
-                        batteryAnalytics = battAnalytics,
-                        batteryHistoryLevels = battCurve,
-                        networkSpeedHistoryKb = (it.networkSpeedHistoryKb + speedKb).takeLast(30),
-                        ramUsageHistoryPercent = (it.ramUsageHistoryPercent + ramPct).takeLast(30),
-                        radio = radio,
-                        hotspot = hotspot,
-                        healthScore = report.healthScore,
-                        intelligenceInsights = report.insights
-                    )
-                }
-                delay(1500L)
-            }
+    private suspend fun show(sample: LiveSample) {
+        val battery = sample.battery
+        val cpuRam = sample.cpuRam
+        if (sample.takenAtElapsedMs - batteryCurveAt >= 15_000L) {
+            batteryCurveAt = sample.takenAtElapsedMs
+            batteryRows = db.sampleDao().recentBatterySamples(60)
+        }
+        val analytics = BatteryAnalytics.compute(
+            batteryRows,
+            battery.levelPercent,
+            battery.statusLabel == "Charging" || battery.statusLabel == "Full"
+        )
+        val speedKb = (sample.network.rxBytesPerSec + sample.network.txBytesPerSec) / 1024f
+        val ramPercent = if (cpuRam.totalRamBytes > 0L) cpuRam.usedRamBytes * 100f / cpuRam.totalRamBytes else 0f
+        val capabilities = PermissionChecker.inspect(context)
+        _uiState.update {
+            val next = it.copy(
+                capabilities = capabilities,
+                network = if (sample.network.speedMeasured) sample.network else sample.network.copy(
+                    rxBytesPerSec = it.network.rxBytesPerSec, txBytesPerSec = it.network.txBytesPerSec
+                ),
+                planUsage = sample.planUsage,
+                cpuRam = cpuRam,
+                battery = battery,
+                batteryAnalytics = analytics,
+                batteryHistoryLevels = batteryRows.reversed().map { row -> row.levelPercent.toFloat() },
+                networkSpeedHistoryKb = if (sample.network.speedMeasured) (it.networkSpeedHistoryKb + speedKb).takeLast(30) else it.networkSpeedHistoryKb,
+                ramUsageHistoryPercent = (it.ramUsageHistoryPercent + ramPercent).takeLast(30),
+                radio = sample.radio.copy(internetHealth = it.radio.internetHealth),
+                hotspot = sample.hotspot
+            )
+            val report = IntelligenceEngine.evaluate(next)
+            next.copy(healthScore = report.healthScore, intelligenceInsights = report.insights)
         }
     }
 
@@ -632,6 +588,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            LocalFirewallVpnService.config(getApplication())
             LocalFirewallVpnService.state.collect { fw ->
                 _uiState.update { it.copy(firewall = fw) }
             }
@@ -667,11 +624,21 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            gnssTelemetry.observeSatellites().collect { sats ->
+            // Again after the permission was given, and only while the app is on screen.
+            val watch = combine(
+                _uiState.map { it.capabilities.hasLocation },
+                _uiState.subscriptionCount.map { it > 0 }
+            ) { allowed, onScreen -> allowed && onScreen }
+            gnssTelemetry.observeSatellitesWhile(watch).collect { sats ->
                 _uiState.update { state ->
                     state.copy(gnss = state.gnss.copy(satellites = sats))
                 }
             }
         }
+    }
+
+    private companion object {
+        const val FIRST_TIMELINE_PAGE = 500
+        const val TIMELINE_PAGE = 200
     }
 }

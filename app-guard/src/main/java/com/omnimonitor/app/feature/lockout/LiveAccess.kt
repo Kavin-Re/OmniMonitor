@@ -1,0 +1,32 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.content.Context
+import android.os.PowerManager
+import android.provider.Settings
+import com.omnimonitor.app.core.PermissionChecker
+
+/** What OmniGuard may do right now, read together so that the setup checks never contradict each other. */
+data class LiveAccess(
+    val usage: Boolean,
+    val watcher: Boolean,
+    val overlay: Boolean,
+    val unrestrictedBattery: Boolean,
+    val notifications: Boolean,
+    val deviceAdmin: Boolean,
+    val deviceOwner: Boolean
+) {
+    companion object {
+        const val RECHECK_MS = 2_000L
+
+        fun read(context: Context) = LiveAccess(
+            usage = PermissionChecker.hasUsageStatsPermission(context),
+            watcher = UrlBarGamingWatcher.isWorking(context),
+            overlay = Settings.canDrawOverlays(context),
+            unrestrictedBattery = context.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(context.packageName) ?: true,
+            notifications = NotificationAccess.isOn(context),
+            deviceAdmin = SelfProtection.isAdminActive(context),
+            deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(context)
+        )
+    }
+}

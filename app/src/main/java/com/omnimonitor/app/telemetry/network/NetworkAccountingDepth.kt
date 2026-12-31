@@ -56,12 +56,29 @@ object NetworkAccountingDepth {
         else -> CellularBandInfo("LTE EARFCN $earfcn", 0)
     }
 
-    fun nrArfcnToBand(nrArfcn: Int): CellularBandInfo = when (nrArfcn) {
-        in 422000..434000 -> CellularBandInfo("NR n1", 2100)
-        in 361000..376000 -> CellularBandInfo("NR n3", 1800)
-        in 151600..160600 -> CellularBandInfo("NR n28", 700)
-        in 620000..653333 -> CellularBandInfo("NR n78", 3500)
-        else -> CellularBandInfo("NR ARFCN $nrArfcn", (nrArfcn * 0.005).roundToInt())
+    /**
+     * Downlink ranges of 3GPP TS 38.104, table 5.4.2.3-1. Bands overlap, so the number alone gives the usual name:
+     * n78 is a part of n77, and n7 and n38 lie inside n41.
+     */
+    fun nrArfcnToBand(nrArfcn: Int): CellularBandInfo {
+        val name = when (nrArfcn) {
+            in 422000..434000 -> "NR n1"
+            in 361000..376000 -> "NR n3"
+            in 151600..160600 -> "NR n28"
+            in 499200..537999 -> "NR n41"
+            in 620000..653333 -> "NR n78"
+            in 653334..680000 -> "NR n77"
+            else -> "NR ARFCN $nrArfcn"
+        }
+        return CellularBandInfo(name, nrArfcnToMhz(nrArfcn)?.roundToInt() ?: 0)
+    }
+
+    /** 3GPP TS 38.104, table 5.4.2.1-1: the steps get wider at 3 GHz and at 24.25 GHz. Null outside the table. */
+    fun nrArfcnToMhz(nrArfcn: Int): Double? = when (nrArfcn) {
+        in 0..599_999 -> nrArfcn * 0.005
+        in 600_000..2_016_666 -> 3_000.0 + (nrArfcn - 600_000) * 0.015
+        in 2_016_667..3_279_165 -> 24_250.08 + (nrArfcn - 2_016_667) * 0.060
+        else -> null
     }
 
     /**

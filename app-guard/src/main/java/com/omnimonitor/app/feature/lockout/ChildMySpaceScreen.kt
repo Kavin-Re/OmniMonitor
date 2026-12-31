@@ -37,7 +37,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,6 +48,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,7 +83,9 @@ fun ChildMySpaceScreen(
     settings: DataPlanSettings,
     onSelectThemeMode: (OmniThemeMode) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
-    onParentUnlocked: () -> Unit
+    onParentUnlocked: () -> Unit,
+    openUsage: Boolean = false,
+    navigationRequest: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -96,13 +98,14 @@ fun ChildMySpaceScreen(
     var usedMs by remember { mutableLongStateOf(0L) }
     var streakDays by remember { mutableIntStateOf(0) }
     var streakSavedMin by remember { mutableLongStateOf(0L) }
-    var holidayGraceMin by remember { mutableIntStateOf(ParentCommandEngine.getHolidayGraceMinutes(context)) }
+    var holidayGraceMin by remember { mutableIntStateOf(0) }
     var borrowAdjMin by remember { mutableIntStateOf(0) }
     var todayCycleKey by remember { mutableStateOf("") }
-    var tomorrowCycleKey by remember { mutableStateOf("") }
+    var lockNow by remember { mutableStateOf(false) }
     var borrowedToday by remember { mutableStateOf(false) }
     var usageBreakdown by remember { mutableStateOf(UsageBreakdownReport(0L, emptyList(), emptyList(), emptyMap())) }
     var recentUsages by remember { mutableStateOf<List<com.omnimonitor.app.core.database.entity.LockPoolUsageEntity>>(emptyList()) }
+    var usageOpen by rememberSaveable(navigationRequest) { mutableStateOf(openUsage) }
     var selectedFilterPkg by remember { mutableStateOf<String?>(null) }
     var showAllSessions by remember { mutableStateOf(false) }
     LaunchedEffect(mainRule) {
@@ -111,41 +114,33 @@ fun ChildMySpaceScreen(
                 val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 val cKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
-                val tKey = runCatching {
-                    java.time.LocalDate.parse(cKey).plusDays(1).toString()
-                }.getOrElse {
-                    LockPolicyEngine.computeCycleKey(nowUtc + 26 * 3_600_000L, r.zoneId, r.resetHour)
-                }
                 todayCycleKey = cKey
-                tomorrowCycleKey = tKey
-                val usage = dao.getPoolUsage(r.ruleId, cKey)
-                usedMs = usage?.usedMs ?: 0L
-                val journal = dao.getUsageJournal(r.ruleId, cKey)
-                usageBreakdown = UsageSessionAggregator.aggregate(journal)
-                holidayGraceMin = ParentCommandEngine.getHolidayGraceMinutes(context)
-                borrowAdjMin = ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, cKey)
-                borrowedToday = ParentCommandEngine.hasBorrowedToday(context, cKey)
-                val history = dao.getRecentPoolUsages(r.ruleId, 7)
-                recentUsages = history
-                val streak = FocusStreakTracker.compute(history, r.dailyBudgetMs, currentCycleKey = cKey)
-                streakDays = streak.streakDays
-                streakSavedMin = streak.totalMinutesSaved
+                val usage = FocusStreakTracker.load(dao, r, nowUtc)
+                usedMs = usage.today?.usedMs ?: 0L
+                usageBreakdown = UsageSessionAggregator.today(dao, r, nowUtc)
+                val allowance = GrantsLedger.allowance(context, r, nowUtc)
+                holidayGraceMin = allowance.holidayGraceMinutes
+                borrowAdjMin = allowance.adjustmentMinutes
+                borrowedToday = allowance.borrowedThisCycle
+                lockNow = allowance.lockNow
+                recentUsages = usage.recent.take(7)
+                streakDays = usage.streak.streakDays
+                streakSavedMin = usage.streak.totalMinutesSaved
             }
             kotlinx.coroutines.delay(10_000L)
         }
     }
 
-    val baseBudgetMin = (mainRule?.dailyBudgetMs ?: (90 * 60_000L)) / 60_000L
+    val baseBudgetMin = (mainRule?.dailyBudgetMs ?: (60 * 60_000L)) / 60_000L
     val budgetMin = (baseBudgetMin + holidayGraceMin + borrowAdjMin).coerceAtLeast(0L)
     val usedMin = usedMs / 60_000L
-    val leftMin = (budgetMin - usedMin).coerceAtLeast(0L)
+    val leftMin = if (lockNow) 0L else ((budgetMin * 60_000L - usedMs) / 60_000L).coerceAtLeast(0L)
     val inGraceNow = holidayGraceMin > 0 && usedMin >= baseBudgetMin && leftMin > 0
     val progress = if (budgetMin > 0L) (usedMin.toFloat() / budgetMin.toFloat()).coerceIn(0f, 1f) else 0f
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var flexPaused by remember { mutableStateOf(prefs.getBoolean("flex_paused", false)) }
-    var windDownChoice by remember { mutableIntStateOf(prefs.getInt("wind_down_min", 5)) }
-    var splitChoice by remember { mutableStateOf(prefs.getString("split_choice", "Balanced") ?: "Balanced") }
+    var windDownChoice by remember { mutableIntStateOf(WindDownReminder.minutesBefore(context)) }
     var askReason by remember { mutableStateOf("Finishing match") }
     var askMinutes by remember { mutableIntStateOf(15) }
     var askResult by remember { mutableStateOf<String?>(null) }
@@ -169,7 +164,8 @@ fun ChildMySpaceScreen(
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
                         QrPairingAndCommandHandler.handleScannedPayload(
-                            context, dao, raw, TrustedTimeClock.now().trustedUtcMs
+                            context, dao, raw, TrustedTimeClock.now().trustedUtcMs,
+                            ownerAuthorized = OwnerAuth.isAuthorized(context, dao)
                         )
                     }
                     askResult = when (outcome) {
@@ -208,11 +204,11 @@ fun ChildMySpaceScreen(
                     if (parentDoorError != null) {
                         Text(parentDoorError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
-                    val hasAnyAuthConfigured = remember(showParentDoor) {
-                        ParentCommandEngine.hasLocalParentPin(context) ||
-                            ParentCommandEngine.getPairedSecretBase32(context) != null
+                    var canResetFreely by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) {
+                        canResetFreely = withContext(Dispatchers.IO) { OwnerAuth.needsNoUnlock(context, dao) }
                     }
-                    if (!hasAnyAuthConfigured && !DeviceOwnerEnforcer.isDeviceOwner(context)) {
+                    if (canResetFreely && !DeviceOwnerEnforcer.isDeviceOwner(context)) {
                         Spacer(Modifier.height(6.dp))
                         OutlinedButton(
                             onClick = {
@@ -229,13 +225,7 @@ fun ChildMySpaceScreen(
                 Button(onClick = {
                     scope.launch {
                         val outcome = withContext(Dispatchers.IO) {
-                            TotpVerificationService.verifyWithPinOrTotp(
-                                context,
-                                dao,
-                                parentTotpInput,
-                                TrustedTimeClock.now().trustedUtcMs,
-                                SystemClock.elapsedRealtime()
-                            )
+                            OwnerAuth.unlock(context, dao, parentTotpInput)
                         }
                         if (outcome.authorized) {
                             showParentDoor = false
@@ -252,6 +242,11 @@ fun ChildMySpaceScreen(
                 TextButton(onClick = { showParentDoor = false }) { Text("Cancel") }
             }
         )
+    }
+
+    if (usageOpen) {
+        UsageTimeScreen(onBack = { usageOpen = false })
+        return
     }
 
     val tabItems = listOf(
@@ -287,6 +282,7 @@ fun ChildMySpaceScreen(
                         .fillMaxWidth()
                         .combinedClickable(
                             onClick = {},
+                            onLongClickLabel = "Open Primary Phone access",
                             onLongClick = { showParentDoor = true }
                         )
                 ) {
@@ -467,7 +463,7 @@ fun ChildMySpaceScreen(
                                                     )
                                                 }
                                                 Text(
-                                                    text = day.cycleKey.takeLast(2),
+                                                    text = day.cycleKey.take(10).takeLast(2),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -475,6 +471,7 @@ fun ChildMySpaceScreen(
                                         }
                                     }
                                 }
+                                TextButton(onClick = { usageOpen = true }) { Text("See when & where, last 7 days") }
                                 if (usageBreakdown.appSummaries.size >= 2) {
                                     val totalAppMs = usageBreakdown.appSummaries.sumOf { it.totalMs }.coerceAtLeast(1L)
                                     val sliceColors = listOf(
@@ -610,7 +607,7 @@ fun ChildMySpaceScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                             Text(
-                                                "$startStr – $endStr • ${sess.timeOfDay}",
+                                                "$startStr – $endStr • ${sess.whereLabel}",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -677,7 +674,7 @@ fun ChildMySpaceScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Pick how you want your reminders and rhythm set inside your daily plan.",
+                                text = "Pick how early you want to hear that Night Quiet is about to start.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -687,31 +684,14 @@ fun ChildMySpaceScreen(
                     item {
                         GroupedSection(title = "Wind-Down Reminder") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(10, 5, 2).forEach { mins ->
+                                WindDownReminder.CHOICES.forEach { mins ->
                                     FilterChip(
                                         selected = windDownChoice == mins,
                                         onClick = {
                                             windDownChoice = mins
-                                            prefs.edit().putInt("wind_down_min", mins).apply()
+                                            WindDownReminder.setMinutesBefore(context, mins)
                                         },
                                         label = { Text("${mins}m before") }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        GroupedSection(title = "My Schedule Preference") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("Afternoon", "Balanced", "Evening").forEach { mode ->
-                                    FilterChip(
-                                        selected = splitChoice == mode,
-                                        onClick = {
-                                            splitChoice = mode
-                                            prefs.edit().putString("split_choice", mode).apply()
-                                        },
-                                        label = { Text(mode) }
                                     )
                                 }
                             }
@@ -769,11 +749,17 @@ fun ChildMySpaceScreen(
                                 val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
                                 statusQrToken = ParentCommandEngine.signRestrictedApps(
                                     TotpEngine.decodeBase32(b32),
-                                    ParentCommandEngine.getPairId(context),
+                                    ChildPhone.senderId(ParentCommandEngine.getPairId(context), ParentCommandEngine.getDeviceTag(context)),
                                     restrictedLabels,
                                     TrustedTimeClock.now().trustedUtcMs
                                 ).toTokenString()
                             }) { Text("Share Restricted Apps QR") }
+                            Text(
+                                "Next to other children's phones, the Primary Phone lists this one as " +
+                                    "${ChildPhone.labelOf(remember { ParentCommandEngine.getDeviceTag(context) })}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             if (statusQrToken != null) {
                                 QrCodeCard(
                                     payload = statusQrToken!!,
@@ -853,11 +839,10 @@ fun ChildMySpaceScreen(
                                         val req = ParentCommandEngine.buildSignedRequest(context, askMinutes, askReason, nowUtc)
                                         askQrPayload = req
                                         if (req != null) {
-                                            P2pSyncQueue.enqueue(context, req)
-                                            WifiP2pSyncManager.triggerImmediateFlush(context)
+                                            FamilyOutbox.send(context, req)
                                         }
                                         askResult = if (req != null) {
-                                            "Sent +${askMinutes}m over Wi-Fi (QR also ready below)."
+                                            "Request for +${askMinutes}m is on its way (QR also ready below)."
                                         } else {
                                             "Ready (+${askMinutes}m) — enter Primary Phone's 6-digit code."
                                         }
@@ -877,11 +862,18 @@ fun ChildMySpaceScreen(
                                 OutlinedButton(
                                     enabled = !borrowedToday,
                                     onClick = {
-                                        val ok = ParentCommandEngine.borrowFromTomorrow(context, todayCycleKey, tomorrowCycleKey, 15)
-                                        if (ok) {
-                                            borrowedToday = true
-                                            borrowAdjMin += 15
-                                            askResult = "Borrowed +15m from tomorrow's budget (once per day)."
+                                        scope.launch {
+                                            val ok = withContext(Dispatchers.IO) {
+                                                val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                                                GrantsLedger.borrowFromTomorrow(
+                                                    context, rule, 15, TrustedTimeClock.now(context = context).trustedUtcMs
+                                                )
+                                            }
+                                            if (ok) {
+                                                borrowedToday = true
+                                                borrowAdjMin += 15
+                                                askResult = "Borrowed +15m from tomorrow's budget (once per day)."
+                                            }
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth()
@@ -940,17 +932,12 @@ fun ChildMySpaceScreen(
                                     )
                                 }
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                            SwitchRow(
+                                checked = settings.useDynamicColor,
+                                onCheckedChange = onToggleDynamicColor,
+                                enabled = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
                             ) {
                                 Text("Wallpaper Accent Colors", style = MaterialTheme.typography.bodyMedium)
-                                Switch(
-                                    checked = settings.useDynamicColor,
-                                    onCheckedChange = onToggleDynamicColor,
-                                    enabled = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-                                )
                             }
                         }
                     }
@@ -965,7 +952,11 @@ fun ChildMySpaceScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .combinedClickable(onClick = {}, onLongClick = { showParentDoor = true })
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClickLabel = "Open Primary Phone access",
+                            onLongClick = { showParentDoor = true }
+                        )
                 )
             }
         }

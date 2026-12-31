@@ -61,6 +61,19 @@ interface LockDao {
     @Query("SELECT * FROM lock_usage_journal WHERE ruleId = :ruleId AND cycleKey = :cycleKey ORDER BY recordedAtUtc DESC LIMIT 5000")
     suspend fun getUsageJournal(ruleId: String, cycleKey: String): List<LockUsageJournalEntity>
 
+    /**
+     * One day of usage, with the ticks of each minute added up: a tick every 1.5 seconds is too much to load for hours of
+     * play. [day] is the date a cycle key starts with, so a changed reset hour or time zone does not hide older days.
+     */
+    @Query(
+        "SELECT MIN(id) AS id, ruleId, MIN(cycleKey) AS cycleKey, packageName, userSerial, MIN(bootId) AS bootId, " +
+            "MIN(startElapsedMs) AS startElapsedMs, MAX(endElapsedMs) AS endElapsedMs, SUM(deltaMs) AS deltaMs, " +
+            "source, MAX(recordedAtUtc) AS recordedAtUtc FROM lock_usage_journal " +
+            "WHERE ruleId = :ruleId AND cycleKey >= :day AND cycleKey < :day || '~' " +
+            "GROUP BY ruleId, packageName, userSerial, source, recordedAtUtc / 60000 ORDER BY recordedAtUtc ASC"
+    )
+    suspend fun getUsageByMinute(ruleId: String, day: String): List<LockUsageJournalEntity>
+
     @Insert
     suspend fun insertLockEvent(event: LockEventEntity): Long
 

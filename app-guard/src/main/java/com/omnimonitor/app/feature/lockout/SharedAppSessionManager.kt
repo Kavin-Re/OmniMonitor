@@ -102,20 +102,7 @@ object SharedAppSessionManager {
     }
 
     fun matchesSharedWebDomain(hostOrUrl: String): String? {
-        val rawHost = hostOrUrl.trim()
-            .lowercase()
-            .removePrefix("https://")
-            .removePrefix("http://")
-            .substringBefore(" ")
-            .substringBefore("/")
-            .substringBefore("?")
-            .substringBefore(":")
-        if (rawHost.isBlank()) return null
-        val cleaned = if (rawHost.endsWith(".translate.goog")) {
-            rawHost.removeSuffix(".translate.goog").replace('-', '.')
-        } else {
-            rawHost
-        }
+        val cleaned = WebAddress.hostOf(hostOrUrl) ?: return null
         return SHARED_WEB_DOMAINS.firstOrNull { cleaned == it }
             ?: SHARED_WEB_DOMAINS.firstOrNull { cleaned.endsWith(".$it") }
     }
@@ -210,7 +197,7 @@ object SharedAppSessionManager {
         activeChildSessions.clear()
         childLeftSinceElapsedMs.clear()
         context?.let {
-            it.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+            clearSessionKeys(it)
             cancelOngoingNotification(it)
         }
         return prevTarget
@@ -284,7 +271,7 @@ object SharedAppSessionManager {
         activeWebTarget: String?
     ): Boolean {
         if (targetKey.startsWith("webgame:")) {
-            val browserVisible = visiblePackages.any { it in UrlBarGamingWatcher.BROWSER_PACKAGES }
+            val browserVisible = visiblePackages.any(UrlBarGamingWatcher::isBrowser)
             if (!browserVisible) return false
             val watcherTarget = activeWebTarget ?: UrlBarGamingWatcher.lastMatch.value?.let {
                 "webgame:${it.matchedDomain}"
@@ -295,7 +282,7 @@ object SharedAppSessionManager {
         return targetKey in visiblePackages
     }
 
-    private fun isTransientSystemOrIme(pkg: String, selfPackage: String): Boolean {
+    internal fun isTransientSystemOrIme(pkg: String, selfPackage: String): Boolean {
         return pkg == selfPackage ||
             pkg == "com.omniguard.app" ||
             pkg == "com.omniguard.shared" ||
@@ -341,7 +328,7 @@ object SharedAppSessionManager {
         val duration = AdultSessionDuration.entries.firstOrNull { it.name == durName } ?: return
         val savedBootCount = prefs.getInt(KEY_BOOT_COUNT, -1)
         if (savedBootCount != safeBootCount(context)) {
-            prefs.edit().clear().apply()
+            clearSessionKeys(context)
             return
         }
         val started = prefs.getLong(KEY_STARTED_ELAPSED, 0L)
@@ -349,13 +336,24 @@ object SharedAppSessionManager {
         val expires = if (expiresRaw > 0L) expiresRaw else null
         val nowElapsed = safeElapsedRealtime()
         if (started > nowElapsed || (expires != null && nowElapsed >= expires)) {
-            prefs.edit().clear().apply()
+            clearSessionKeys(context)
             return
         }
         activeAdultSession = AdultSessionState(target, duration, started, expires)
     }
 
-    private fun safeBootCount(context: Context): Int =
+    /** Leaves the Shared Phone Mode switch, which lives in the same file, as it is. */
+    private fun clearSessionKeys(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_TARGET)
+            .remove(KEY_DURATION)
+            .remove(KEY_STARTED_ELAPSED)
+            .remove(KEY_EXPIRES_ELAPSED)
+            .remove(KEY_BOOT_COUNT)
+            .apply()
+    }
+
+    internal fun safeBootCount(context: Context): Int =
         runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0) }.getOrDefault(0)
 
     private fun postOngoingNotification(context: Context, state: AdultSessionState) {

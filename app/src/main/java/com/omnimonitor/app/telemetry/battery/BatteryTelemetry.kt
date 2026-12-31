@@ -19,8 +19,34 @@ data class BatterySnapshot(
     val healthLabel: String = "Unknown",
     val technology: String = "Unknown",
     val cycleCount: Int? = null,
-    val thermalHeadroom: Float? = null
+    val thermalHeadroom: Float? = null,
+    val isPlugged: Boolean = false
 )
+
+/** Brings the reading of the battery chip to microamperes, positive while charging. */
+internal object BatteryCurrent {
+    /** 20 A if it were milliamperes, which no phone charges with. */
+    private const val SURELY_MICRO = 20_000
+
+    fun provesMicroAmps(raw: Int): Boolean = raw != Int.MIN_VALUE && abs(raw) >= SURELY_MICRO
+
+    /**
+     * Android asks for microamperes, but the firmware of some phones answers in milliamperes. A phone that is awake
+     * draws far more than 20 mA, so smaller numbers are milliamperes unless this phone proved otherwise before.
+     * Next to a full battery the current can really be that small, so there the number is left alone.
+     */
+    fun microAmps(raw: Int, status: String, provenMicro: Boolean): Int? {
+        if (raw == Int.MIN_VALUE) return null
+        val flowing = status == "Charging" || status == "Discharging"
+        val micro = if (flowing && !provenMicro && !provesMicroAmps(raw)) raw * 1_000 else raw
+        // Some phones (e.g. Motorola Moto G34) report a negative current while charging.
+        return when (status) {
+            "Charging" -> abs(micro)
+            "Discharging" -> -abs(micro)
+            else -> micro
+        }
+    }
+}
 
 class BatteryTelemetry(private val context: Context) {
     fun sample(): BatterySnapshot {
@@ -45,16 +71,10 @@ class BatteryTelemetry(private val context: Context) {
             else -> "Unknown"
         }
 
-        // Calibrate sign: some OEMs (e.g. Motorola Moto G34) report negative uA while charging.
-        val currentNow: Int? = if (rawCurrent == Int.MIN_VALUE) {
-            null
-        } else if (status == "Charging" && rawCurrent < 0) {
-            -rawCurrent
-        } else if (status == "Discharging" && rawCurrent > 0) {
-            -rawCurrent
-        } else {
-            rawCurrent
-        }
+        val prefs = context.getSharedPreferences("battery_current_unit", Context.MODE_PRIVATE)
+        val provenMicro = prefs.getBoolean("micro_amps", false) || BatteryCurrent.provesMicroAmps(rawCurrent)
+        if (provenMicro && !prefs.contains("micro_amps")) prefs.edit().putBoolean("micro_amps", true).apply()
+        val currentNow = BatteryCurrent.microAmps(rawCurrent, status, provenMicro)
 
         val health = when (intent?.getIntExtra(BatteryManager.EXTRA_HEALTH, -1)) {
             BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
@@ -108,7 +128,8 @@ class BatteryTelemetry(private val context: Context) {
             healthLabel = health,
             technology = tech,
             cycleCount = cycleCount,
-            thermalHeadroom = headroom
+            thermalHeadroom = headroom,
+            isPlugged = (intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
         )
     }
 }

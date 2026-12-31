@@ -1,2 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- AppLockGuard lives in this module, so every app that uses it must get the permission. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- LocalFirewallVpnService finds the DNS servers of the current network. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- OmniNotificationRouter posts from this module. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+</manifest>

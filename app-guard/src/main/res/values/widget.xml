@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_background">#FFFFFF</color>
+    <color name="widget_outline">#D5DCE6</color>
+    <color name="widget_text">#121A26</color>
+    <color name="widget_text_secondary">#4A5768</color>
+    <color name="widget_accent">#0A66C2</color>
+    <color name="widget_track">#DCE3EC</color>
+    <dimen name="widget_corner">20dp</dimen>
+    <string name="widget_description">Time left today and the apps used most</string>
+    <string name="widget_refresh">Refresh</string>
+    <string name="widget_refreshing">Refreshing</string>
+</resources>

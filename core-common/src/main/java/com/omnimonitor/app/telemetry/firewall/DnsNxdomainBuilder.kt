@@ -137,7 +137,23 @@ object DnsNxdomainBuilder {
         response[dnsOffset + 2] = (0x80 or (reqFlagsHi and 0x01)).toByte()
         response[dnsOffset + 3] = 0x83.toByte()
         for (i in 6 until 12) response[dnsOffset + i] = 0
+        // IPv6 has no "no checksum" value, so receivers drop a UDP packet that carries 0.
+        val checksum = ipv6UdpChecksum(response)
+        response[ipHeaderLen + 6] = (checksum ushr 8).toByte()
+        response[ipHeaderLen + 7] = checksum.toByte()
         return response
+    }
+
+    /** Checksum over the addresses, length, protocol and the UDP part, whose own checksum bytes must be 0. */
+    fun ipv6UdpChecksum(packet: ByteArray): Int {
+        var sum = (packet.size - 40).toLong() + 17L
+        for (i in 8 until packet.size) {
+            val b = packet[i].toInt() and 0xFF
+            sum += if (i % 2 == 0) b shl 8 else b
+        }
+        while (sum ushr 16 != 0L) sum = (sum and 0xFFFF) + (sum ushr 16)
+        val value = sum.inv().toInt() and 0xFFFF
+        return if (value == 0) 0xFFFF else value
     }
 
     fun ipv4Checksum(header: ByteArray, ihl: Int): Int {

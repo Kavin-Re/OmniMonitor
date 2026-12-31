@@ -359,5 +359,71 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+    /** Hourly and daily figures, "not measured" traffic, and no more tables of the lock feature that moved to OmniGuard. */
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `metric_rollups` (
+                    `metric` TEXT NOT NULL,
+                    `bucketMs` INTEGER NOT NULL,
+                    `bucketStartUtc` INTEGER NOT NULL,
+                    `samples` INTEGER NOT NULL,
+                    `minValue` REAL NOT NULL,
+                    `maxValue` REAL NOT NULL,
+                    `avgValue` REAL NOT NULL,
+                    PRIMARY KEY(`metric`, `bucketMs`, `bucketStartUtc`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `network_samples_new` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `timestampUtc` INTEGER NOT NULL,
+                    `elapsedRealtimeMs` INTEGER NOT NULL,
+                    `bootId` TEXT NOT NULL,
+                    `rxBytesPerSec` INTEGER NOT NULL,
+                    `txBytesPerSec` INTEGER NOT NULL,
+                    `wifiBytes24h` INTEGER,
+                    `mobileBytes24h` INTEGER,
+                    `tetheringBytes24h` INTEGER,
+                    `activeTransport` TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            // The live service used to write 0 for both when it had not measured them.
+            db.execSQL(
+                """
+                INSERT INTO `network_samples_new`
+                SELECT `id`, `timestampUtc`, `elapsedRealtimeMs`, `bootId`, `rxBytesPerSec`, `txBytesPerSec`,
+                    CASE WHEN `wifiBytes24h` = 0 AND `mobileBytes24h` = 0 THEN NULL ELSE `wifiBytes24h` END,
+                    CASE WHEN `wifiBytes24h` = 0 AND `mobileBytes24h` = 0 THEN NULL ELSE `mobileBytes24h` END,
+                    `tetheringBytes24h`, `activeTransport`
+                FROM `network_samples`
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE `network_samples`")
+            db.execSQL("ALTER TABLE `network_samples_new` RENAME TO `network_samples`")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_network_samples_timestampUtc` ON `network_samples` (`timestampUtc`)")
+            for (table in LOCK_TABLES) db.execSQL("DROP TABLE IF EXISTS `$table`")
+        }
+    }
+
+    private val LOCK_TABLES = listOf(
+        "lock_rules",
+        "lock_rule_members",
+        "lock_pool_usage",
+        "lock_usage_journal",
+        "lock_events",
+        "lock_timers",
+        "lock_suspensions",
+        "pip_appop_journal",
+        "totp_config",
+        "totp_recovery_codes"
+    )
+
+    val ALL: Array<Migration> = arrayOf(
+        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7
+    )
 }

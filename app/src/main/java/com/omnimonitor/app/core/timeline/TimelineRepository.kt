@@ -49,6 +49,7 @@ class TimelineRepository(
 ) {
     private val timelineDao = db.timelineDao()
     private val sampleDao = db.sampleDao()
+    private var lastBatteryEvent: String? = null
 
     fun observeRecentEvents(limit: Int = 100): Flow<List<TimelineEvent>> {
         return timelineDao.observeRecent(limit).map { rows ->
@@ -93,14 +94,21 @@ class TimelineRepository(
             confidence = 1.0f,
             summary = "Battery $levelPercent% ($statusLabel, ${String.format("%.1f", temperatureC)}°C)"
         )
-        sampleDao.recordBatteryWithEvent(sample, event, timelineDao)
+        // The timeline shows changes. The samples themselves are in their own table.
+        val state = "$levelPercent $statusLabel"
+        if (state == lastBatteryEvent) {
+            sampleDao.insertBatterySample(sample)
+        } else {
+            sampleDao.recordBatteryWithEvent(sample, event, timelineDao)
+            lastBatteryEvent = state
+        }
     }
 
     suspend fun recordNetworkSample(
         rxBytesPerSec: Long,
         txBytesPerSec: Long,
-        wifiBytes24h: Long,
-        mobileBytes24h: Long,
+        wifiBytes24h: Long?,
+        mobileBytes24h: Long?,
         tetheringBytes24h: Long?,
         activeTransport: String
     ) {
@@ -292,6 +300,10 @@ class TimelineRepository(
             hotspotEventsCount = events.count { it.eventType == "HOTSPOT" }
         )
     }
+
+    /** Events of a window that are older than [beforeUtc] and [beforeId], newest first. */
+    suspend fun olderEvents(startUtc: Long, beforeUtc: Long, beforeId: Long, limit: Int): List<TimelineEvent> =
+        timelineDao.queryOlder(startUtc, beforeUtc, beforeId, limit).map { it.toDomain() }
 
     companion object {
         fun countNotificationsFollowedByUnlock(

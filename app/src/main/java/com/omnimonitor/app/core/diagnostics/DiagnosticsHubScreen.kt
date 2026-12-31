@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.omnimonitor.app.ui.components.rememberDocumentSaver
 import com.omnimonitor.app.core.monitoring.FloatingHudService
 import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.security.AppLockGuard
@@ -42,7 +43,6 @@ import com.omnimonitor.app.ui.components.SegmentedPillTabs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 @Composable
 fun DiagnosticsHubScreen(
@@ -205,13 +205,13 @@ fun DiagnosticsHubScreen(
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Split-Aware APK Export", fontWeight = FontWeight.SemiBold)
                             OutlinedTextField(value = apkExportPkg, onValueChange = { apkExportPkg = it }, label = { Text("Package Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            val apkSaver = rememberDocumentSaver { apkExportStatus = it }
                             Button(onClick = {
-                                scope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        val out = File(context.filesDir, "${apkExportPkg}_split.zip")
-                                        ApkExportAndFreeze.exportSplitApksToZip(context, apkExportPkg.trim(), out)
-                                    }
-                                    apkExportStatus = if (res.success) "Exported ${res.apkCount} APK(s) to ${res.outputPath}" else "Failed: ${res.error}"
+                                val pkg = apkExportPkg.trim()
+                                if (ApkExportAndFreeze.collectApkPaths(context, pkg).isEmpty()) {
+                                    apkExportStatus = "No installed app with that package name."
+                                } else {
+                                    apkSaver.save("$pkg.zip", "application/zip") { ApkExportAndFreeze.writeSplitApks(context, pkg, it) }
                                 }
                             }) { Text("Export Split APKs (.zip)") }
                             apkExportStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

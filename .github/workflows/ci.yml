@@ -9,6 +9,11 @@ on:
 jobs:
   build-test-lint:
     runs-on: ubuntu-latest
+    env:
+      OMNI_VERSION_CODE: ${{ github.run_number }}
+      # Robolectric downloads its Android jars while the tests run. Maven Central can refuse GitHub's shared
+      # addresses, and then every such test fails. This is Google's mirror of Maven Central.
+      JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,5 +27,37 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Keep Robolectric's Android jars between runs
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+
       - name: Run unit tests, lint & debug build
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon
+        run: >
+          ./gradlew --no-daemon
+          testDebugUnitTest lintDebug
+          :app-guard:testSharedPhoneDebugUnitTest :app-guard:testFamilyDebugUnitTest
+          :app-guard:lintSharedPhoneDebug :app-guard:lintFamilyDebug
+          assembleDebug
+
+      - name: Check that both guard flavors were tested
+        run: |
+          for flavor in SharedPhone Family; do
+            ls app-guard/build/test-results/test${flavor}DebugUnitTest/TEST-*.xml > /dev/null
+          done
+
+      - name: Test the Magisk boot script
+        run: sh magisk-omniguard/test/service_test.sh
+
+      - name: Build release variants
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Check that R8 kept the Shizuku call that is found by name
+        run: |
+          for variant in sharedPhoneRelease familyRelease; do
+            sed -n '/^rikka.shizuku.Shizuku -> rikka.shizuku.Shizuku:/,/^[^ #]/p' \
+              app-guard/build/outputs/mapping/$variant/mapping.txt | grep -q ' newProcess(.* -> newProcess$'
+          done
+          sed -n '/^rikka.shizuku.Shizuku -> rikka.shizuku.Shizuku:/,/^[^ #]/p' \
+            app-sentinel/build/outputs/mapping/release/mapping.txt | grep -q ' newProcess(.* -> newProcess$'

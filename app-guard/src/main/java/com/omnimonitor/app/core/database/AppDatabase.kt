@@ -4,10 +4,14 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.omnimonitor.app.core.database.dao.GrantDao
 import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.dao.MeshDao
 import com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity
 import com.omnimonitor.app.core.database.entity.LockEventEntity
+import com.omnimonitor.app.core.database.entity.LockGrantEntity
 import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 import com.omnimonitor.app.core.database.entity.LockRuleMemberEntity
@@ -32,27 +36,61 @@ import com.omnimonitor.app.core.database.entity.TotpRecoveryCodeEntity
         TotpRecoveryCodeEntity::class,
         LockUsageJournalEntity::class,
         DeviceMeshPeerEntity::class,
-        MeshOutboxEntity::class
+        MeshOutboxEntity::class,
+        LockGrantEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun lockDao(): LockDao
     abstract fun meshDao(): MeshDao
+    abstract fun grantDao(): GrantDao
 
     companion object {
+        const val DB_NAME = "omniguard.db"
+
+        /** Adds the grants ledger and a queue with delivery receipts. The old holiday grace and borrowed minutes are moved in by GrantsLedger. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `lock_grants` (`grantId` TEXT NOT NULL, `ruleId` TEXT NOT NULL, " +
+                        "`type` TEXT NOT NULL, `minutes` INTEGER NOT NULL, `cycleKey` TEXT, " +
+                        "`startsAtUtc` INTEGER NOT NULL, `expiresAtUtc` INTEGER NOT NULL, `source` TEXT NOT NULL, " +
+                        "`active` INTEGER NOT NULL, PRIMARY KEY(`grantId`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_grants_ruleId_active` ON `lock_grants` (`ruleId`, `active`)")
+                // Nothing ever wrote to the first mesh_outbox, so it can be replaced.
+                db.execSQL("DROP TABLE IF EXISTS `mesh_outbox`")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `mesh_outbox` (`tokenId` TEXT NOT NULL, `targetPeerId` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, `payload` TEXT NOT NULL, `createdAtUtc` INTEGER NOT NULL, " +
+                        "`expiresAtUtc` INTEGER NOT NULL, `status` TEXT NOT NULL, `relayed` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`tokenId`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_mesh_outbox_kind_status` ON `mesh_outbox` (`kind`, `status`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "omniguard.db"
-                ).build().also { INSTANCE = it }
+                INSTANCE ?: build(context, DB_NAME).also { INSTANCE = it }
             }
+        }
+
+        internal fun build(context: Context, name: String): AppDatabase =
+            Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
+                .addMigrations(MIGRATION_1_2)
+                .build()
+
+        /** Closes the database and runs [block] before anyone can open it again. The next caller gets a new instance. */
+        internal fun replaceWhileClosed(block: () -> Unit) = synchronized(this) {
+            INSTANCE?.close()
+            INSTANCE = null
+            block()
         }
     }
 }

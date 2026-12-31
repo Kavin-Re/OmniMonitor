@@ -28,6 +28,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -44,7 +50,9 @@ fun ScrubbableLineChart(
     lineColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier
 ) {
-    var selectedIdx by remember(points) { mutableIntStateOf(-1) }
+    // Values that cannot be drawn cannot be selected either.
+    val shown = remember(points) { points.filter { it.value.isFinite() } }
+    var selectedIdx by remember(shown) { mutableIntStateOf(-1) }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -52,7 +60,7 @@ fun ScrubbableLineChart(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(title, fontWeight = FontWeight.SemiBold)
-            val active = points.getOrNull(selectedIdx) ?: points.lastOrNull()
+            val active = shown.getOrNull(selectedIdx) ?: shown.lastOrNull()
             if (active != null) {
                 Text(
                     text = "${active.label}: ${"%.1f".format(active.value)}$unit",
@@ -62,51 +70,71 @@ fun ScrubbableLineChart(
             }
         }
         Spacer(Modifier.height(6.dp))
+        val summary = chartSummary(title, shown.map { it.value }, unit)
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(140.dp)
-                .pointerInput(points) {
+                .chartSemantics(summary, shown.size, selectedIdx, { "${shown[it].label}: ${"%.1f".format(shown[it].value)}$unit" }) { selectedIdx = it }
+                .pointerInput(shown) {
                     detectHorizontalDragGestures(
                         onDragEnd = { },
                         onHorizontalDrag = { change, _ ->
-                            if (points.isNotEmpty() && size.width > 0) {
+                            if (shown.isNotEmpty() && size.width > 0) {
                                 val fraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                selectedIdx = kotlin.math.round(fraction * (points.size - 1)).toInt()
-                                    .coerceIn(0, points.lastIndex)
+                                selectedIdx = kotlin.math.round(fraction * (shown.size - 1)).toInt()
+                                    .coerceIn(0, shown.lastIndex)
                             }
                         }
                     )
                 }
         ) {
-            val finitePoints = points.filter { it.value.isFinite() }
-            if (finitePoints.isEmpty()) return@Canvas
-            if (finitePoints.size == 1) {
+            if (shown.isEmpty()) return@Canvas
+            if (shown.size == 1) {
                 val cy = size.height * 0.5f
                 drawLine(lineColor.copy(alpha = 0.35f), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 2f)
                 drawCircle(lineColor, radius = 8f, center = Offset(size.width * 0.5f, cy))
                 return@Canvas
             }
-            val maxVal = (finitePoints.maxOf { it.value }).coerceAtLeast(1f)
-            val minVal = finitePoints.minOf { it.value }
+            val maxVal = (shown.maxOf { it.value }).coerceAtLeast(1f)
+            val minVal = shown.minOf { it.value }
             val span = (maxVal - minVal).coerceAtLeast(1f)
-            val stepX = size.width / (finitePoints.size - 1).toFloat()
+            val stepX = size.width / (shown.size - 1).toFloat()
 
             val path = Path()
-            finitePoints.forEachIndexed { idx, pt ->
+            shown.forEachIndexed { idx, pt ->
                 val x = idx * stepX
                 val y = size.height - ((pt.value - minVal) / span) * (size.height * 0.85f) - size.height * 0.08f
                 if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             drawPath(path = path, color = lineColor, style = Stroke(width = 4f))
 
-            if (selectedIdx in finitePoints.indices) {
+            if (selectedIdx in shown.indices) {
                 val x = selectedIdx * stepX
-                val y = size.height - ((finitePoints[selectedIdx].value - minVal) / span) * (size.height * 0.85f) - size.height * 0.08f
+                val y = size.height - ((shown[selectedIdx].value - minVal) / span) * (size.height * 0.85f) - size.height * 0.08f
                 drawLine(Color.Gray.copy(alpha = 0.5f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 2f)
                 drawCircle(lineColor, radius = 8f, center = Offset(x, y))
             }
         }
+    }
+}
+
+/** Lets a screen reader step through the points of a chart, as with a slider. Without a selection it is at the last one. */
+internal fun Modifier.chartSemantics(
+    summary: String,
+    count: Int,
+    selected: Int,
+    describe: (Int) -> String,
+    onSelect: (Int) -> Unit
+): Modifier = semantics {
+    contentDescription = summary
+    if (count < 2) return@semantics
+    val current = if (selected in 0 until count) selected else count - 1
+    stateDescription = describe(current)
+    progressBarRangeInfo = ProgressBarRangeInfo(current.toFloat(), 0f..(count - 1).toFloat(), (count - 2).coerceAtLeast(0))
+    setProgress { target ->
+        val next = kotlin.math.round(target).toInt().coerceIn(0, count - 1)
+        (next != current).also { if (it) onSelect(next) }
     }
 }
 

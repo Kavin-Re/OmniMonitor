@@ -48,6 +48,8 @@ data class LiveLockoutBanner(
     val warningMinutesLeft: Int?
 )
 
+private data class LiveCountdown(val packageName: String, val remainingMs: Long, val inSaveGrace: Boolean)
+
 object GameLockoutCoordinator {
     const val DEFAULT_GAMES_POOL_ID = "games_pool_default"
 
@@ -63,20 +65,67 @@ object GameLockoutCoordinator {
     @Volatile
     var currentlyLockedPackages: Set<String> = emptySet()
 
+    /** The rule that locks each package in [currentlyLockedPackages], so a pass is granted for the right rule. */
+    @Volatile
+    var lockedRuleByPackage: Map<String, String> = emptyMap()
+        private set
+
+    private var callYieldLoggedFor: String? = null
+
     @Volatile
     private var lastTickElapsedMs: Long = 0L
+    private var lastTickUptimeMs: Long = 0L
+    private var lastTickCounted = true
 
     @Volatile
-    private var continuousSessionMs: Long = 0L
+    private var screenOffAtElapsedMs: Long = 0L
 
-    @Volatile
-    private var lastGameActiveElapsedMs: Long = 0L
+    /** The phone may sleep before the next tick, so the end of use is remembered here. */
+    fun onScreenOff(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        screenOffAtElapsedMs = nowElapsedMs
+    }
+
+    /**
+     * How much of the time since the last tick was use. [lastCounted]: the screen was on and unlocked at that tick.
+     * Sleep never counts, and nothing counts between the screen going off and the first look after it.
+     */
+    internal fun usedSinceLastTick(
+        elapsedMs: Long, awakeMs: Long, lastCounted: Boolean, screenOffAfterMs: Long?, limitedAppWasVisible: Boolean
+    ): Long {
+        val used = when {
+            screenOffAfterMs != null -> screenOffAfterMs
+            !lastCounted -> elapsedMs.coerceAtMost(FAST_TICK_MS)
+            else -> elapsedMs
+        }
+        return used.coerceAtMost(awakeMs).coerceIn(0L, 60_000L)
+            // Nothing limited was open at the last tick, so an app open now was opened just before this one.
+            .let { if (limitedAppWasVisible) it else it.coerceAtMost(FAST_TICK_MS) }
+    }
 
     private val sentWarnings = mutableSetOf<String>()
+    private var foregroundCursor = ForegroundEventCursor()
+
+    /** Whether the last tick saw something with a limit. If not, the next tick may wait longer. */
+    @Volatile
+    private var limitedAppVisible = true
+
+    const val FAST_TICK_MS = 1_500L
+    const val SLOW_TICK_MS = 15_000L
+
+    /** [wokenByWindows]: the accessibility service is on and starts a tick whenever another app opens. */
+    fun nextTickDelayMs(context: Context, wokenByWindows: Boolean): Long = when {
+        !wokenByWindows || limitedAppVisible -> FAST_TICK_MS
+        SharedAppSessionManager.getActiveAdultSession(context, SystemClock.elapsedRealtime()) != null -> FAST_TICK_MS
+        else -> SLOW_TICK_MS
+    }
+
     private val tickMutex = kotlinx.coroutines.sync.Mutex()
 
     @Volatile
     private var lastObservedForegroundPkg: String? = null
+
+    /** The app opened last, not counting our own screens, so leaving the mindful pause is not a new opening. */
+    private var openedPkg: String? = null
 
     @Volatile
     var sleepSchedule: LockScheduleWindow = LockScheduleWindow(
@@ -115,8 +164,6 @@ object GameLockoutCoordinator {
         )
         studySchedule = studySchedule.copy(enabled = prefs.getBoolean("study_enabled", false))
         mindfulPauseEnabled = prefs.getBoolean("mindful_pause_enabled", false)
-        continuousSessionMs = prefs.getLong("continuous_session_ms", 0L)
-        lastGameActiveElapsedMs = prefs.getLong("last_game_active_elapsed_ms", 0L)
     }
 
     fun setSleepWindow(context: Context, startMinuteOfDay: Int, endMinuteOfDay: Int) {
@@ -245,8 +292,8 @@ object GameLockoutCoordinator {
 
     suspend fun grantEarnedTimeMinutes(context: Context, minutes: Int, reason: String = "earn_time"): Int {
         val safeMin = minutes.coerceIn(1, 60)
-        val current = ParentCommandEngine.getHolidayGraceMinutes(context)
-        ParentCommandEngine.setHolidayGraceMinutes(context, current + safeMin)
+        val rule = ensureDefaultGamesPool(context)
+        GrantsLedger.addEarnedTime(context, rule, safeMin, TrustedTimeClock.now(context = context).trustedUtcMs, reason)
         incrementGrantEpoch(context)
         val dao = AppDatabase.getInstance(context).lockDao()
         dao.insertLockEvent(
@@ -265,21 +312,24 @@ object GameLockoutCoordinator {
         return safeMin
     }
 
-    fun isCallActive(context: Context): Boolean {
+    /**
+     * True when a call is on screen or ringing and must not be covered. An open microphone alone is not enough:
+     * in-game voice chat and a call left running behind a game also use MODE_IN_COMMUNICATION.
+     */
+    fun isCallActive(context: Context, foregroundPkg: String?): Boolean {
         val callState = runCatching {
             val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
             @Suppress("DEPRECATION")
             tm?.callState ?: android.telephony.TelephonyManager.CALL_STATE_IDLE
         }.getOrDefault(android.telephony.TelephonyManager.CALL_STATE_IDLE)
-
         val audioMode = runCatching {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
             am?.mode ?: android.media.AudioManager.MODE_NORMAL
         }.getOrDefault(android.media.AudioManager.MODE_NORMAL)
-        val inCallByAudio = audioMode == android.media.AudioManager.MODE_IN_CALL ||
-            audioMode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
-            audioMode == android.media.AudioManager.MODE_RINGTONE
-        return ProtectedPackageGuard.shouldYieldOverlayForCallState(callState) || inCallByAudio
+        val dialer = runCatching {
+            context.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
+        }.getOrNull()
+        return ProtectedPackageGuard.shouldYieldForCall(callState, audioMode, foregroundPkg, dialer)
     }
 
     fun getHumanAppLabel(context: Context?, packageName: String): String {
@@ -296,6 +346,7 @@ object GameLockoutCoordinator {
     @Volatile private var lastTimerLabel: String? = null
     @Volatile private var lastTimerInGrace: Boolean = false
     @Volatile private var lastTimerEndMs: Long = 0L
+    @Volatile private var lastWidgetState: String? = null
 
     fun cancelLiveCountdownNotification(context: Context?) {
         lastTimerLabel = null
@@ -343,7 +394,7 @@ object GameLockoutCoordinator {
             .setSilent(true)
             .build()
 
-        val title = if (inSaveGrace) "Time's up — 2m to save & exit" else "$appLabel • Focus timer"
+        val title = if (inSaveGrace) "Time's up — save & exit" else "$appLabel • Focus timer"
         val builder = NotificationCompat.Builder(context, LIVE_TIMER_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
@@ -562,9 +613,20 @@ object GameLockoutCoordinator {
      */
     suspend fun tickEnforcement(context: Context) {
         tickMutex.withLock {
+            val gap = runCatching { ProtectionHeartbeat.beat(context) }.getOrNull()
             tickEnforcementLocked(context)
+            if (gap != null) {
+                runCatching {
+                    if (AppDatabase.getInstance(context).lockDao().getEnabledRules().isNotEmpty()) {
+                        ProtectionHeartbeat.report(context, gap)
+                    }
+                }
+            }
         }
     }
+
+    /** Runs [block] while no tick can suspend an app again. */
+    internal suspend fun <T> withoutEnforcement(block: () -> T): T = tickMutex.withLock { block() }
 
     private suspend fun tickEnforcementLocked(context: Context) {
         loadPersistedState(context)
@@ -573,23 +635,35 @@ object GameLockoutCoordinator {
         val enabledRules = dao.getEnabledRules()
         if (enabledRules.isEmpty()) {
             _liveBanner.value = null
-            NotificationSnoozeRegistry.snoozedPackages = emptySet()
+            limitedAppVisible = false
+            refreshWidgetOnChange(context, "off")
+            cancelLiveCountdownNotification(context)
+            publishAndReconcile(context, dao, DesiredLockState())
             return
         }
 
         val nowElapsed = SystemClock.elapsedRealtime()
+        val nowUptime = SystemClock.uptimeMillis()
         val deltaMs = if (lastTickElapsedMs in 1 until nowElapsed) {
-            (nowElapsed - lastTickElapsedMs).coerceAtMost(60_000L)
+            usedSinceLastTick(
+                elapsedMs = nowElapsed - lastTickElapsedMs,
+                awakeMs = nowUptime - lastTickUptimeMs,
+                lastCounted = lastTickCounted,
+                screenOffAfterMs = (screenOffAtElapsedMs - lastTickElapsedMs).takeIf { it > 0L && lastTickCounted },
+                limitedAppWasVisible = limitedAppVisible
+            )
         } else 0L
         lastTickElapsedMs = nowElapsed
+        lastTickUptimeMs = nowUptime
 
-        val nowUtc = resolveTrustedNowAndPersistAnchor(context, nowElapsed)
+        val nowUtc = TrustedTimeClock.now(context = context, elapsedRealtimeMs = nowElapsed).trustedUtcMs
         runCatching { GuestVisitManager.isGuestVisitActive(context, dao, nowUtc, nowElapsed) }
         val pmPower = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         val isInteractive = pmPower?.isInteractive ?: true
         val isKeyguardLocked = km?.isKeyguardLocked ?: false
+        lastTickCounted = isInteractive && !isKeyguardLocked
         val interruptionFilter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
         val (foregroundPkg, rawMultiWindowPkgs) = queryVisiblePackages(context, nowUtc)
@@ -610,6 +684,7 @@ object GameLockoutCoordinator {
         }
         if (!isInteractive || isKeyguardLocked) {
             SharedAppSessionManager.onScreenOff(context)
+            GameLaunchPromptManager.onScreenOff()
         }
         SharedAppSessionManager.onForegroundChanged(
             context = context,
@@ -618,9 +693,27 @@ object GameLockoutCoordinator {
             nowElapsedMs = nowElapsed,
             activeWebTarget = activeWebGameTag
         )
-        val snoozedSet = mutableSetOf<String>()
-        val lockedNowSet = mutableSetOf<String>()
+        GameLaunchPromptManager.onForegroundChanged(
+            visiblePackages = visiblePackages,
+            selfPackage = context.packageName,
+            nowElapsedMs = nowElapsed
+        )
+        val policyInputs = mutableListOf<RuleLockInput>()
+        val rulesLockedThisTick = mutableSetOf<String>()
+        var burstThisTick: Boolean? = null // One opening counts once, also for an app in several rules.
+        val enforcedThisTick = mutableMapOf<String, String>()
+        val canShowChooser = Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isWorking(context)
+        val adultSessionTarget = SharedAppSessionManager.getActiveAdultSession(context, nowElapsed)
+            ?.let { SharedAppSessionManager.canonicalTargetKey(it.targetKey) }
 
+        val savedRuntime = RuleRuntimeStore.load(context, nowElapsed)
+        val runtimeByRule = savedRuntime.filterKeys { id -> enabledRules.any { it.ruleId == id } }.toMutableMap()
+        // One countdown is shown for all rules: the one that ends first.
+        var countdown: LiveCountdown? = null
+
+        var launchPrompt: LaunchPrompt? = null
+        var chooserShown = false
+        var sawLimitedApp = activeWebGameTag != null
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
             val baseMembers = dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.map { it.packageName }.toSet()
@@ -630,6 +723,7 @@ object GameLockoutCoordinator {
                 )
             val members = if (includeWebTarget) baseMembers + activeWebGameTag!! else baseMembers
             if (members.isEmpty()) continue
+            if (visiblePackages.any { it in members }) sawLimitedApp = true
 
             val currentUsage = dao.getPoolUsage(rule.ruleId, cycleKey)
             val activeTimers = dao.getActiveTimers().filter { it.ruleId == rule.ruleId }
@@ -644,28 +738,47 @@ object GameLockoutCoordinator {
             val validTimers = activeTimers.filter { it.timerKey !in expiredKeys }
             val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             val studySprintActive = validTimers.any { it.timerType == "STUDY_SPRINT" }
-            if (hasActivePass && !studySprintActive) continue
+            val allowance = GrantsLedger.allowance(context, rule, nowUtc)
+            if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
+                val usedMinutes = (currentUsage?.usedMs ?: 0L) / 60_000L
+                refreshWidgetOnChange(context, "$cycleKey|$usedMinutes|${allowance.effectiveBudgetMs}|${allowance.lockNow}")
+            }
+            if (hasActivePass && !studySprintActive && !allowance.lockNow) continue // Not locked: left out of policyInputs.
 
             val cooldownActive = validTimers.any { it.timerType == "COOLDOWN" }
-            val gapSinceActive = if (lastGameActiveElapsedMs > 0L) (nowElapsed - lastGameActiveElapsedMs) else 0L
-            val holidayGraceMs = if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
-                ParentCommandEngine.getHolidayGraceMinutes(context) * 60_000L
-            } else 0L
-            val borrowAdjMs = if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
-                ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, cycleKey) * 60_000L
-            } else 0L
-            val effectiveBudgetMs = (rule.dailyBudgetMs + holidayGraceMs + borrowAdjMs).coerceAtLeast(0L)
+            val runtime = runtimeByRule[rule.ruleId] ?: RuleRuntimeState()
+            val effectiveBudgetMs = allowance.effectiveBudgetMs
             val effectiveRule = if (effectiveBudgetMs != rule.dailyBudgetMs) {
                 rule.copy(dailyBudgetMs = effectiveBudgetMs)
             } else rule
 
             val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
-            val isScheduledLock = isSleepNow ||
+            val isScheduledLock = allowance.lockNow || isSleepNow ||
                 ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc) ||
                 studySprintActive
-            val remainingMsForShared = (effectiveBudgetMs - (currentUsage?.usedMs ?: 0L)).coerceAtLeast(0L)
+            val remainingMsForShared = allowance.remainingMs(currentUsage?.usedMs ?: 0L)
             val sharedModeActive = SharedAppSessionManager.isSharedModeActive(context)
-            var effectiveVisiblePackages = visiblePackages
+            policyInputs += RuleLockInput(
+                ruleId = rule.ruleId,
+                members = members,
+                exemptMembers = members.filterTo(mutableSetOf()) { pkg ->
+                    isCountOnlyTarget(context, pkg) ||
+                        // Shared apps are handled by the chooser, which offers an Adult Session even at 0m.
+                        (sharedModeActive && SharedAppSessionManager.isSharedTarget(pkg) &&
+                            (SharedAppSessionManager.canonicalTargetKey(pkg) == adultSessionTarget ||
+                                (canShowChooser && !cooldownActive)))
+                },
+                usedMs = currentUsage?.usedMs ?: 0L,
+                effectiveBudgetMs = effectiveBudgetMs,
+                saveGraceUsed = currentUsage?.saveGraceUsed ?: false,
+                hasActivePass = hasActivePass,
+                studySprintActive = studySprintActive,
+                cooldownActive = cooldownActive,
+                scheduledLock = isScheduledLock,
+                lockNow = allowance.lockNow
+            )
+            // Nobody plays while the launch dialog covers the game, even if its window is still listed.
+            var effectiveVisiblePackages = visiblePackages - setOfNotNull(GameLaunchPromptManager.packageBehindPrompt(nowElapsed))
             // Handle per-device Count-Only targets (e.g. YouTube tracked in SessionTimeline without closing/locking).
             val countOnlyActive = effectiveVisiblePackages.filter { pkg ->
                 (pkg in members || (sharedModeActive && pkg.startsWith("webgame:"))) &&
@@ -697,7 +810,7 @@ object GameLockoutCoordinator {
                                     startElapsedMs = startMs,
                                     endElapsedMs = nowElapsed,
                                     deltaMs = accumulated,
-                                    source = "COUNT_ONLY",
+                                    source = journalSource(context, "COUNT_ONLY", countPkg, urlMatch),
                                     recordedAtUtc = nowUtc
                                 )
                             )
@@ -726,7 +839,7 @@ object GameLockoutCoordinator {
                 ) {
                     SharedGateDecision.ALLOW_ADULT_UNCOUNTED -> {
                         val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
-                        effectiveVisiblePackages = visiblePackages.filterNot { pkg ->
+                        effectiveVisiblePackages = effectiveVisiblePackages.filterNot { pkg ->
                             SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
                         }.toSet()
                     }
@@ -734,7 +847,7 @@ object GameLockoutCoordinator {
                     SharedGateDecision.SHOW_CHOOSER_LOCKED_AT_ZERO -> {
                         val remMin = (remainingMsForShared / 60_000L).toInt().coerceAtLeast(0)
                         val zeroBudget = isScheduledLock || remainingMsForShared <= 0L
-                        if (!drillModeEnabled && (Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isServiceEnabled(context))) {
+                        if (!drillModeEnabled && (Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isWorking(context))) {
                             val reasonText = when {
                                 isScheduledLock -> "Night Quiet / Study active — Adult Session (Quick PIN) available"
                                 zeroBudget -> "Daily budget reached — Adult Session (Quick PIN) available"
@@ -749,9 +862,10 @@ object GameLockoutCoordinator {
                                 putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, remMin)
                                 putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, zeroBudget)
                             }
-                            runCatching { launchBlockerIntent(context, chooserIntent) }
+                            BlockerLauncher.launch(context, chooserIntent)
+                            chooserShown = true
                             val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
-                            effectiveVisiblePackages = visiblePackages.filterNot { pkg ->
+                            effectiveVisiblePackages = effectiveVisiblePackages.filterNot { pkg ->
                                 SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
                             }.toSet()
                         }
@@ -770,16 +884,18 @@ object GameLockoutCoordinator {
                     isInteractive = isInteractive,
                     isKeyguardLocked = isKeyguardLocked,
                     interruptionFilter = interruptionFilter,
-                    continuousSessionMs = continuousSessionMs,
-                    gapSinceLastActiveMs = gapSinceActive,
+                    continuousSessionMs = runtime.sessionMs,
+                    gapSinceLastActiveMs = runtime.gapMs(nowElapsed),
                     cooldownActive = cooldownActive,
                     deltaMs = deltaMs
                 )
             )
 
             if (!tickResult.pauseCounting && !isScheduledLock && deltaMs > 0L) {
-                lastGameActiveElapsedMs = nowElapsed
-                continuousSessionMs = if (tickResult.resetContinuousSession) 0L else continuousSessionMs + deltaMs
+                runtimeByRule[rule.ruleId] = RuleRuntimeState(
+                    sessionMs = if (tickResult.resetContinuousSession) 0L else runtime.sessionMs + deltaMs,
+                    lastActiveElapsedMs = nowElapsed
+                )
                 val updated = LockPolicyEngine.addUnionPoolDelta(currentUsage, rule.ruleId, cycleKey, deltaMs, nowUtc)
                 val withGraceFlag = if (tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
                     updated.usedMs >= effectiveRule.dailyBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS
@@ -798,13 +914,13 @@ object GameLockoutCoordinator {
                             startElapsedMs = (nowElapsed - deltaMs).coerceAtLeast(0L),
                             endElapsedMs = nowElapsed,
                             deltaMs = deltaMs,
-                            source = "TICK",
+                            source = journalSource(context, "TICK", trigPkg, urlMatch),
                             recordedAtUtc = nowUtc
                         )
                     )
                 }
             } else if (tickResult.resetContinuousSession) {
-                continuousSessionMs = 0L
+                runtimeByRule[rule.ruleId] = runtime.copy(sessionMs = 0L)
             }
 
             if (tickResult.startCooldown && rule.cooldownMinutes > 0) {
@@ -813,7 +929,7 @@ object GameLockoutCoordinator {
 
             val suppressNudges = !isInteractive || isKeyguardLocked || isScheduledLock ||
                 SharedAppSessionManager.getActiveAdultSession(context, nowElapsed) != null ||
-                isCallActive(context)
+                isCallActive(context, foregroundPkg)
 
             if (!suppressNudges && tickResult.warningMinutesLeft != null && tickResult.triggeringPackage != null) {
                 dispatchWarningOnce(
@@ -832,23 +948,12 @@ object GameLockoutCoordinator {
 
             if (!suppressNudges && !tickResult.pauseCounting && tickResult.triggeringPackage != null) {
                 val usedTotal = (currentUsage?.usedMs ?: 0L) + deltaMs
-                val remMs = (effectiveRule.dailyBudgetMs - usedTotal).coerceAtLeast(0L)
                 val inGrace = tickResult.action == EnforcementAction.SAVE_GRACE_ACTIVE
-                val timerRemMs = if (inGrace) SessionEnforcementEngine.SAVE_GRACE_MS else remMs
-                if (timerRemMs > 0L) {
-                    updateLiveCountdownNotification(
-                        context = context,
-                        nm = nm,
-                        appLabel = getHumanAppLabel(context, tickResult.triggeringPackage),
-                        remainingMs = timerRemMs,
-                        inSaveGrace = inGrace,
-                        isTwoPhone = ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED
-                    )
-                } else {
-                    cancelLiveCountdownNotification(context)
+                val endsAtUsedMs = effectiveRule.dailyBudgetMs + if (inGrace) SessionEnforcementEngine.SAVE_GRACE_MS else 0L
+                val left = endsAtUsedMs - usedTotal
+                if (left > 0L && left < (countdown?.remainingMs ?: Long.MAX_VALUE)) {
+                    countdown = LiveCountdown(tickResult.triggeringPackage, left, inGrace)
                 }
-            } else if (suppressNudges || tickResult.pauseCounting) {
-                cancelLiveCountdownNotification(context)
             }
 
             if (tickResult.triggeringPackage != null && tickResult.action != EnforcementAction.NONE) {
@@ -862,11 +967,24 @@ object GameLockoutCoordinator {
             }
 
             val launchBurstTriggered = if (foregroundPkg != null && foregroundPkg != lastObservedForegroundPkg && foregroundPkg in members) {
-                ScheduleAndBurstEngine.recordLaunchAndCheckBurst(foregroundPkg, nowElapsed)
+                burstThisTick ?: ScheduleAndBurstEngine.recordLaunchAndCheckBurst(foregroundPkg, nowElapsed).also { burstThisTick = it }
             } else false
             if (launchBurstTriggered) {
                 val burstRule = if (effectiveRule.cooldownMinutes > 0) effectiveRule else effectiveRule.copy(cooldownMinutes = 5)
                 persistCooldownTimer(dao, burstRule, nowUtc, nowElapsed)
+            }
+
+            val opened = tickResult.triggeringPackage
+            // A game beside or behind the app in use was not opened just now.
+            if (rule.ruleId == DEFAULT_GAMES_POOL_ID && !suppressNudges && !drillModeEnabled && canShowChooser &&
+                !tickResult.pauseCounting && tickResult.action != EnforcementAction.SAVE_GRACE_ACTIVE &&
+                opened != null && (opened == foregroundPkg || foregroundPkg == null || opened == activeWebGameTag) &&
+                opened !in UrlBarGamingWatcher.pictureInPicturePackages &&
+                GameLaunchPromptManager.shouldShowLaunchPrompt(
+                    context, opened, tickResult.remainingBudgetMs, isScheduledLock, nowElapsed
+                )
+            ) {
+                launchPrompt = LaunchPrompt(opened, tickResult.remainingBudgetMs, effectiveBudgetMs)
             }
 
             val isLocked = tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
@@ -874,24 +992,166 @@ object GameLockoutCoordinator {
                 (isScheduledLock && tickResult.triggeringPackage != null) ||
                 launchBurstTriggered
             if (isLocked) {
-                snoozedSet += members
-                lockedNowSet += members
+                rulesLockedThisTick += rule.ruleId
                 val targetPkg = tickResult.triggeringPackage ?: foregroundPkg
                 if (!drillModeEnabled && targetPkg != null) {
-                    val customReason = if (isSleepNow) {
-                        "${sleepSchedule.name} — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}"
-                    } else null
-                    enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc, customReason)
+                    val customReason = when {
+                        allowance.lockNow -> "Locked by the Primary Phone"
+                        isSleepNow -> "${sleepSchedule.name} — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}"
+                        else -> null
+                    }
+                    enforcedThisTick[targetPkg] = rule.ruleId
+                    enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc, customReason, foregroundPkg)
                 }
             }
         }
+        limitedAppVisible = sawLimitedApp
         lastObservedForegroundPkg = foregroundPkg
-        context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE).edit()
-            .putLong("continuous_session_ms", continuousSessionMs)
-            .putLong("last_game_active_elapsed_ms", lastGameActiveElapsedMs)
-            .apply()
-        NotificationSnoozeRegistry.snoozedPackages = snoozedSet
-        currentlyLockedPackages = lockedNowSet
+        if (runtimeByRule != savedRuntime) RuleRuntimeStore.save(context, runtimeByRule)
+        countdown?.let {
+            updateLiveCountdownNotification(
+                context = context,
+                nm = nm,
+                appLabel = getHumanAppLabel(context, it.packageName),
+                remainingMs = it.remainingMs,
+                inSaveGrace = it.inSaveGrace,
+                isTwoPhone = ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED
+            )
+        } ?: cancelLiveCountdownNotification(context)
+        val desired = LockStateEngine.computeDesired(policyInputs, rulesLockedThisTick, enforcedThisTick)
+        publishAndReconcile(context, dao, desired)
+
+        // Decided after all rules, so that a dialog never replaces the lock screen of another rule.
+        val prompt = launchPrompt?.takeIf { it.packageName !in desired.packages && enforcedThisTick.isEmpty() && !chooserShown }
+        if (foregroundPkg != null && foregroundPkg != context.packageName && foregroundPkg != openedPkg) {
+            openedPkg = foregroundPkg
+            val limited = policyInputs.any { foregroundPkg in it.members && foregroundPkg !in it.exemptMembers }
+            if (mindfulPauseEnabled && !drillModeEnabled && limited && canShowChooser &&
+                foregroundPkg !in desired.packages && isInteractive && !isKeyguardLocked && !isCallActive(context, foregroundPkg)
+            ) {
+                // One dialog per opening. The pause also shows the time that is left.
+                prompt?.let { GameLaunchPromptManager.markAcknowledged(it.packageName, nowElapsed) }
+                showMindfulPause(context, foregroundPkg, prompt)
+                return
+            }
+        }
+        prompt?.let { showLaunchPrompt(context, it, nowElapsed) }
+    }
+
+    private class LaunchPrompt(val packageName: String, val remainingMs: Long, val budgetMs: Long) {
+        fun putInto(intent: Intent) {
+            intent.putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, (remainingMs / 60_000L).toInt())
+            intent.putExtra(LockedAppActivity.EXTRA_BUDGET_MINUTES, (budgetMs / 60_000L).toInt())
+        }
+    }
+
+    private fun showLaunchPrompt(context: Context, prompt: LaunchPrompt, nowElapsed: Long) {
+        // Marked before the start, so a start that Android drops is not tried again on every tick.
+        GameLaunchPromptManager.markAcknowledged(prompt.packageName, nowElapsed)
+        BlockerLauncher.launchOptional(
+            context,
+            Intent(context, LockedAppActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(LockedAppActivity.EXTRA_RULE_ID, DEFAULT_GAMES_POOL_ID)
+                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, prompt.packageName)
+                putExtra(LockedAppActivity.EXTRA_LAUNCH_PROMPT, true)
+                putExtra(LockedAppActivity.EXTRA_REASON, "Time left today")
+                prompt.putInto(this)
+            }
+        )
+    }
+
+    /** Where the time was spent, for the usage view. */
+    private fun journalSource(context: Context, base: String, packageName: String, page: UrlMatchObservation?): String =
+        UsageSessionAggregator.encodeSource(
+            base = base,
+            browserLabel = page?.takeIf { packageName.startsWith("webgame:") }?.let { getHumanAppLabel(context, it.browserPackage) },
+            domain = page?.matchedDomain,
+            isPip = packageName in UrlBarGamingWatcher.pictureInPicturePackages
+        )
+
+    /** The widget shows whole minutes, so it is drawn again only when one of its numbers changes. */
+    private fun refreshWidgetOnChange(context: Context, shown: String) {
+        if (shown == lastWidgetState) return
+        lastWidgetState = shown
+        com.omniguard.app.GuardWidgetProvider.requestUpdate(context)
+    }
+
+    private fun showMindfulPause(context: Context, packageName: String, timeLeft: LaunchPrompt?) {
+        BlockerLauncher.launch(
+            context,
+            Intent(context, LockedAppActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
+                putExtra(LockedAppActivity.EXTRA_REASON, "Take a 10-second breath")
+                putExtra(LockedAppActivity.EXTRA_MINDFUL_PAUSE, true)
+                timeLeft?.putInto(this)
+            }
+        )
+    }
+
+    /** Publishes the desired state to the watchers, then undoes every lock that state no longer asks for. */
+    private suspend fun publishAndReconcile(context: Context, dao: LockDao, desired: DesiredLockState) {
+        NotificationSnoozeRegistry.snoozedPackages = desired.packages
+        lockedRuleByPackage = desired.ruleByPackage
+        currentlyLockedPackages = desired.packages
+        // Practice mode shows what would be locked but must not leave anything suspended.
+        reconcileSuspensions(context, dao, if (drillModeEnabled) emptySet() else desired.packages)
+        com.omniguard.app.GuardNotificationListenerService.pausePlayback(if (drillModeEnabled) emptySet() else desired.packages)
+    }
+
+    private var reconciler: SuspensionReconciler? = null
+
+    private fun reconcilerFor(context: Context, dao: LockDao): SuspensionReconciler =
+        reconciler ?: context.applicationContext.let { app ->
+            SuspensionReconciler(
+                releaser = PlatformSuspensionReleaser(app, dao),
+                isInstalled = { pkg ->
+                    try {
+                        app.packageManager.getApplicationInfo(pkg, 0)
+                        true
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        false
+                    }
+                }
+            ).also { reconciler = it }
+        }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun resetReconcilerForTest() {
+        reconciler = null
+        lastTickElapsedMs = 0L
+        lastTickCounted = true
+        screenOffAtElapsedMs = 0L
+        foregroundCursor = ForegroundEventCursor()
+        openedPkg = null
+        lastObservedForegroundPkg = null
+        lastWidgetState = null
+    }
+
+    /** Returns how many suspensions and picture-in-picture changes were undone. */
+    private suspend fun reconcileSuspensions(
+        context: Context,
+        dao: LockDao,
+        desiredLocked: Set<String>,
+        ignoreBackoff: Boolean = false
+    ): Int {
+        val worker = reconcilerFor(context, dao)
+        val released = worker.reconcile(
+            dao = dao,
+            desiredLocked = desiredLocked,
+            nowUtc = System.currentTimeMillis(),
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            ignoreBackoff = ignoreBackoff
+        )
+        return released.size + worker.restorePip(
+            dao = dao,
+            desiredLocked = desiredLocked,
+            executor = PrivilegedShellExecutor,
+            executorAvailable = PrivilegedShellExecutor::isAvailable,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            ignoreBackoff = ignoreBackoff
+        )
     }
 
     private suspend fun enforceLockOnPackage(
@@ -899,46 +1159,41 @@ object GameLockoutCoordinator {
         ruleId: String,
         packageName: String,
         nowUtc: Long,
-        reasonOverride: String? = null
+        reasonOverride: String? = null,
+        foregroundPkg: String? = packageName
     ) {
         val dao = AppDatabase.getInstance(context).lockDao()
         val userSerial = ReinstallGuard.currentUserSerial(context)
         val isWebGame = packageName.startsWith("webgame:")
 
-        if (isCallActive(context)) {
-            dao.insertLockEvent(
-                LockEventEntity(
-                    timestampUtc = nowUtc,
-                    elapsedRealtimeMs = SystemClock.elapsedRealtime(),
-                    bootId = "runtime",
-                    ruleId = ruleId,
-                    packageName = packageName,
-                    userSerial = userSerial,
-                    eventType = "OVERLAY_YIELDED_CALL_ACTIVE",
-                    detail = "Auto-yielded during active/ringing phone call",
-                    metadataJson = null
-                )
-            )
-            return
-        }
-
-        val enforcementDetail: String
-        if (!isWebGame && DeviceOwnerEnforcer.isDeviceOwner(context)) {
-            val failed = DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(packageName), true)
-            if (failed.isEmpty()) {
-                dao.upsertSuspension(
-                    com.omnimonitor.app.core.database.entity.LockSuspensionEntity(
+        if (isCallActive(context, foregroundPkg)) {
+            // One row per call, not one per tick.
+            if (callYieldLoggedFor != packageName) {
+                callYieldLoggedFor = packageName
+                dao.insertLockEvent(
+                    LockEventEntity(
+                        timestampUtc = nowUtc,
+                        elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                        bootId = "runtime",
+                        ruleId = ruleId,
                         packageName = packageName,
                         userSerial = userSerial,
-                        ruleId = ruleId,
-                        suspendedAtUtc = nowUtc,
-                        priorFlagSuspended = false,
-                        restoredAtUtc = null,
-                        status = "SUSPENDED"
+                        eventType = "OVERLAY_YIELDED_CALL_ACTIVE",
+                        detail = "Auto-yielded during active/ringing phone call",
+                        metadataJson = null
                     )
                 )
             }
-            enforcementDetail = if (failed.isEmpty()) "T2_DEVICE_OWNER_SUSPEND" else "T2_DEVICE_OWNER_FAILED"
+            return
+        }
+        callYieldLoggedFor = null
+
+        val enforcementDetail: String
+        if (!isWebGame && DeviceOwnerEnforcer.isDeviceOwner(context)) {
+            val suspended = LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
+                context, dao, ruleId, packageName, userSerial, nowUtc
+            )
+            enforcementDetail = if (suspended) "T2_DEVICE_OWNER_SUSPEND" else "T2_DEVICE_OWNER_FAILED"
         } else if (!isWebGame && PrivilegedShellExecutor.isAvailable()) {
             LockoutEnforcer.suspendPackageWithJournal(
                 context = context,
@@ -961,16 +1216,6 @@ object GameLockoutCoordinator {
                 LockoutEnforcer.ignorePipWithJournal(dao, packageName, uid, priorMode = priorMode, executor = PrivilegedShellExecutor)
             }
             enforcementDetail = "T2_PRIVILEGED_SUSPEND"
-        } else if (Settings.canDrawOverlays(context)) {
-            // T1 fallback: launch dedicated full-screen LockedAppActivity blocker
-            val intent = Intent(context, LockedAppActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(LockedAppActivity.EXTRA_RULE_ID, ruleId)
-                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
-                putExtra(LockedAppActivity.EXTRA_REASON, reasonOverride ?: "Budget or schedule limit reached")
-            }
-            runCatching { context.startActivity(intent) }
-            enforcementDetail = "T1_REDIRECT"
         } else {
             val intent = Intent(context, LockedAppActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -978,10 +1223,10 @@ object GameLockoutCoordinator {
                 putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
                 putExtra(LockedAppActivity.EXTRA_REASON, reasonOverride ?: "Budget or schedule limit reached")
             }
-            enforcementDetail = if (UrlBarGamingWatcherService.launchOrGoHome(intent)) {
-                "T1_A11Y_FALLBACK"
-            } else {
-                "NO_OVERLAY_OR_SHIZUKU"
+            enforcementDetail = when (BlockerLauncher.launch(context, intent)) {
+                BlockerLauncher.Route.OVERLAY -> "T1_REDIRECT"
+                BlockerLauncher.Route.ACCESSIBILITY -> "T1_A11Y_FALLBACK"
+                BlockerLauncher.Route.NONE -> "NO_OVERLAY_OR_SHIZUKU"
             }
         }
         dao.insertLockEvent(
@@ -1001,23 +1246,10 @@ object GameLockoutCoordinator {
 
     suspend fun releaseAllLocks(context: Context): Int {
         val dao = AppDatabase.getInstance(context).lockDao()
-        var released = 0
-        for (susp in dao.getActiveSuspensions()) {
-            if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
-                DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(susp.packageName), false)
-                dao.markSuspensionRestored(susp.packageName, susp.userSerial, System.currentTimeMillis())
-                released++
-            } else if (PrivilegedShellExecutor.isAvailable()) {
-                if (LockoutEnforcer.unsuspendPackageWithJournal(dao, susp.packageName, susp.userSerial, "runtime", PrivilegedShellExecutor)) {
-                    released++
-                }
-            } else {
-                dao.markSuspensionRestored(susp.packageName, susp.userSerial, System.currentTimeMillis())
-                released++
-            }
-        }
-        released += LockoutEnforcer.restoreAllPipJournals(dao, PrivilegedShellExecutor)
+        // Rows that cannot be released now stay active, and the next tick retries them.
+        val released = reconcileSuspensions(context, dao, desiredLocked = emptySet(), ignoreBackoff = true)
         NotificationSnoozeRegistry.snoozedPackages = emptySet()
+        lockedRuleByPackage = emptyMap()
         currentlyLockedPackages = emptySet()
         _liveBanner.value = null
         dao.insertLockEvent(
@@ -1151,12 +1383,10 @@ object GameLockoutCoordinator {
         val dao = AppDatabase.getInstance(context).lockDao()
         val userSerial = ReinstallGuard.currentUserSerial(context)
         val nowUtc = TrustedTimeClock.now().trustedUtcMs
+        val allowances = dao.getEnabledRules().associate { it.ruleId to GrantsLedger.allowance(context, it, nowUtc) }
         for (pkg in changedPkgs) {
             val signer = ReinstallGuard.getSignerSha256(context, pkg)
             val identity = PackageIdentityKey(userSerial, pkg, signer)
-            val defaultCycle = LockPolicyEngine.computeCycleKey(nowUtc, ZoneId.systemDefault().id, 4)
-            val extraMs = (ParentCommandEngine.getHolidayGraceMinutes(context) +
-                ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, defaultCycle)) * 60_000L
             val scheduledLocked = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc) ||
                 ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
             val decision = ReinstallGuard.handlePackageReinstalled(
@@ -1164,7 +1394,8 @@ object GameLockoutCoordinator {
                 identity = identity,
                 bootId = "sync",
                 nowUtcMs = nowUtc,
-                extraBudgetByRuleMs = mapOf(DEFAULT_GAMES_POOL_ID to extraMs),
+                extraBudgetByRuleMs = allowances.mapValues { it.value.extraMinutes * 60_000L },
+                lockNowRuleIds = allowances.filterValues { it.lockNow }.keys,
                 scheduledLocked = scheduledLocked
             ) { ruleId ->
                 val rule = dao.getRule(ruleId)
@@ -1172,7 +1403,9 @@ object GameLockoutCoordinator {
             }
             if (decision.shouldRelock) {
                 if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
-                    DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(pkg), true)
+                    LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
+                        context, dao, decision.matchingRuleIds.first(), pkg, userSerial, nowUtc
+                    )
                 } else if (PrivilegedShellExecutor.isAvailable()) {
                     LockoutEnforcer.suspendPackageWithJournal(
                         context, dao, decision.matchingRuleIds.first(), pkg, userSerial, "sync", PrivilegedShellExecutor
@@ -1182,119 +1415,20 @@ object GameLockoutCoordinator {
         }
     }
 
+    /** Entry point for tokens that arrive without a screen, such as the relay or a pasted command. */
     suspend fun applySignedParentCommand(context: Context, token: String): String {
-        val secretB32 = ParentCommandEngine.getPairedSecretBase32(context)
-            ?: return "This phone is not paired with a Primary Phone secret yet."
-        val secretBytes = TotpEngine.decodeBase32(secretB32)
-        val nowUtc = TrustedTimeClock.now().trustedUtcMs
-        val lastSeq = ParentCommandEngine.getLastAcceptedChildSequence(context)
-
-        return when (val res = ParentCommandEngine.verifyToken(secretBytes, token, nowUtc, lastSeq)) {
-            is CommandVerifyResult.Rejected -> "Command rejected: ${res.reason}"
-            is CommandVerifyResult.Valid -> {
-                val cmd = res.command
-                ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
-                val dao = AppDatabase.getInstance(context).lockDao()
-                when (cmd.type) {
-                    ParentCommandType.SET_BUDGET -> {
-                        val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
-                        dao.upsertRule(rule.copy(dailyBudgetMs = cmd.valueMinutes * 60_000L, enabled = true, updatedAtUtc = nowUtc))
-                    }
-                    ParentCommandType.GRANT_PASS -> {
-                        dao.upsertTimer(TimedPassAndFriction.createTimedPass(cmd.ruleId, cmd.valueMinutes, nowUtc, "parent_cmd"))
-                        releaseAllLocks(context)
-                    }
-                    ParentCommandType.LOCK_NOW -> {
-                        val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
-                        dao.upsertRule(rule.copy(dailyBudgetMs = 0L, enabled = true, updatedAtUtc = nowUtc))
-                    }
-                    ParentCommandType.UNLOCK_ALL -> {
-                        val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
-                        dao.upsertRule(rule.copy(enabled = false, updatedAtUtc = nowUtc))
-                        releaseAllLocks(context)
-                    }
-                    ParentCommandType.SET_HOLIDAY_GRACE -> {
-                        ParentCommandEngine.setHolidayGraceMinutes(context, cmd.valueMinutes)
-                    }
-                    ParentCommandType.RELEASE_DEVICE_OWNER -> {
-                        DeviceOwnerEnforcer.releaseChildHardening(
-                            context,
-                            clearDeviceOwner = cmd.valueMinutes == 1
-                        )
-                    }
-                    ParentCommandType.START_GUEST_VISIT -> {
-                        GuestVisitManager.startGuestVisit(context, dao, cmd.valueMinutes, nowUtc)
-                    }
-                    ParentCommandType.END_GUEST_VISIT -> {
-                        GuestVisitManager.endGuestVisit(context, dao)
-                    }
-                    ParentCommandType.SET_ROLE_CHILD -> {
-                        ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
-                        activateChildProtectionDefaults(context)
-                        startEnforcementService(context)
-                    }
-                    ParentCommandType.OTA_UPDATE -> {
-                        dao.insertLockEvent(
-                            LockEventEntity(
-                                timestampUtc = nowUtc,
-                                elapsedRealtimeMs = SystemClock.elapsedRealtime(),
-                                bootId = "runtime",
-                                ruleId = cmd.ruleId,
-                                packageName = context.packageName,
-                                userSerial = null,
-                                eventType = "OTA_REQUESTED",
-                                detail = "Remote OTA signal received (ver=${cmd.valueMinutes})",
-                                metadataJson = null
-                            )
-                        )
-                    }
-                }
-                dao.insertLockEvent(
-                    LockEventEntity(
-                        timestampUtc = nowUtc,
-                        elapsedRealtimeMs = SystemClock.elapsedRealtime(),
-                        bootId = "runtime",
-                        ruleId = cmd.ruleId,
-                        packageName = null,
-                        userSerial = null,
-                        eventType = "PARENT_COMMAND_APPLIED",
-                        detail = "${cmd.type.name} (${cmd.valueMinutes}m) seq=${cmd.sequence}",
-                        metadataJson = null
-                    )
-                )
-                "Applied Parent Command: ${cmd.type.name} (${cmd.valueMinutes}m)"
-            }
-        }
-    }
-
-    private fun resolveTrustedNowAndPersistAnchor(context: Context, nowElapsedMs: Long): Long {
-        val prefs = context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE)
-        val bootCount = runCatching {
-            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0).toString()
-        }.getOrDefault("0")
-        val savedAnchor = if (prefs.contains("anchor_utc_ms")) {
-            MonotonicTimeAnchor(
-                anchorUtcMs = prefs.getLong("anchor_utc_ms", 0L),
-                anchorElapsedMs = prefs.getLong("anchor_elapsed_ms", 0L),
-                anchorBootId = prefs.getString("anchor_boot_id", "") ?: ""
-            )
-        } else null
-
-        val wallNow = System.currentTimeMillis()
-        val reading = TrustedTimeClock.now(
-            anchor = savedAnchor,
-            currentBootId = bootCount,
-            elapsedRealtimeMs = nowElapsedMs,
-            wallClockUtcMs = wallNow
+        val outcome = QrPairingAndCommandHandler.handleScannedPayload(
+            context = context,
+            dao = AppDatabase.getInstance(context).lockDao(),
+            rawPayload = token,
+            nowUtcMs = TrustedTimeClock.now(context = context).trustedUtcMs,
+            ownerAuthorized = false
         )
-        if (reading.isNetworkSynced || savedAnchor == null || savedAnchor.anchorBootId != bootCount) {
-            prefs.edit()
-                .putLong("anchor_utc_ms", reading.trustedUtcMs)
-                .putLong("anchor_elapsed_ms", nowElapsedMs)
-                .putString("anchor_boot_id", bootCount)
-                .apply()
+        return when (outcome) {
+            is QrFamilyOutcome.CommandApplied -> outcome.message
+            is QrFamilyOutcome.Rejected -> "Command rejected: ${outcome.reason}"
+            else -> "This is not a parent command."
         }
-        return reading.trustedUtcMs
     }
 
     /**
@@ -1313,99 +1447,42 @@ object GameLockoutCoordinator {
         transitions: List<UsageTransition>,
         interactiveWindowPackages: Set<String> = emptySet()
     ): Pair<String?, Set<String>> {
-        var latestPkg: String? = null
-        var latestTs = 0L
-        val activeClassesByPkg = mutableMapOf<String, MutableSet<String>>()
-        for (t in transitions) {
-            when (t.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    activeClassesByPkg.getOrPut(t.packageName) { mutableSetOf() }.add(t.className)
-                    if (t.timestampMs >= latestTs) {
-                        latestTs = t.timestampMs
-                        latestPkg = t.packageName
-                    }
-                }
-                UsageEvents.Event.ACTIVITY_PAUSED,
-                UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    val set = activeClassesByPkg[t.packageName]
-                    if (set != null) {
-                        set.remove(t.className)
-                        if (set.isEmpty()) activeClassesByPkg.remove(t.packageName)
-                    }
-                }
-                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
-                UsageEvents.Event.KEYGUARD_SHOWN,
-                UsageEvents.Event.DEVICE_SHUTDOWN -> {
-                    activeClassesByPkg.clear()
-                    latestPkg = null
-                }
-            }
-        }
-        val activeSet = linkedSetOf<String>()
-        activeSet.addAll(activeClassesByPkg.keys)
-        if (latestPkg != null) activeSet.add(latestPkg)
-        activeSet.addAll(interactiveWindowPackages)
-        return latestPkg to activeSet.toSet()
-    }
-
-    private fun launchBlockerIntent(context: Context, intent: Intent) {
-        val startedWithOverlay = if (Settings.canDrawOverlays(context)) {
-            runCatching {
-                if (android.os.Build.VERSION.SDK_INT >= 34) {
-                    val opts = android.app.ActivityOptions.makeBasic().apply {
-                        setPendingIntentBackgroundActivityStartMode(
-                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                        )
-                    }.toBundle()
-                    context.startActivity(intent, opts)
-                } else {
-                    context.startActivity(intent)
-                }
-                true
-            }.getOrDefault(false)
-        } else {
-            false
-        }
-        if (startedWithOverlay) return
-        if (!UrlBarGamingWatcherService.launchOrGoHome(intent)) {
-            runCatching { context.startActivity(intent) }
-        }
+        val state = transitions.fold(VisibleAppsState(), VisibleAppsState::after)
+        return state.latest to state.visible + interactiveWindowPackages
     }
 
     private fun queryVisiblePackages(context: Context, nowUtc: Long): Pair<String?, Set<String>> {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null to emptySet()
-        val wallNow = System.currentTimeMillis()
-        // 4h lookback prevents >30m continuous YouTube/game sessions from aging out of queryEvents.
-        val queryStart = minOf(wallNow, nowUtc) - 14_400_000L
-        val queryEnd = maxOf(wallNow, nowUtc)
         return runCatching {
-            val events = usm.queryEvents(queryStart, queryEnd)
-            val event = UsageEvents.Event()
-            val transitions = mutableListOf<UsageTransition>()
-            val seen = HashSet<String>()
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event)
-                val type = event.eventType
-                if (type == UsageEvents.Event.ACTIVITY_RESUMED ||
-                    type == UsageEvents.Event.ACTIVITY_PAUSED ||
-                    type == UsageEvents.Event.ACTIVITY_STOPPED ||
-                    type == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
-                    type == UsageEvents.Event.KEYGUARD_SHOWN ||
-                    type == UsageEvents.Event.DEVICE_SHUTDOWN
-                ) {
-                    val pkg = event.packageName ?: ""
-                    val key = "${event.timeStamp}|$pkg|$type"
-                    if (seen.add(key)) {
-                        transitions += UsageTransition(
-                            packageName = pkg,
-                            className = event.className ?: "",
-                            eventType = type,
-                            timestampMs = event.timeStamp
-                        )
-                    }
-                }
-            }
-            resolveActivePackagesFromTransitions(transitions, UrlBarGamingWatcher.interactiveWindowPackages)
+            val state = foregroundCursor.update(
+                wallNowMs = System.currentTimeMillis(),
+                trustedNowMs = nowUtc,
+                elapsedMs = SystemClock.elapsedRealtime()
+            ) { start, end -> readTransitions(usm, start, end) }
+            UrlBarGamingWatcherService.instance?.refreshVisiblePackages()
+            state.latest to state.visible + UrlBarGamingWatcher.interactiveWindowPackages
         }.getOrDefault(null to emptySet())
     }
+
+    private fun readTransitions(usm: UsageStatsManager, startMs: Long, endMs: Long): List<UsageTransition> {
+        val events = usm.queryEvents(startMs, endMs) ?: return emptyList()
+        val event = UsageEvents.Event()
+        return buildList {
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType in VISIBILITY_EVENTS) {
+                    add(UsageTransition(event.packageName.orEmpty(), event.className.orEmpty(), event.eventType, event.timeStamp))
+                }
+            }
+        }.distinct()
+    }
+
+    private val VISIBILITY_EVENTS = setOf(
+        UsageEvents.Event.ACTIVITY_RESUMED,
+        UsageEvents.Event.ACTIVITY_PAUSED,
+        UsageEvents.Event.ACTIVITY_STOPPED,
+        UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+        UsageEvents.Event.KEYGUARD_SHOWN,
+        UsageEvents.Event.DEVICE_SHUTDOWN
+    )
 }

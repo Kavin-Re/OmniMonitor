@@ -9,9 +9,8 @@ import androidx.work.WorkerParameters
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.timeline.TimelineRepository
-import com.omnimonitor.app.telemetry.battery.BatteryTelemetry
-import com.omnimonitor.app.telemetry.network.NetworkTelemetry
-import com.omnimonitor.app.telemetry.radio.RadioTelemetry
+import com.omnimonitor.app.core.history.HistoryKeeper
+import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 class TelemetryWorker(
@@ -28,37 +27,15 @@ class TelemetryWorker(
             val db = AppDatabase.getInstance(ctx)
             val prefs = DataPlanPreferences(ctx)
             val repo = TimelineRepository(ctx, db, prefs)
-            val coordinator = MonitoringCoordinator(ctx, db, prefs, repo)
 
             runCatching { repo.ingestUsageEventsSinceCheckpoint() }
 
-            val battery = BatteryTelemetry(ctx).sample()
-            repo.recordBatterySample(
-                levelPercent = battery.levelPercent,
-                temperatureC = battery.temperatureCelsius,
-                voltageMv = battery.voltageMv,
-                currentMicroAmps = battery.currentMicroAmps,
-                statusLabel = battery.statusLabel,
-                isCharging = battery.statusLabel == "Charging" || battery.statusLabel == "Full"
-            )
-
-            val net = NetworkTelemetry(ctx).sample()
-            val radio = RadioTelemetry(ctx).sample()
-            val hotspot = coordinator.sampleHotspotStateAndAccounting()
-            coordinator.syncHotspotSessionIfChanged(hotspot)
-
-            repo.recordNetworkSample(
-                rxBytesPerSec = net.rxBytesPerSec,
-                txBytesPerSec = net.txBytesPerSec,
-                wifiBytes24h = net.wifiBytes24h,
-                mobileBytes24h = net.mobileBytes24h,
-                tetheringBytes24h = hotspot.tetheringBytes24h,
-                activeTransport = radio.activeTransport
-            )
-            coordinator.checkDataPlanAlerts(net.mobileBytes24h)
+            // Recording and alerts happen inside the hub, once per process whoever asks.
+            TelemetryHub.get(ctx).current(maxAgeMs = 60_000L)
+            HistoryKeeper(ctx, db).runIfDue(System.currentTimeMillis(), prefs.settings.first().notificationRetentionDays)
             runCatching {
-                db.openHelper.writableDatabase.execSQL("DELETE FROM mesh_outbox WHERE sent = 1")
-                db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
+                // The checkpoint only happens once the result is read.
+                db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
             }
             Result.success()
         } catch (_: Exception) {

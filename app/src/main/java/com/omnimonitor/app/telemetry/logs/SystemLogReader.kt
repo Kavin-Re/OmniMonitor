@@ -19,8 +19,8 @@ class SystemLogReader {
             val process = ProcessBuilder(*cmd)
                 .redirectErrorStream(true)
                 .start()
-            val lines = process.inputStream.bufferedReader().readLines()
-            process.waitFor()
+            val lines = com.omnimonitor.app.core.shizuku.BoundedProcess.await(process).stdout
+                .lines().dropLastWhile { it.isEmpty() }
             parseLines(lines)
         } catch (e: Exception) {
             listOf(LogEntry("E", "Unable to read logcat: ${e.message}"))

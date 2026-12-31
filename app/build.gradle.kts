@@ -13,7 +13,8 @@ android {
         applicationId = "com.omnimonitor.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
+        // CI counts up, so that an update is always newer than the installed version.
+        versionCode = System.getenv("OMNI_VERSION_CODE")?.toIntOrNull()?.takeIf { it > 0 } ?: 1
         versionName = "0.3.0-sprint0"
     }
 
@@ -32,6 +33,20 @@ android {
         }
     }
 
+    // The keystore stays outside the repository. Without these variables the release build is unsigned.
+    val releaseKeystore = System.getenv("OMNI_KEYSTORE")
+    if (!releaseKeystore.isNullOrBlank()) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("OMNI_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("OMNI_KEY_ALIAS")
+                keyPassword = System.getenv("OMNI_KEY_PASSWORD")
+            }
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("release")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -43,6 +58,10 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 
     packaging {
@@ -82,5 +101,9 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.work.testing)
+    testImplementation(libs.kotlinx.coroutines.test)
     debugImplementation(libs.androidx.ui.tooling)
 }

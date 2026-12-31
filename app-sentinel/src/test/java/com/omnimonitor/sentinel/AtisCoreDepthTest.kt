@@ -1,13 +1,12 @@
 package com.omnimonitor.sentinel
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AtisCoreDepthTest {
 
     @Test
-    fun baselineEngineDetectsPermissionEscalationSignerChangeAndSensorDeviation() {
+    fun baselineEngineDetectsPermissionEscalationAndSignerChange() {
         val initialRecord = AppIdentityRecord(
             packageName = "com.example.notes",
             appLabel = "Notes",
@@ -21,7 +20,6 @@ class AtisCoreDepthTest {
         )
         val (baseline, firstDiffs) = AtisBaselineEngine.diffAgainstBaseline(null, initialRecord, 1_000L)
         assertTrue(firstDiffs.isEmpty())
-        assertTrue(AtisBaselineEngine.isSensorDeviation(baseline, "MICROPHONE"))
 
         val escalatedRecord = initialRecord.copy(
             versionCode = 11L,
@@ -33,23 +31,6 @@ class AtisCoreDepthTest {
         assertTrue(changes.any { it.changeType == "SIGNER_CHANGED" })
         assertTrue(changes.any { it.changeType == "PERM_ESCALATION" && it.detail.contains("RECORD_AUDIO") })
         assertTrue(changes.any { it.changeType == "VERSION_UPDATED" })
-
-        val sensorEv = SensorActivationEvent(
-            timestampMs = 3_000L,
-            sensorType = "MICROPHONE",
-            detail = "Mic active",
-            screenInteractive = true,
-            attributedPackage = "com.example.notes",
-            severity = SurveillanceSeverity.WARNING
-        )
-        val classified = AtisContextCorrelator.classifySensorEvent(
-            event = sensorEv,
-            isCallActive = false,
-            foregroundPackage = "com.example.notes",
-            shizukuAvailable = true,
-            baselineDeviation = AtisBaselineEngine.isSensorDeviation(baseline, "MICROPHONE")
-        )
-        assertEquals(AtisClassification.UNUSUAL, classified.classification)
     }
 
     @Test

@@ -468,7 +468,10 @@ fun OmniMonitorApp(
                     summary = uiState.timelineSummary,
                     onSelectHoursWindow = viewModel::selectTimelineWindow,
                     onSelectCustomRange = viewModel::selectCustomTimelineRange,
-                    onAddNote = viewModel::addTimelineNote
+                    onAddNote = viewModel::addTimelineNote,
+                    hasMore = viewModel.timelineHasMore.collectAsStateWithLifecycle().value,
+                    onLoadOlder = viewModel::loadOlderTimeline,
+                    loadAllEvents = viewModel::allTimelineEvents
                 )
             }
             composable("hotspot") {
@@ -480,8 +483,9 @@ fun OmniMonitorApp(
             composable("dataplan") {
                 DataPlanScreen(
                     settings = uiState.dataPlanSettings,
-                    mobileUsedBytes = uiState.network.mobileBytes24h,
-                    wifiUsedBytes = uiState.network.wifiBytes24h,
+                    mobileCycleBytes = uiState.planMobileBytes,
+                    wifiCycleBytes = uiState.planUsage?.wifiBytes,
+                    mobileBytes24h = uiState.network.mobileBytes24h,
                     onSavePlan = viewModel::saveDataPlan
                 )
             }
@@ -521,24 +525,7 @@ fun OmniMonitorApp(
                         )
                     },
                     onGrantStep = { stepId ->
-                        val intent = when {
-                            stepId.contains("Usage", ignoreCase = true) ->
-                                android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
-                            stepId.contains("Notification", ignoreCase = true) ->
-                                android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                    putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                }
-                            stepId.contains("Location", ignoreCase = true) ||
-                                stepId.contains("Bluetooth", ignoreCase = true) ||
-                                stepId.contains("Phone", ignoreCase = true) ||
-                                stepId.contains("Storage", ignoreCase = true) ||
-                                stepId.contains("Media", ignoreCase = true) ->
-                                android.content.Intent(
-                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    android.net.Uri.fromParts("package", context.packageName, null)
-                                )
-                            else -> null
-                        }
+                        val intent = setupStepIntent(stepId, context.packageName)
                         if (intent != null) {
                             runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                                 .onFailure { navController.navigate("settings") }
@@ -600,6 +587,9 @@ fun OmniMonitorApp(
             }
             composable(MonitorCategory.HARDWARE_INFO.route) { HardwareInfoScreen(uiState) }
             composable(MonitorCategory.BLUETOOTH_RF.route) {
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    onDispose { viewModel.stopBleScan() }
+                }
                 BluetoothRfScreen(
                     state = uiState,
                     onToggleBleScan = viewModel::toggleBleScan
@@ -660,5 +650,21 @@ private fun WelcomeIntentGate(
                 Text("Skip")
             }
         }
+    }
+}
+
+/** The settings page where a step of the setup wizard can be granted, or null when there is none. */
+internal fun setupStepIntent(stepId: String, packageName: String): android.content.Intent? {
+    fun has(vararg words: String) = words.any { stepId.contains(it, ignoreCase = true) }
+    return when {
+        has("Usage") -> android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+        has("Notification Listener") -> android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        has("Notification") -> android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+        has("Location", "Bluetooth", "Phone", "Storage", "Media") -> android.content.Intent(
+            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", packageName, null)
+        )
+        else -> null
     }
 }

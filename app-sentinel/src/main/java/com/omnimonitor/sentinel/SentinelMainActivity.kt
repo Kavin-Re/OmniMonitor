@@ -2,6 +2,7 @@ package com.omnimonitor.sentinel
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
@@ -70,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -81,7 +84,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
-import com.omnimonitor.app.core.resilience.EncryptedBackupEngine
+import com.omnimonitor.app.core.resilience.ProcessRestarter
 import com.omnimonitor.app.feature.forensics.ForensicsLabSections
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import com.omnimonitor.app.telemetry.forensics.DeepSleepSnapshot
@@ -95,13 +98,12 @@ import com.omnimonitor.app.ui.components.KeyValueRow
 import com.omnimonitor.app.ui.components.SegmentedPillTabs
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
+import com.omnimonitor.app.ui.components.rememberDocumentSaver
 import com.omnimonitor.app.ui.theme.OmniMonitorTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -134,6 +136,9 @@ fun SentinelHomeScreen() {
     val eventDao = remember { sentinelDb.atisEventDao() }
     val baselineDao = remember { sentinelDb.baselineDao() }
 
+    val sink = remember { FindingSink.create(context) }
+    val recorder = remember { SensorEventRecorder(context.applicationContext, sentinelDb, sink) }
+
     DisposableEffect(sensorMonitor) {
         sensorMonitor.start()
         onDispose { sensorMonitor.stop() }
@@ -144,6 +149,8 @@ fun SentinelHomeScreen() {
     val firewallState by LocalFirewallVpnService.state.collectAsState()
     val monitorServiceRunning by SentinelMonitorService.isRunning.collectAsState()
     val liveGnss by SentinelMonitorService.latestGnssResult.collectAsState()
+    val gpsState by SentinelMonitorService.gpsState.collectAsState()
+    val findings by remember { sentinelDb.findingDao().observeUnresolved() }.collectAsState(initial = emptyList())
     val persistedEvents by eventDao.observeRecent(200).collectAsState(initial = emptyList())
     val permChanges by baselineDao.observeChanges(100).collectAsState(initial = emptyList())
 
@@ -151,6 +158,8 @@ fun SentinelHomeScreen() {
     val tabs = listOf("Checkup", "Activity", "Apps & RF", "Harden")
 
     var callFindings by remember { mutableStateOf<List<CallTappingFinding>>(emptyList()) }
+    var callContext by remember { mutableStateOf(CallContext(isActive = false)) }
+    var failedChecks by remember { mutableStateOf<List<String>>(emptyList()) }
     var auditReport by remember { mutableStateOf<PersistenceAuditReport?>(null) }
     var rfResult by remember { mutableStateOf<RfIntegrityResult?>(null) }
     var keyAttest by remember { mutableStateOf<KeyAttestationStatus?>(null) }
@@ -177,166 +186,62 @@ fun SentinelHomeScreen() {
     var isScanning by remember { mutableStateOf(false) }
     var lastScannedMs by remember { mutableStateOf<Long?>(null) }
 
-    val saveBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        if (uri != null && backupPass.length >= 6) {
-            scope.launch(Dispatchers.IO) {
-                runCatching {
-                    sentinelDb.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-                    val dbFile = context.getDatabasePath("omnisentinel_atis.db")
-                    FileInputStream(dbFile).use { inp ->
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            EncryptedBackupEngine.encryptChunked(inp, out, backupPass.toCharArray())
-                        } ?: error("Could not open destination stream")
-                    }
-                }.onSuccess {
-                    withContext(Dispatchers.Main) { exportStatus = "Encrypted backup (.ombk) saved to chosen folder." }
-                }.onFailure { e ->
-                    withContext(Dispatchers.Main) { exportStatus = "Backup failed: ${e.message}" }
-                }
-            }
-        }
-    }
-
-    val restoreBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null && backupPass.length >= 6) {
-            scope.launch(Dispatchers.IO) {
-                runCatching {
-                    val tmp = File(context.cacheDir, "atis_restore_${System.currentTimeMillis()}.db")
-                    try {
-                        context.contentResolver.openInputStream(uri)?.use { inp ->
-                            FileOutputStream(tmp).use { out ->
-                                EncryptedBackupEngine.decryptChunked(inp, out, backupPass.toCharArray())
-                            }
-                        } ?: error("Could not open backup file")
-                        val hdr = tmp.inputStream().use { ins -> ByteArray(16).also { buf -> ins.read(buf) } }
-                        if (!EncryptedBackupEngine.hasValidSqliteHeader(hdr)) {
-                            error("Decrypted file is not a valid SQLite database")
-                        }
-                        val integrityOk = android.database.sqlite.SQLiteDatabase.openDatabase(
-                            tmp.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
-                        ).use { sq ->
-                            sq.rawQuery("PRAGMA integrity_check", null).use { c ->
-                                c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
-                            }
-                        }
-                        if (!integrityOk) error("SQLite integrity_check failed")
-                        SentinelMonitorService.setEnabled(context, false)
-                        val dbFile = context.getDatabasePath("omnisentinel_atis.db")
-                        SentinelDatabase.closeAndClearInstance()
-                        File(dbFile.path + "-wal").delete()
-                        File(dbFile.path + "-shm").delete()
-                        tmp.copyTo(dbFile, overwrite = true)
-                    } finally {
-                        tmp.delete()
-                    }
-                }.onSuccess {
-                    withContext(Dispatchers.Main) {
-                        exportStatus = "Backup restored — reopen ATIS to reload restored records."
-                    }
-                }.onFailure { e ->
-                    withContext(Dispatchers.Main) {
-                        exportStatus = "Restore failed (check passphrase): ${e.message}"
-                    }
-                }
-            }
+    val saver = rememberDocumentSaver { exportStatus = it }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            exportStatus = "Working…"
+            scope.launch { exportStatus = restoreBackup(context, uri, backupPass.toCharArray()) }
         }
     }
 
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
-            LocalFirewallVpnService.setDnsSinkholeMode(true)
+            LocalFirewallVpnService.setDnsSinkholeMode(context, true)
             context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
         }
     }
 
-    // Persist newly observed in-app sensor events (skip when SentinelMonitorService already persists)
+    // While the background monitor runs, it stores these events.
     LaunchedEffect(sensorMonitor) {
-        sensorMonitor.newEvents.collect { latest ->
+        sensorMonitor.newEvents.collect { event ->
             if (SentinelMonitorService.isRunning.value) return@collect
-            withContext(Dispatchers.IO) {
-                val callActive = CallTappingDetector.scan(context).any { it.severity == SurveillanceSeverity.CRITICAL }
-                val fgPkg = latest.foregroundPackage ?: AtisContextCorrelator.resolveForegroundPackage(context, latest.timestampMs)
-                val baseline = latest.attributedPackage?.let { baselineDao.getBaseline(it) }
-                val deviation = AtisBaselineEngine.isSensorDeviation(baseline, latest.sensorType)
-                val classified = AtisContextCorrelator.classifySensorEvent(
-                    event = latest,
-                    isCallActive = callActive,
-                    foregroundPackage = fgPkg,
-                    shizukuAvailable = shizukuAttr.shizukuAvailable,
-                    baselineDeviation = deviation
-                )
-                eventDao.insert(
-                    AtisEventEntity(
-                        timestampMs = classified.timestampMs,
-                        eventType = classified.eventType,
-                        packageName = classified.packageName,
-                        classification = classified.classification.label,
-                        evidenceSource = classified.evidenceSource,
-                        detail = classified.detail,
-                        limitations = classified.limitations
-                    )
-                )
-            }
+            withContext(Dispatchers.IO) { recorder.record(event, sensorMonitor.attribution.value.shizukuAvailable) }
         }
     }
 
-    suspend fun runFullScan() {
+    suspend fun runFullScan(force: Boolean = false) {
         isScanning = true
         try {
             withContext(Dispatchers.IO) {
                 val caps = PermissionChecker.inspect(context)
-                val attr = sensorMonitor.refreshShizukuAttribution()
-                val calls = CallTappingDetector.scan(context)
-                val audit = CausalityAndPersistenceAuditor.runAudit(context, sensorMonitor.events.value)
-                val rf = RfAndGnssIntegrityMonitor.inspectCellAndDowngrade(context)
-                val ka = RfAndGnssIntegrityMonitor.checkHardwareKeyAttestation()
+                sensorMonitor.refreshShizukuAttribution()
+                val report = ScanRepository.get(context).runScan(sensorMonitor.events.value, force)
+                val ka = BootAttestation.check(context)
                 val sysInt = SystemIntegrityInspector.inspect(context)
                 val guide = SystemIntegrityInspector.buildHardeningChecklist(sysInt)
-                val apps = AppIdentityInspector.inspectInstalledApps(context, includeSystemApps = false)
-                AtisBaselineEngine.syncBaselines(baselineDao, apps)
-                val priv = PrivacyAuditor(context).auditInstalledApps()
+                val isoCount = PrivacyAuditor(context).auditInstalledApps().count { it.isolatedServiceCount > 0 }
                 val ds = ForensicsTools.computeDeepSleep()
                 val exits = ForensicsTools.readExitReasons(context)
                 val elf = ForensicsTools.scanOwnApk16KbAlignment(context)
-                val isoCount = priv.count { it.isolatedServiceCount > 0 }
-
-                calls.filter { it.severity != SurveillanceSeverity.INFO }.forEach { f ->
-                    val ev = AtisContextCorrelator.classifyCallFinding(f)
-                    eventDao.insert(
-                        AtisEventEntity(
-                            timestampMs = ev.timestampMs,
-                            eventType = ev.eventType,
-                            packageName = ev.packageName,
-                            classification = ev.classification.label,
-                            evidenceSource = ev.evidenceSource,
-                            detail = ev.detail,
-                            limitations = ev.limitations
-                        )
-                    )
-                }
 
                 withContext(Dispatchers.Main) {
                     capStatus = caps
-                    callFindings = calls
-                    auditReport = audit
-                    rfResult = rf
+                    callFindings = report.calls?.findings.orEmpty()
+                    callContext = report.calls?.call ?: CallContext(isActive = false)
+                    auditReport = report.audit
+                    rfResult = report.radio.maxByOrNull { it.severity }
                     keyAttest = ka
                     integritySnap = sysInt
                     hardeningItems = guide
-                    appIdentities = apps
-                    val userAppsWithSensitive = apps.count { it.grantedSensitivePermissions.isNotEmpty() || it.specialAccessGrants.isNotEmpty() }
-                    privacySummary = "$userAppsWithSensitive of ${apps.size} user apps hold mic/cam/location"
+                    appIdentities = report.apps
+                    failedChecks = report.failedSteps
+                    val userAppsWithSensitive = report.apps.count { it.grantedSensitivePermissions.isNotEmpty() || it.specialAccessGrants.isNotEmpty() }
+                    privacySummary = "$userAppsWithSensitive of ${report.apps.size} user apps hold mic/cam/location"
                     deepSleep = ds
                     exitReasons = exits
                     elfReport = elf
                     isolatedAppsCount = isoCount
-                    lastScannedMs = System.currentTimeMillis()
-                    @Suppress("UNUSED_VARIABLE")
-                    val ignored = attr
+                    lastScannedMs = report.atMs
                 }
             }
         } finally {
@@ -349,6 +254,7 @@ fun SentinelHomeScreen() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 capStatus = PermissionChecker.inspect(context)
+                SentinelMonitorService.onAppVisible(context)
                 if (!isScanning) scope.launch { runFullScan() }
             }
         }
@@ -358,32 +264,24 @@ fun SentinelHomeScreen() {
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         capStatus = PermissionChecker.inspect(context)
-        scope.launch { runFullScan() }
+        SentinelMonitorService.onAppVisible(context)
+        scope.launch { runFullScan(force = true) }
     }
 
-    LaunchedEffect(Unit) { runFullScan() }
-
-    val classifiedLive = remember(sensorEvents, callFindings, shizukuAttr) {
-        val isCallActive = callFindings.any { it.severity == SurveillanceSeverity.CRITICAL }
+    val classifiedLive = remember(sensorEvents, callContext, shizukuAttr) {
         sensorEvents.map { ev ->
             AtisContextCorrelator.classifySensorEvent(
                 event = ev,
-                isCallActive = isCallActive,
+                call = callContext,
                 foregroundPackage = ev.foregroundPackage,
                 shizukuAvailable = shizukuAttr.shizukuAvailable
             )
         }
     }
 
-    val unexplainedCount = classifiedLive.count { it.classification == AtisClassification.UNEXPLAINED } +
-        callFindings.count { it.severity == SurveillanceSeverity.CRITICAL } +
-        (auditReport?.risks?.count { it.severity == SurveillanceSeverity.CRITICAL } ?: 0) +
-        (if (rfResult?.severity == SurveillanceSeverity.CRITICAL) 1 else 0) +
-        (if (liveGnss?.severity == SurveillanceSeverity.CRITICAL) 1 else 0)
-
-    val warningCount = (auditReport?.risks?.count { it.severity == SurveillanceSeverity.WARNING } ?: 0) +
-        (if (rfResult?.severity == SurveillanceSeverity.WARNING) 1 else 0) +
-        (if (liveGnss?.severity == SurveillanceSeverity.WARNING) 1 else 0)
+    val openFindings = findings.filter { it.status == FindingStatus.OPEN.name }
+    val unexplainedCount = openFindings.count { it.severity == SurveillanceSeverity.CRITICAL.name }
+    val warningCount = openFindings.count { it.severity == SurveillanceSeverity.WARNING.name }
 
     val heroSummary = AtisHeroSummary.compute(
         unexplainedCount = unexplainedCount,
@@ -417,7 +315,7 @@ fun SentinelHomeScreen() {
                 },
                 actions = {
                     OutlinedButton(
-                        onClick = { scope.launch { runFullScan() } },
+                        onClick = { scope.launch { runFullScan(force = true) } },
                         enabled = !isScanning,
                         modifier = Modifier.padding(end = 8.dp)
                     ) { Text(if (isScanning) "Scanning..." else "Scan") }
@@ -514,19 +412,36 @@ fun SentinelHomeScreen() {
                                     }
                                 }
                             }
+                            if (failedChecks.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        "Not checked this time: ${failedChecks.joinToString()}. Tap Scan to try again.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                            if (findings.isNotEmpty()) {
+                                item {
+                                    FindingsSection(
+                                        findings = findings,
+                                        timeFmt = timeFmt,
+                                        onSeen = { id -> scope.launch(Dispatchers.IO) { sink.acknowledge(id) } },
+                                        onExpected = { id -> scope.launch(Dispatchers.IO) { sink.markExpected(id) } }
+                                    )
+                                }
+                            }
                             item {
-                                val screenOffAlerts = classifiedLive.count { it.classification == AtisClassification.UNEXPLAINED } +
-                                    persistedEvents.count { it.classification == AtisClassification.UNEXPLAINED.label && (it.eventType == "MICROPHONE" || it.eventType == "CAMERA") }
-                                val callAlerts = callFindings.count { it.severity == SurveillanceSeverity.CRITICAL }
+                                val screenOffAlerts = openFindings.count { it.category == "MICROPHONE" || it.category == "CAMERA" }
+                                val callAlerts = openFindings.count { it.category == "CALL_CONTEXT" }
                                 val userCaCount = auditReport?.risks?.count { it.category == "USER_CA_CERT" } ?: 0
                                 val appRiskCount = auditReport?.risks?.count { it.severity != SurveillanceSeverity.INFO } ?: 0
                                 val tamperCount = integritySnap?.tamperSignals?.size ?: 0
-                                val unlockedBoot = keyAttest?.deviceLockedFromTee == false
 
                                 GroupedSection(title = "Security Checkup (Tap a Row to Inspect)") {
                                     CheckupRow(
                                         title = "Mic & Camera",
-                                        subtitle = if (screenOffAlerts > 0) "$screenOffAlerts screen-off alert(s)" else "No screen-off opens",
+                                        subtitle = if (screenOffAlerts > 0) "$screenOffAlerts unusual use(s)" else "No unusual use seen",
                                         pillText = if (screenOffAlerts > 0) "Check" else "Clear",
                                         tone = if (screenOffAlerts > 0) StatusTone.CRITICAL else StatusTone.GOOD,
                                         icon = if (screenOffAlerts > 0) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
@@ -534,7 +449,7 @@ fun SentinelHomeScreen() {
                                     )
                                     CheckupRow(
                                         title = "Calls & Accessibility",
-                                        subtitle = if (callAlerts > 0) "$callAlerts capture/helper during call" else "No call-tapping signals",
+                                        subtitle = if (callAlerts > 0) "$callAlerts app(s) recorded during a call" else "No call-tapping signals",
                                         pillText = if (callAlerts > 0) "Check" else "Clear",
                                         tone = if (callAlerts > 0) StatusTone.CRITICAL else StatusTone.GOOD,
                                         icon = if (callAlerts > 0) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
@@ -571,13 +486,25 @@ fun SentinelHomeScreen() {
                                         icon = if (appTone == StatusTone.GOOD) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
                                         onClick = { selectedTab = 2 }
                                     )
-                                    val sysBad = tamperCount > 0 || unlockedBoot
+                                    val boot = keyAttest?.trust
+                                    val (sysTone, sysPill) = when {
+                                        tamperCount > 0 || boot == BootTrust.FAILED -> StatusTone.CRITICAL to "Check"
+                                        boot == BootTrust.VERIFIED -> StatusTone.GOOD to "OK"
+                                        else -> StatusTone.WARNING to "Unknown"
+                                    }
                                     CheckupRow(
                                         title = "System & Boot Integrity",
-                                        subtitle = if (sysBad) "Tamper or unlocked bootloader flagged" else "Verified Boot • No root or Frida hooks",
-                                        pillText = if (sysBad) "Check" else "OK",
-                                        tone = if (sysBad) StatusTone.CRITICAL else StatusTone.GOOD,
-                                        icon = if (sysBad) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                        subtitle = when {
+                                            tamperCount > 0 -> "Signs of root or hooking tools"
+                                            else -> keyAttest?.detail ?: "Checking..."
+                                        },
+                                        pillText = sysPill,
+                                        tone = sysTone,
+                                        icon = when (sysTone) {
+                                            StatusTone.CRITICAL -> Icons.Rounded.ErrorOutline
+                                            StatusTone.GOOD -> Icons.Rounded.CheckCircle
+                                            else -> Icons.AutoMirrored.Rounded.HelpOutline
+                                        },
                                         onClick = { selectedTab = 3 }
                                     )
                                 }
@@ -592,7 +519,13 @@ fun SentinelHomeScreen() {
                                         Column(Modifier.weight(1f).padding(end = 8.dp)) {
                                             Text("24/7 Background Watchdog", fontWeight = FontWeight.SemiBold)
                                             Text(
-                                                if (monitorServiceRunning) "Active — watching screen-off mic/cam, calls & 2G drops"
+                                                if (monitorServiceRunning) {
+                                                    "Active — watching screen-off mic/cam, calls & 2G drops" + when (gpsState) {
+                                                        GpsWatchState.PAUSED -> ". GPS checks are paused."
+                                                        GpsWatchState.NO_PERMISSION -> ". GPS checks need the Location permission."
+                                                        else -> ""
+                                                    }
+                                                }
                                                 else "Off — only checks while ATIS is open",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -604,6 +537,22 @@ fun SentinelHomeScreen() {
                                                 SentinelMonitorService.setEnabled(context, enable)
                                             }
                                         )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    var quietHours by remember { mutableStateOf(SentinelAlerts.quietHours(context)) }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().toggleable(value = quietHours, role = Role.Switch) {
+                                            quietHours = it
+                                            SentinelAlerts.setQuietHours(context, it)
+                                        },
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text("Quiet hours", fontWeight = FontWeight.SemiBold)
+                                            Text("Alerts between 22:00 and 07:00 arrive without sound", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Switch(checked = quietHours, onCheckedChange = null)
                                     }
                                     Spacer(Modifier.height(8.dp))
                                     Row(
@@ -833,7 +782,10 @@ fun SentinelHomeScreen() {
                                                     exportStatus = "Enter at least 6 characters for backup passphrase."
                                                     return@OutlinedButton
                                                 }
-                                                saveBackupLauncher.launch("atis_backup_${System.currentTimeMillis()}.ombk")
+                                                val passphrase = backupPass.toCharArray()
+                                                saver.save("atis_backup_${System.currentTimeMillis()}.ombk", "application/octet-stream") {
+                                                    SentinelDatabase.backup(context).export(it, passphrase)
+                                                }
                                             }
                                         ) { Text("Save Backup (.ombk)") }
                                         OutlinedButton(
@@ -842,7 +794,7 @@ fun SentinelHomeScreen() {
                                                     exportStatus = "Enter the backup passphrase (6+ chars) first."
                                                     return@OutlinedButton
                                                 }
-                                                restoreBackupLauncher.launch(arrayOf("*/*"))
+                                                openBackup.launch(arrayOf("*/*"))
                                             }
                                         ) { Text("Restore Backup (.ombk)") }
                                     }
@@ -919,7 +871,7 @@ fun SentinelHomeScreen() {
                                 rfResult?.let { rf ->
                                     KeyValueRow("Cellular Network", rf.networkGeneration)
                                     KeyValueRow("2G Downgrade Alert", if (rf.downgradedTo2G) "DETECTED" else "None")
-                                    KeyValueRow("Tower Jump Alert", if (rf.cellIdentityJump) "DETECTED" else "None")
+                                    KeyValueRow("New 2G Cell", if (rf.newCell) "Yes" else "No")
                                     Text(
                                         if (rf.networkGeneration == "Permission Needed") "Grant Phone & Location permission so ATIS can check for 2G downgrades and GPS spoofing."
                                         else rf.cellSummary,
@@ -1006,10 +958,7 @@ fun SentinelHomeScreen() {
                                 a.appLabel.contains(appQuery, ignoreCase = true) ||
                                 installerHuman.contains(appQuery, ignoreCase = true) ||
                                 (a.installerPackage?.contains(appQuery, ignoreCase = true) == true)
-                            val isSideloaded = a.installerPackage == null ||
-                                a.installerPackage == "com.android.packageinstaller" ||
-                                a.installerPackage == "com.google.android.packageinstaller" ||
-                                a.installerPackage == "com.samsung.android.packageinstaller"
+                            val isSideloaded = !AppSource.isTrusted(context, a.installerPackage)
                             val matchesFilter = when (appFilter) {
                                 "Mic / Cam" -> "CAMERA" in a.grantedSensitivePermissions || "RECORD_AUDIO" in a.grantedSensitivePermissions
                                 "Location" -> "ACCESS_FINE_LOCATION" in a.grantedSensitivePermissions || "ACCESS_COARSE_LOCATION" in a.grantedSensitivePermissions
@@ -1023,7 +972,7 @@ fun SentinelHomeScreen() {
                             AtisThreeLayerCard(
                                 headline = "${app.appLabel} (v${app.versionName})",
                                 pillText = AppIdentityInspector.humanInstallerLabel(app.installerPackage),
-                                pillTone = if (app.installerPackage == "com.android.vending" || app.installerPackage == "com.sec.android.app.samsungapps") StatusTone.GOOD else StatusTone.INFO,
+                                pillTone = if (AppSource.isTrusted(context, app.installerPackage)) StatusTone.GOOD else StatusTone.INFO,
                                 pillIcon = null,
                                 contextSummary = if (app.grantedSensitivePermissions.isEmpty()) {
                                     "No sensitive mic, camera, or location permissions."
@@ -1166,8 +1115,8 @@ fun SentinelHomeScreen() {
                                 }
                                 if (showForensicsTools) {
                                     ForensicsLabSections(
-                                        cameraStatus = shizukuAttr.cameraClients.firstOrNull() ?: "Monitoring",
-                                        micStatus = shizukuAttr.audioClients.firstOrNull() ?: "Monitoring",
+                                        cameraStatus = shizukuAttr.cameraClients.values.firstOrNull() ?: "Monitoring",
+                                        micStatus = shizukuAttr.audioClients.firstOrNull()?.packageName ?: "Monitoring",
                                         deepSleep = deepSleep,
                                         exitReasons = exitReasons,
                                         elfReport = elfReport,
@@ -1217,7 +1166,7 @@ fun SentinelHomeScreen() {
                             val prep = VpnService.prepare(context)
                             if (prep != null) vpnLauncher.launch(prep)
                             else {
-                                LocalFirewallVpnService.setDnsSinkholeMode(true)
+                                LocalFirewallVpnService.setDnsSinkholeMode(context, true)
                                 context.startForegroundService(Intent(context, LocalFirewallVpnService::class.java))
                             }
                         }
@@ -1230,6 +1179,81 @@ fun SentinelHomeScreen() {
         }
     }
 }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FindingsSection(findings: List<FindingEntity>, timeFmt: SimpleDateFormat, onSeen: (Long) -> Unit, onExpected: (Long) -> Unit) {
+    val context = LocalContext.current
+    var showHandled by remember { mutableStateOf(false) }
+    val (open, handled) = findings.partition { it.status == FindingStatus.OPEN.name }
+    GroupedSection(title = "Findings (${open.size} open)") {
+        (if (showHandled) findings else open).take(30).forEach { finding ->
+            Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(finding.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    val critical = finding.severity == SurveillanceSeverity.CRITICAL.name
+                    StatusPill(
+                        text = when (finding.status) {
+                            FindingStatus.ACKNOWLEDGED.name -> "Seen"
+                            FindingStatus.EXPECTED.name -> "Expected"
+                            else -> if (critical) "Check" else "Unusual"
+                        },
+                        tone = if (finding.status != FindingStatus.OPEN.name) StatusTone.MUTED else if (critical) StatusTone.CRITICAL else StatusTone.WARNING
+                    )
+                }
+                Text(finding.detail, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "First ${timeFmt.format(Date(finding.firstSeenMs))}, last ${timeFmt.format(Date(finding.lastSeenMs))}, seen ${finding.occurrences}×",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (finding.status == FindingStatus.OPEN.name) TextButton(onClick = { onSeen(finding.id) }) { Text("Seen") }
+                    if (finding.status != FindingStatus.EXPECTED.name) {
+                        TextButton(onClick = { onExpected(finding.id) }) { Text("This is expected") }
+                    }
+                    val installed = remember(finding.subject) { runCatching { context.packageManager.getApplicationInfo(finding.subject, 0) }.isSuccess }
+                    if (installed) {
+                        TextButton(
+                            onClick = {
+                                val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", finding.subject, null))
+                                runCatching { context.startActivity(details.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            }
+                        ) { Text("App info") }
+                    }
+                }
+            }
+        }
+        if (handled.isNotEmpty()) {
+            TextButton(onClick = { showHandled = !showHandled }) {
+                Text(if (showHandled) "Hide handled findings" else "Show handled findings (${handled.size})")
+            }
+        }
+        Text(
+            "\"This is expected\" hides a finding for ${FindingSink.EXPECTED_DAYS} days, or until the app is signed by someone else.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+private suspend fun restoreBackup(context: Context, uri: Uri, passphrase: CharArray): String = withContext(Dispatchers.IO) {
+    fun open() = checkNotNull(context.contentResolver.openInputStream(uri)) { "The file could not be opened." }
+    val backup = SentinelDatabase.backup(context)
+    try {
+        open().use { backup.verify(it, passphrase) }
+        // Nothing may touch the database between closing it and the restart.
+        context.stopService(Intent(context, SentinelMonitorService::class.java))
+        try {
+            open().use { backup.restore(it, passphrase) }
+        } finally {
+            ProcessRestarter.restart(context)
+        }
+        "Restored. Restarting."
+    } catch (e: Exception) {
+        e.message ?: "The backup could not be read."
+    }
 }
 
 @Composable

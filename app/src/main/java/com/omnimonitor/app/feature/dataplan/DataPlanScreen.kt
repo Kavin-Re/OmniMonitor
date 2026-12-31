@@ -35,8 +35,9 @@ import com.omnimonitor.app.ui.components.KeyValueRow
 @Composable
 fun DataPlanScreen(
     settings: DataPlanSettings,
-    mobileUsedBytes: Long,
-    wifiUsedBytes: Long,
+    mobileCycleBytes: Long,
+    wifiCycleBytes: Long?,
+    mobileBytes24h: Long,
     onSavePlan: (Long, Long, Int, Boolean, Boolean) -> Unit
 ) {
     var mobileMbText by remember(settings.mobileQuotaMb) { mutableStateOf(settings.mobileQuotaMb.toString()) }
@@ -46,10 +47,9 @@ fun DataPlanScreen(
     var warn100 by remember(settings.warnAt100Percent) { mutableStateOf(settings.warnAt100Percent) }
     var savedFeedback by remember { mutableStateOf(false) }
 
-    val mobileQuotaBytes = settings.mobileQuotaMb * 1024L * 1024L
-    val mobileRatio = if (mobileQuotaBytes > 0) (mobileUsedBytes.toFloat() / mobileQuotaBytes.toFloat()).coerceIn(0f, 1f) else 0f
-    val forecast = remember(mobileUsedBytes, settings.mobileQuotaMb) {
-        DataPlanBurnRate.compute(mobileUsedBytes, settings.mobileQuotaMb)
+    val usedShare = DataPlanBurnRate.usedShare(mobileCycleBytes, settings.mobileQuotaMb)
+    val forecast = remember(mobileCycleBytes, mobileBytes24h, settings.mobileQuotaMb) {
+        DataPlanBurnRate.compute(mobileBytes24h, settings.mobileQuotaMb, mobileCycleBytes)
     }
 
     LazyColumn(
@@ -59,13 +59,14 @@ fun DataPlanScreen(
     ) {
         item {
             GroupedSection(title = "Current Usage vs. Quota") {
-                KeyValueRow("Mobile (24h)", "${FormatUtils.formatBytes(mobileUsedBytes)} / ${settings.mobileQuotaMb} MB")
-                LinearProgressIndicator(progress = { mobileRatio }, modifier = Modifier.fillMaxWidth())
+                KeyValueRow("Mobile (this cycle)", "${FormatUtils.formatBytes(mobileCycleBytes)} / ${settings.mobileQuotaMb} MB")
+                LinearProgressIndicator(progress = { usedShare.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 Spacer(modifier = Modifier.height(4.dp))
                 KeyValueRow("Burn Rate", String.format(java.util.Locale.US, "%.0f MB/day", forecast.burnRateMbPerDay))
                 KeyValueRow("30-Day Projection", "${forecast.projected30DayMb} MB")
-                KeyValueRow("Est. Days on Quota", forecast.daysRemainingAtRate?.let { "$it days" } ?: "—")
-                KeyValueRow("Wi-Fi (24h)", "${FormatUtils.formatBytes(wifiUsedBytes)} / ${settings.wifiQuotaMb} MB")
+                KeyValueRow("Mobile (24h)", FormatUtils.formatBytes(mobileBytes24h))
+                KeyValueRow("Days Left on Quota", forecast.daysRemainingAtRate?.let { "$it days" } ?: "—")
+                KeyValueRow("Wi-Fi (this cycle)", "${wifiCycleBytes?.let { FormatUtils.formatBytes(it) } ?: "Not measured"} / ${settings.wifiQuotaMb} MB")
                 KeyValueRow("Billing Cycle Reset Day", "Day ${settings.billingCycleStartDay}")
             }
         }

@@ -10,22 +10,15 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.omnimonitor.app.MainActivity
 import com.omnimonitor.app.core.FormatUtils
-import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.core.datastore.DataPlanPreferences
-import com.omnimonitor.app.core.timeline.TimelineRepository
-import com.omnimonitor.app.telemetry.battery.BatteryTelemetry
-import com.omnimonitor.app.telemetry.network.NetworkTelemetry
-import com.omnimonitor.app.telemetry.radio.RadioTelemetry
+import com.omnimonitor.app.core.resilience.SelfCrashGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -66,65 +59,28 @@ class LiveMonitorService : Service() {
 
     private fun startLoop() {
         if (monitorJob?.isActive == true) return
-        val netTelemetry = NetworkTelemetry(applicationContext)
-        val batteryTelemetry = BatteryTelemetry(applicationContext)
-        val radioTelemetry = RadioTelemetry(applicationContext)
-        val db = AppDatabase.getInstance(applicationContext)
-        val prefs = DataPlanPreferences(applicationContext)
-        val repo = TimelineRepository(applicationContext, db, prefs)
-        val coordinator = MonitoringCoordinator(applicationContext, db, prefs, repo)
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
+        if (SelfCrashGuard.safeModeActive) {
+            nm.notify(NOTIF_ID, buildNotification("Paused by Safe Mode. Open Settings to leave it."))
+            return
+        }
         monitorJob = scope.launch {
-            var tickCount = 0
-            var lastRelayPollMs = 0L
-            while (isActive) {
-                val safeMode = com.omnimonitor.app.core.resilience.SelfCrashGuard.safeModeActive
-                val net = if (safeMode) null else netTelemetry.sampleSpeedOnly()
-                val batt = if (safeMode) null else batteryTelemetry.sample()
-                val summary = if (safeMode || net == null || batt == null) {
-                    "Safe Mode active — Lockout Guard running"
-                } else {
-                    String.format(
-                        Locale.US,
-                        "↓ %s  ↑ %s • %d%% (%.1fW)",
-                        FormatUtils.formatBytesPerSec(net.rxBytesPerSec),
-                        FormatUtils.formatBytesPerSec(net.txBytesPerSec),
-                        batt.levelPercent,
-                        batt.powerWatts
-                    )
-                }
-                if (tickCount % 3L == 0L) {
-                    nm.notify(NOTIF_ID, buildNotification(summary))
-                }
-
-                if (!safeMode && net != null && batt != null && tickCount % 30 == 0) {
-                    val radio = radioTelemetry.sample()
-                    val hotspot = coordinator.sampleHotspotStateAndAccounting()
-                    coordinator.syncHotspotSessionIfChanged(hotspot)
-                    repo.recordBatterySample(
-                        levelPercent = batt.levelPercent,
-                        temperatureC = batt.temperatureCelsius,
-                        voltageMv = batt.voltageMv,
-                        currentMicroAmps = batt.currentMicroAmps,
-                        statusLabel = batt.statusLabel,
-                        isCharging = batt.statusLabel == "Charging" || batt.statusLabel == "Full"
-                    )
-                    repo.recordNetworkSample(
-                        rxBytesPerSec = net.rxBytesPerSec,
-                        txBytesPerSec = net.txBytesPerSec,
-                        wifiBytes24h = net.wifiBytes24h,
-                        mobileBytes24h = net.mobileBytes24h,
-                        tetheringBytes24h = hotspot.tetheringBytes24h,
-                        activeTransport = radio.activeTransport
-                    )
-                    coordinator.checkBatteryHealthAlert(batt.levelPercent, batt.statusLabel == "Charging")
-                }
-                tickCount++
-                delay(1500L)
+            var ticks = 0
+            // Listening keeps the hub sampling and recording while no screen is open.
+            TelemetryHub.get(applicationContext).live.collect { sample ->
+                if (ticks++ % 3 == 0) nm.notify(NOTIF_ID, buildNotification(summaryOf(sample)))
             }
         }
     }
+
+    private fun summaryOf(sample: LiveSample) = String.format(
+        Locale.US,
+        "↓ %s  ↑ %s • %d%% (%.1fW)",
+        FormatUtils.formatBytesPerSec(sample.network.rxBytesPerSec),
+        FormatUtils.formatBytesPerSec(sample.network.txBytesPerSec),
+        sample.battery.levelPercent,
+        sample.battery.powerWatts
+    )
 
     private fun buildNotification(content: String) =
         NotificationCompat.Builder(this, CHANNEL_ID)
@@ -146,8 +102,6 @@ class LiveMonitorService : Service() {
     companion object {
         const val ACTION_START = "com.omnimonitor.app.LIVE_START"
         const val ACTION_STOP = "com.omnimonitor.app.LIVE_STOP"
-        const val ACTION_FLUSH_P2P = "com.omnimonitor.app.LIVE_FLUSH_P2P"
-        const val ACTION_END_ADULT_SESSION = "com.omnimonitor.app.ACTION_END_ADULT_SESSION"
         private const val CHANNEL_ID = "omnimonitor_live"
         private const val NOTIF_ID = 4201
 

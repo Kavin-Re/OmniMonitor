@@ -28,7 +28,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -53,6 +54,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -65,9 +68,15 @@ import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import com.omnimonitor.app.ui.components.KeyValueRow
 import com.omnimonitor.app.ui.components.MetricLineChart
 import com.omnimonitor.app.ui.components.PermissionBanner
+import com.omnimonitor.app.ui.components.rememberDocumentSaver
+import com.omnimonitor.app.telemetry.sensors.SensorRecorder
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -80,6 +89,7 @@ fun SystemLogsScreen(
     var levelFilter by remember { mutableStateOf("ALL") }
     var search by remember { mutableStateOf("") }
     var exportNote by remember { mutableStateOf<String?>(null) }
+    val saver = rememberDocumentSaver { exportNote = it }
 
     val filtered = remember(state.logs, levelFilter, search) {
         state.logs.filter { entry ->
@@ -102,8 +112,9 @@ fun SystemLogsScreen(
                         Button(onClick = onLoadLogs) { Text("Load Logs") }
                         if (filtered.isNotEmpty()) {
                             Button(onClick = {
-                                val f = TelemetryExporter.exportLogsTxt(context, filtered.map { it.rawLine })
-                                exportNote = "Saved: ${f.name}"
+                                saver.save(TelemetryExporter.fileName("logs", "txt"), "text/plain") { out ->
+                                    out.bufferedWriter().apply { filtered.forEach { appendLine(it.rawLine) } }.flush()
+                                }
                             }) { Text("Export .txt") }
                         }
                     }
@@ -139,15 +150,29 @@ fun SensorsScreen(state: OmniUiState) {
     val context = LocalContext.current
     val u = state.sensorUtilities
     var isRecording by remember { mutableStateOf(false) }
-    val recordedRows = remember { mutableStateListOf<Triple<Long, String, String>>() }
+    var recordedRows by remember { mutableStateOf(0) }
+    val recorder = remember { SensorRecorder(java.io.File(context.cacheDir, "sensor_recording.csv")) }
     var exportNote by remember { mutableStateOf<String?>(null) }
+    val saver = rememberDocumentSaver { exportNote = it }
 
-    LaunchedEffect(isRecording, state.sensors) {
-        if (isRecording) {
-            val ts = System.currentTimeMillis()
-            state.sensors.forEach { s ->
-                recordedRows += Triple(ts, s.name, s.formattedValues)
+    val sensors by rememberUpdatedState(state.sensors)
+    LaunchedEffect(isRecording) {
+        if (!isRecording) return@LaunchedEffect
+        try {
+            withContext(Dispatchers.IO) { recorder.start() }
+            snapshotFlow { sensors }.collect { readings ->
+                val hasRoom = withContext(Dispatchers.IO) { recorder.add(System.currentTimeMillis(), readings) }
+                recordedRows = recorder.rows
+                if (!hasRoom) {
+                    exportNote = "Recording stopped at 50 MB."
+                    isRecording = false
+                }
             }
+        } catch (e: IOException) {
+            exportNote = "Recording stopped: ${e.message}"
+            isRecording = false
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { recorder.stop() } }
         }
     }
 
@@ -184,17 +209,16 @@ fun SensorsScreen(state: OmniUiState) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             if (!isRecording) {
-                                recordedRows.clear()
+                                recordedRows = 0
                                 exportNote = null
                             }
                             isRecording = !isRecording
                         }) {
-                            Text(if (isRecording) "Stop Recording (${recordedRows.size})" else "Record CSV")
+                            Text(if (isRecording) "Stop Recording ($recordedRows)" else "Record CSV")
                         }
-                        if (!isRecording && recordedRows.isNotEmpty()) {
+                        if (!isRecording && recordedRows > 0) {
                             Button(onClick = {
-                                val f = TelemetryExporter.exportSensorCsv(context, recordedRows.toList())
-                                exportNote = "Saved: ${f.name}"
+                                saver.save(TelemetryExporter.fileName("sensors", "csv"), "text/csv") { recorder.copyTo(it) }
                             }) { Text("Export CSV") }
                         }
                     }
@@ -264,6 +288,9 @@ fun BluetoothRfScreen(
                 }
             }
         }
+        bt.scanNote?.let { note ->
+            item { Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
         items(bt.bleBeacons) { beacon ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -324,6 +351,9 @@ fun GnssScreen(state: OmniUiState) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(180.dp)
+                            .semantics {
+                                contentDescription = "Sky map: ${g.satellites.size} satellites, ${g.satellites.count { it.usedInFix }} used for the position."
+                            }
                     ) {
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val radius = (minOf(size.width, size.height) / 2f) - 10f

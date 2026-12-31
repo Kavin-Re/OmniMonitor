@@ -22,3 +22,14 @@ A unified, privacy-first Android device & app telemetry suite (Kotlin + Jetpack 
 2. Let Android Studio sync Gradle and install the Android SDK Platform 35 if prompted.
 3. Run on a physical device or emulator.
 4. Grant optional special permissions in-app (Usage Access, Notification Access, All Files Access, VPN) as prompted per category.
+
+## Releasing OmniGuard
+
+OmniGuard updates itself from this repository's latest GitHub release (`.github/workflows/release.yml`, `AppUpdateManager`).
+
+1. Create one signing key and keep a backup. Phones accept updates only from the key of the installed app, so a lost key means that everybody has to reinstall:
+   `keytool -genkeypair -v -keystore omni-release.jks -alias omniguard -keyalg RSA -keysize 4096 -validity 10000`
+2. Add the repository secrets `OMNI_KEYSTORE_BASE64` (`base64 -w0 omni-release.jks`), `OMNI_KEYSTORE_PASSWORD`, `OMNI_KEY_ALIAS` and `OMNI_KEY_PASSWORD`. Without them the workflow fails and publishes nothing.
+3. Push a tag such as `v0.4.0`. A tag such as `v0.4.0-rc1` becomes a prerelease, which phones ignore.
+
+Install the first signed release by hand. Debug builds have another key and cannot be updated by a release.

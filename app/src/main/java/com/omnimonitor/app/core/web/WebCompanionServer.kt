@@ -11,8 +11,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -27,8 +26,7 @@ data class WebCompanionState(
 
 class WebCompanionServer(
     private val stateProvider: () -> OmniUiState,
-    private val peersProvider: () -> List<com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity> = { emptyList() },
-    private val omniAuthValidator: ((String) -> Boolean)? = null
+    private val peersProvider: () -> List<com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity> = { emptyList() }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var clientScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -59,6 +57,11 @@ class WebCompanionServer(
                 } catch (_: Exception) {
                     break
                 }
+                if (activeClients.size >= MAX_CLIENTS) {
+                    runCatching { client.use { writeResponse(it, "503 Service Unavailable", "{\"error\":\"too_many_clients\"}") } }
+                    continue
+                }
+                activeClients.add(client)
                 clientScope.launch { handleClient(client, token, port, host) }
             }
         }
@@ -79,42 +82,31 @@ class WebCompanionServer(
     }
 
     private suspend fun handleClient(client: Socket, expectedToken: String, boundPort: Int, boundHost: String) {
-        activeClients.add(client)
         try {
             client.use { sock ->
             sock.soTimeout = 3000
-            val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
-            val requestLine = reader.readLine()?.take(2048) ?: return
+            val reader = RequestReader(sock.getInputStream())
+            val requestLine: String
+            val headers = mutableMapOf<String, String>()
+            try {
+                requestLine = reader.readLine() ?: return
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    headers[line.substringBefore(":").trim().lowercase()] = line.substringAfter(":", "").trim()
+                }
+            } catch (_: RequestReader.TooLarge) {
+                writeResponse(sock, "431 Request Header Fields Too Large", "{\"error\":\"header_too_large\"}")
+                // Closing with unread input would throw the answer away before the client has read it.
+                sock.shutdownOutput()
+                reader.discardRest()
+                return
+            }
             val parts = requestLine.split(" ")
             val method = parts.getOrNull(0)?.uppercase() ?: "GET"
             val path = parts.getOrNull(1) ?: "/"
 
-            var authHeader: String? = null
-            var hostHeader: String? = null
-            var originHeader: String? = null
-            var omniAuthHeader: String? = null
-            var headerLines = 0
-            while (headerLines < 64) {
-                val line = reader.readLine() ?: break
-                headerLines++
-                if (line.length > 4096) {
-                    writeResponse(sock, "431 Request Header Fields Too Large", "{\"error\":\"header_too_large\"}")
-                    return
-                }
-                if (line.isEmpty()) break
-                when {
-                    line.startsWith("Authorization:", ignoreCase = true) ->
-                        authHeader = line.substringAfter(":").trim()
-                    line.startsWith("Host:", ignoreCase = true) ->
-                        hostHeader = line.substringAfter(":").trim()
-                    line.startsWith("Origin:", ignoreCase = true) ->
-                        originHeader = line.substringAfter(":").trim()
-                    line.startsWith("X-Omni-Auth:", ignoreCase = true) ->
-                        omniAuthHeader = line.substringAfter(":").trim()
-                }
-            }
-
-            if (!isAllowedHostAndOrigin(hostHeader, originHeader, boundPort, boundHost)) {
+            if (!isAllowedHostAndOrigin(headers["host"], headers["origin"], boundPort, boundHost)) {
                 writeResponse(sock, "403 Forbidden", "{\"error\":\"forbidden_host_or_origin\"}")
                 return
             }
@@ -124,18 +116,14 @@ class WebCompanionServer(
                 return
             }
 
-            if (!isAuthorized(authHeader, expectedToken)) {
+            if (!isAuthorized(headers["authorization"], expectedToken)) {
                 writeResponse(sock, "401 Unauthorized", "{\"error\":\"unauthorized\"}")
                 return
             }
 
             if (method == "POST" && path.startsWith("/api/lockout/")) {
-                val validOmniAuth = !omniAuthHeader.isNullOrBlank() && (omniAuthValidator?.invoke(omniAuthHeader) == true)
-                if (!validOmniAuth) {
-                    writeResponse(sock, "403 Forbidden", "{\"error\":\"valid_omni1_or_totp_required\"}")
-                    return
-                }
-                writeResponse(sock, "200 OK", "{\"status\":\"accepted\"}")
+                // Locks belong to OmniGuard. Nothing here can carry them out.
+                writeResponse(sock, "501 Not Implemented", "{\"error\":\"not_implemented\"}")
                 return
             }
 
@@ -157,6 +145,8 @@ class WebCompanionServer(
             }
             writeResponse(sock, "200 OK", body)
             }
+        } catch (_: java.io.IOException) {
+            // The client went away.
         } finally {
             activeClients.remove(client)
         }
@@ -197,19 +187,6 @@ class WebCompanionServer(
         out.flush()
     }
 
-    private fun writeSseEvent(sock: Socket, jsonPayload: String) {
-        val singleLine = jsonPayload.replace("\n", " ").replace("\r", "")
-        val payload = "event: status\ndata: $singleLine\n\n".toByteArray(Charsets.UTF_8)
-        val headers = "HTTP/1.1 200 OK\r\n" +
-            "Content-Type: text/event-stream; charset=utf-8\r\n" +
-            "Cache-Control: no-cache\r\n" +
-            "Connection: close\r\n\r\n"
-        val out = sock.getOutputStream()
-        out.write(headers.toByteArray(Charsets.US_ASCII))
-        out.write(payload)
-        out.flush()
-    }
-
     private fun buildConsoleHtml(): String = """
         <!doctype html>
         <html lang="en"><head><meta charset="utf-8"><title>OmniMonitor Workstation</title>
@@ -241,6 +218,8 @@ class WebCompanionServer(
     }
 
     companion object {
+        const val MAX_CLIENTS = 8
+
         fun buildDevicesJson(peers: List<com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity>): String {
             fun esc(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
             val items = peers.joinToString(",\n") { p ->
@@ -365,5 +344,36 @@ class WebCompanionServer(
             }
             return arr.toString(2)
         }
+    }
+}
+
+/** Reads request lines without ever holding more than a fixed amount, however much the client sends. */
+internal class RequestReader(input: InputStream, private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    class TooLarge : Exception()
+
+    private val input = input.buffered()
+    private val deadline = nowMs() + 10_000L
+    private var total = 0
+
+    fun readLine(): String? {
+        val line = java.io.ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (line.size() == 0) null else line.toString("UTF-8")
+            if (++total > MAX_REQUEST || line.size() >= MAX_LINE) throw TooLarge()
+            if (nowMs() > deadline) throw java.io.InterruptedIOException("The request took too long")
+            if (b == '\n'.code) return line.toString("UTF-8").removeSuffix("\r")
+            line.write(b)
+        }
+    }
+
+    fun discardRest() {
+        val buffer = ByteArray(8 * 1024)
+        runCatching { while (nowMs() < deadline && input.read(buffer) >= 0) Unit }
+    }
+
+    private companion object {
+        const val MAX_LINE = 8 * 1024
+        const val MAX_REQUEST = 32 * 1024
     }
 }

@@ -7,7 +7,6 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.MediaRecorder
-import android.os.Build
 import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import android.view.accessibility.AccessibilityManager
@@ -19,7 +18,9 @@ data class CallTappingFinding(
     val title: String,
     val detail: String,
     val severity: SurveillanceSeverity,
-    val suspiciousPackages: List<String>
+    val suspiciousPackages: List<String>,
+    /** False when something is recording but Android hides which app it is. */
+    val attributed: Boolean = true
 )
 
 data class ActiveAudioCaptureInfo(
@@ -28,12 +29,11 @@ data class ActiveAudioCaptureInfo(
     val isSilenced: Boolean = false
 )
 
-/**
- * Detects potential call-tapping / silent call recording by checking:
- * 1) Non-dialer audio captures (`VOICE_CALL`, `VOICE_UPLINK`, `VOICE_DOWNLINK`, `VOICE_COMMUNICATION`, `MIC`)
- *    during `CALL_STATE_OFFHOOK` or VoIP (`AudioManager.MODE_IN_COMMUNICATION`).
- * 2) Active non-system AccessibilityServices enabled during an active call.
- */
+data class CallContext(val isActive: Boolean, val callPackages: Set<String> = emptySet())
+
+data class CallScanResult(val call: CallContext, val findings: List<CallTappingFinding>)
+
+/** Looks for a second app that records while a phone or internet call is running. */
 object CallTappingDetector {
     private val SENSITIVE_CALL_SOURCES = setOf(
         MediaRecorder.AudioSource.DEFAULT,
@@ -47,98 +47,101 @@ object CallTappingDetector {
         MediaRecorder.AudioSource.UNPROCESSED,
         MediaRecorder.AudioSource.VOICE_PERFORMANCE
     )
+    private val PHONE_PACKAGES = setOf("com.android.phone", "com.android.server.telecom", "com.android.incallui", "com.samsung.android.incallui")
+    private const val GUARD_PACKAGE_PREFIX = "com.omniguard."
 
-    fun scan(context: Context): List<CallTappingFinding> {
+    fun scan(context: Context): CallScanResult {
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-        val a11y = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
 
         val hasPhonePerm = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         @Suppress("DEPRECATION")
-        val callState = if (hasPhonePerm && tm != null) runCatching { tm.callState }.getOrDefault(TelephonyManager.CALL_STATE_IDLE) else TelephonyManager.CALL_STATE_IDLE
-        val inVoip = am?.mode == AudioManager.MODE_IN_COMMUNICATION || am?.mode == AudioManager.MODE_IN_CALL
-        val isCallActive = (callState == TelephonyManager.CALL_STATE_OFFHOOK) || inVoip
+        val offHook = hasPhonePerm && runCatching { tm?.callState }.getOrNull() == TelephonyManager.CALL_STATE_OFFHOOK
+        val isVoip = am?.mode == AudioManager.MODE_IN_COMMUNICATION
 
-        val defaultDialer = runCatching { telecom?.defaultDialerPackage }.getOrNull()
-        val shizukuAudioPkg = if (ShizukuShellExecutor.isShizukuAvailable()) {
-            val raw = ShizukuShellExecutor.run("dumpsys media.audio_flinger | grep -iE 'package|RecordThread' | head -n 8").second
-            SensorSurveillanceMonitor.parseNonBlankLines(raw)
-                .mapNotNull { SensorSurveillanceMonitor.extractPackageName(it) }
-                .firstOrNull()
-        } else null
-
-        val captures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && am != null) {
-            runCatching {
-                am.activeRecordingConfigurations.map { cfg ->
-                    val silenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) cfg.isClientSilenced else false
-                    ActiveAudioCaptureInfo(cfg.clientAudioSource, shizukuAudioPkg, isSilenced = silenced)
-                }
-            }.getOrDefault(emptyList())
-        } else emptyList()
-
-        val nonSystemA11y = runCatching {
-            a11y?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).orEmpty()
-                .mapNotNull { info ->
-                    val appInfo = info.resolveInfo?.serviceInfo?.applicationInfo ?: return@mapNotNull null
-                    val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                    if (!isSystem) appInfo.packageName else null
-                }
-                .distinct()
-        }.getOrDefault(emptyList())
+        val recordings = runCatching { am?.activeRecordingConfigurations }.getOrNull().orEmpty()
+        val attribution = if (recordings.isNotEmpty() && ShizukuShellExecutor.isShizukuAvailable()) {
+            ShizukuAttributionSnapshot(
+                audioClients = SensorAttribution.parseRecordingClients(ShizukuShellExecutor.run(SensorAttribution.AUDIO_COMMAND).second)
+            )
+        } else ShizukuAttributionSnapshot()
 
         return evaluate(
-            isCallActive = isCallActive,
-            defaultDialerPackage = defaultDialer,
-            activeCaptures = captures,
-            nonSystemAccessibilityPackages = nonSystemA11y
+            isCallActive = offHook || isVoip || am?.mode == AudioManager.MODE_IN_CALL,
+            isVoip = isVoip,
+            defaultDialerPackage = runCatching { telecom?.defaultDialerPackage }.getOrNull(),
+            activeCaptures = recordings.map {
+                ActiveAudioCaptureInfo(it.clientAudioSource, attribution.micPackage(it.clientAudioSessionId), it.isClientSilenced)
+            },
+            nonSystemAccessibilityPackages = thirdPartyAccessibility(context)
         )
     }
 
+    private fun thirdPartyAccessibility(context: Context): List<String> = runCatching {
+        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        manager?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).orEmpty()
+            .mapNotNull { it.resolveInfo?.serviceInfo?.applicationInfo }
+            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
+            .map { it.packageName }
+            .distinct()
+            .filterNot { isOurGuard(context, it) }
+    }.getOrDefault(emptyList())
+
+    /** The name alone proves nothing, so the app must also be signed with our key. */
+    private fun isOurGuard(context: Context, pkg: String): Boolean = pkg.startsWith(GUARD_PACKAGE_PREFIX) &&
+        context.packageManager.checkSignatures(context.packageName, pkg) == PackageManager.SIGNATURE_MATCH
+
     fun evaluate(
         isCallActive: Boolean,
+        isVoip: Boolean,
         defaultDialerPackage: String?,
         activeCaptures: List<ActiveAudioCaptureInfo>,
         nonSystemAccessibilityPackages: List<String>,
         nowMs: Long = System.currentTimeMillis()
-    ): List<CallTappingFinding> {
+    ): CallScanResult {
+        val audible = activeCaptures.filter { !it.isSilenced && it.audioSource in SENSITIVE_CALL_SOURCES }
+        // Android lets one app own the call microphone. A second one that asks for it is not the call app.
+        val callCapture = if (isVoip) audible.firstOrNull { it.audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION } else null
+        val callPackages = PHONE_PACKAGES + setOfNotNull(defaultDialerPackage, callCapture?.packageName)
         val findings = mutableListOf<CallTappingFinding>()
 
         if (isCallActive) {
-            val suspiciousAudio = activeCaptures.filter { cap ->
-                cap.audioSource in SENSITIVE_CALL_SOURCES &&
-                    (cap.packageName == null || cap.packageName != defaultDialerPackage)
-            }
-            if (suspiciousAudio.isNotEmpty()) {
-                val pkgs = suspiciousAudio.mapNotNull { it.packageName }.distinct()
+            val others = audible.filter { it !== callCapture && it.packageName !in callPackages }
+            val (named, hidden) = others.partition { it.packageName != null }
+            fun sources(captures: List<ActiveAudioCaptureInfo>) = captures.joinToString { SensorSurveillanceMonitor.audioSourceLabel(it.audioSource) }
+            if (named.isNotEmpty()) {
+                val packages = named.mapNotNull { it.packageName }.distinct()
+                val withAccess = packages.filter { it in nonSystemAccessibilityPackages }
                 findings += CallTappingFinding(
                     timestampMs = nowMs,
-                    title = "Active Audio Capture During Call",
-                    detail = "Detected ${suspiciousAudio.size} sensitive audio stream(s) (${suspiciousAudio.joinToString { SensorSurveillanceMonitor.audioSourceLabel(it.audioSource) }}) while call/VoIP is active.",
+                    title = "Another app is recording during your call",
+                    detail = "${packages.joinToString()} is recording (${sources(named)}) during a call." +
+                        if (withAccess.isEmpty()) "" else " It can also read the screen through Accessibility.",
                     severity = SurveillanceSeverity.CRITICAL,
-                    suspiciousPackages = pkgs
+                    suspiciousPackages = packages
                 )
             }
-
-            if (nonSystemAccessibilityPackages.isNotEmpty()) {
+            if (hidden.isNotEmpty()) {
                 findings += CallTappingFinding(
                     timestampMs = nowMs,
-                    title = "Non-System Accessibility Active During Call",
-                    detail = "Third-party Accessibility services active during call: ${nonSystemAccessibilityPackages.joinToString()}",
-                    severity = SurveillanceSeverity.CRITICAL,
-                    suspiciousPackages = nonSystemAccessibilityPackages
+                    title = "Microphone in use during a call",
+                    detail = "${hidden.size} recording(s) (${sources(hidden)}). Android hides the app's name, so this may be the call itself.",
+                    severity = SurveillanceSeverity.INFO,
+                    suspiciousPackages = emptyList(),
+                    attributed = false
                 )
             }
-        } else if (nonSystemAccessibilityPackages.isNotEmpty()) {
+        }
+        if (nonSystemAccessibilityPackages.isNotEmpty()) {
             findings += CallTappingFinding(
                 timestampMs = nowMs,
-                title = "Non-System Accessibility Service Enabled",
-                detail = "Monitor carefully before placing sensitive calls: ${nonSystemAccessibilityPackages.joinToString()}",
+                title = "Accessibility service from another app is on",
+                detail = "These apps can read the screen, also during calls: ${nonSystemAccessibilityPackages.joinToString()}",
                 severity = SurveillanceSeverity.INFO,
                 suspiciousPackages = nonSystemAccessibilityPackages
             )
         }
-
-        return findings
+        return CallScanResult(CallContext(isCallActive, if (isCallActive) callPackages else emptySet()), findings)
     }
 }

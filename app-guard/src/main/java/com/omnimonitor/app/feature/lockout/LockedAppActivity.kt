@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -81,21 +82,28 @@ import kotlinx.coroutines.withContext
  * Protected with FLAG_SECURE so TOTP inputs and recovery codes cannot be captured by screenshots.
  */
 class LockedAppActivity : ComponentActivity() {
+    private var intentState by mutableStateOf<Intent?>(null)
+    private val isSelfTest: Boolean get() = intentState?.getBooleanExtra(EXTRA_SELF_TEST, false) == true
     private var ruleIdState by mutableStateOf(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
     private var pkgNameState by mutableStateOf("unknown")
     private var reasonState by mutableStateOf("Daily time budget reached")
     private var isMindfulPauseState by mutableStateOf(false)
+    private var isLaunchPromptState by mutableStateOf(false)
     private var isSharedChooserState by mutableStateOf(false)
     private var sharedRemainingMinState by mutableIntStateOf(0)
+    private var launchBudgetMinState by mutableIntStateOf(90)
     private var sharedZeroBudgetState by mutableStateOf(false)
 
     private fun applyIntentExtras(intent: Intent?) {
+        intentState = intent
         ruleIdState = intent?.getStringExtra(EXTRA_RULE_ID) ?: GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID
         pkgNameState = intent?.getStringExtra(EXTRA_PACKAGE_NAME) ?: "unknown"
         reasonState = intent?.getStringExtra(EXTRA_REASON) ?: "Daily time budget reached"
         isMindfulPauseState = intent?.getBooleanExtra(EXTRA_MINDFUL_PAUSE, false) ?: false
+        isLaunchPromptState = intent?.getBooleanExtra(EXTRA_LAUNCH_PROMPT, false) ?: false
         isSharedChooserState = intent?.getBooleanExtra(EXTRA_SHARED_CHOOSER, false) ?: false
         sharedRemainingMinState = intent?.getIntExtra(EXTRA_REMAINING_MINUTES, 0) ?: 0
+        launchBudgetMinState = intent?.getIntExtra(EXTRA_BUDGET_MINUTES, 90) ?: 90
         sharedZeroBudgetState = intent?.getBooleanExtra(EXTRA_SHARED_ZERO_BUDGET, false) ?: false
     }
 
@@ -107,21 +115,42 @@ class LockedAppActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (isInMultiWindowMode) {
-            UrlBarGamingWatcherService.launchOrGoHome(
-                Intent(this, LockedAppActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                }
-            )
+        BlockerLauncher.onLockScreenVisible(true)
+        if (isSelfTest) LockSelfTest.onLockScreenShown()
+        if (isLaunchPromptState) GameLaunchPromptManager.onPromptVisible(pkgNameState)
+        // A lock screen in half of the display leaves the locked app usable in the other half.
+        if (isInMultiWindowMode) leaveSplitScreen()
+    }
+
+    override fun onPause() {
+        BlockerLauncher.onLockScreenVisible(false)
+        GameLaunchPromptManager.onPromptHidden()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Left with the Home gesture, the recent apps or the power button. An old dialog must not wait in the background.
+        if (isLaunchPromptState && !isFinishing && !isChangingConfigurations) {
+            GameLaunchPromptManager.markDeclined(pkgNameState)
+            finish()
         }
+    }
+
+    private fun leaveSplitScreen() {
+        // The launch dialog locks nothing, so it does not take the other app away either.
+        if (isLaunchPromptState) continueToApp() else goHome()
+    }
+
+    private fun continueToApp() {
+        GameLaunchPromptManager.markAcknowledged(pkgNameState)
+        finish()
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
         super.onMultiWindowModeChanged(isInMultiWindowMode)
-        if (isInMultiWindowMode) {
-            goHome()
-        }
+        if (isInMultiWindowMode) leaveSplitScreen()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -130,7 +159,7 @@ class LockedAppActivity : ComponentActivity() {
         applyIntentExtras(intent)
 
         setContent {
-            BackHandler { goHome() }
+            BackHandler { if (isSelfTest) finish() else goHome() }
             val ruleId = ruleIdState
             val pkgName = pkgNameState
             val reason = reasonState
@@ -144,6 +173,14 @@ class LockedAppActivity : ComponentActivity() {
                 themeMode = planSettings.themeMode,
                 useDynamicColor = planSettings.useDynamicColor
             ) {
+                if (isSelfTest) {
+                    SelfTestScreen(onDone = ::finish)
+                    return@OmniMonitorTheme
+                }
+                guardSurface(intentState)?.let { surface ->
+                    OwnerPageScreen(surface, onAllowed = ::finish, onLeave = ::goHome)
+                    return@OmniMonitorTheme
+                }
                 val scope = rememberCoroutineScope()
                 var totpCode by remember { mutableStateOf("") }
                 var useRecoveryText by remember { mutableStateOf(false) }
@@ -151,7 +188,7 @@ class LockedAppActivity : ComponentActivity() {
                 var showPassScanner by remember { mutableStateOf(false) }
                 var askQrToken by remember { mutableStateOf<String?>(null) }
                 var askMinutes by remember { mutableIntStateOf(15) }
-                var countdownSec by remember { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
+                var countdownSec by remember(intentState) { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
                 val sem = LocalOmniSemanticColors.current
 
                 val context = LocalContext.current
@@ -173,10 +210,34 @@ class LockedAppActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(isMindfulPause) {
+                LaunchedEffect(intentState) {
                     while (countdownSec > 0) {
                         delay(1_000L)
                         countdownSec--
+                    }
+                }
+
+                if (isLaunchPromptState) {
+                    LaunchPromptScreen(
+                        appLabel = appLabel,
+                        appIcon = appIconBitmap,
+                        timeLeft = TimeLeft(sharedRemainingMin, launchBudgetMinState),
+                        onKeepFocus = ::goHome,
+                        onContinue = ::continueToApp
+                    )
+                    return@OmniMonitorTheme
+                }
+
+                // Locks that come from no rule, such as protected settings pages, carry no rule id.
+                val explained = intentState?.hasExtra(EXTRA_RULE_ID) == true && !isMindfulPause &&
+                    (!isSharedChooser || sharedZeroBudget)
+                var explanation by remember(intentState) { mutableStateOf<Pair<LockExplanation, String>?>(null) }
+                LaunchedEffect(intentState) {
+                    if (explained) {
+                        explanation = withContext(Dispatchers.IO) {
+                            val nowUtc = TrustedTimeClock.now(context = applicationContext).trustedUtcMs
+                            LockExplanation.load(applicationContext, ruleId, nowUtc)?.let { it to it.opensAgain(nowUtc) }
+                        }
                     }
                 }
 
@@ -277,6 +338,32 @@ class LockedAppActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
+
+                        if (isMindfulPause && intentState?.hasExtra(EXTRA_REMAINING_MINUTES) == true) {
+                            Spacer(Modifier.height(10.dp))
+                            val left = TimeLeft(sharedRemainingMin, launchBudgetMinState)
+                            StatusPill(text = "${left.short} left ${left.ofLimit}", tone = left.tone)
+                        }
+
+                        explanation?.let { (lock, opensAgain) ->
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "Rule: ${lock.ruleName}\n${lock.cause}. $opensAgain",
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (ParentCommandEngine.getPairedSecretBase32(applicationContext) != null) {
+                                    "You can ask for more time, use a pass or go Home."
+                                } else {
+                                    "You can use a pass or go Home."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
 
                         Spacer(Modifier.height(22.dp))
                         GroupedSection {
@@ -385,7 +472,7 @@ class LockedAppActivity : ComponentActivity() {
                                                 if (res.authorized) {
                                                     val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "chooser_unlock")
                                                     withContext(Dispatchers.IO) {
-                                                        dao.upsertTimer(pass)
+                                                        GrantsLedger.startPass(applicationContext, pass)
                                                         GameLockoutCoordinator.releaseAllLocks(applicationContext)
                                                     }
                                                     SharedAppSessionManager.startChildCountedSession(pkgName)
@@ -408,12 +495,8 @@ class LockedAppActivity : ComponentActivity() {
                                                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                     val req = ParentCommandEngine.buildSignedRequest(applicationContext, 15, "Extra time for $appLabel", nowUtc)
                                                     if (req != null) {
-                                                        P2pSyncQueue.enqueue(applicationContext, req)
-                                                        WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
-                                                        runCatching {
-                                                            BleP2pSyncManager(applicationContext).startSyncSession(lowLatency = true)
-                                                        }
-                                                        chooserError = "Sent +15m request over Wi-Fi, BLE & Relay."
+                                                        FamilyOutbox.send(applicationContext, req)
+                                                        chooserError = "Request for +15m is on its way."
                                                     }
                                                 },
                                                 modifier = Modifier.weight(1f)
@@ -516,6 +599,27 @@ class LockedAppActivity : ComponentActivity() {
                                         modifier = Modifier.weight(1f)
                                     ) { Text("Start Adult Session") }
                                 }
+                                if (pkgName.startsWith("webgame:")) {
+                                    Spacer(Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            val browserPkg = UrlBarGamingWatcher.lastMatch.value?.browserPackage
+                                            if (browserPkg != null) {
+                                                UrlBarGamingWatcher.onAddressCleared(browserPkg)
+                                            }
+                                            val newTabIntent = Intent(
+                                                Intent.ACTION_VIEW,
+                                                android.net.Uri.parse("https://www.google.com")
+                                            ).apply {
+                                                if (browserPkg != null) setPackage(browserPkg)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            runCatching { startActivity(newTabIntent) }
+                                            finish()
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Use Browser Normally (New Tab)") }
+                                }
                             } else if (isMindfulPause) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -602,7 +706,7 @@ class LockedAppActivity : ComponentActivity() {
                                                 if (outcome.authorized) {
                                                     val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "runtime")
                                                     withContext(Dispatchers.IO) {
-                                                        dao.upsertTimer(pass)
+                                                        GrantsLedger.startPass(applicationContext, pass)
                                                         GameLockoutCoordinator.releaseAllLocks(applicationContext)
                                                         GameLockoutCoordinator.tickEnforcement(applicationContext)
                                                     }
@@ -625,7 +729,7 @@ class LockedAppActivity : ComponentActivity() {
                                 }
                                 val isManagedChild = remember {
                                     ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
-                                        DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
+                                        SelfProtection.isChildPhone(applicationContext)
                                 }
                                 if (!isManagedChild && com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)) {
                                     OutlinedButton(
@@ -638,7 +742,7 @@ class LockedAppActivity : ComponentActivity() {
                                                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                         val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "owner_biometric")
                                                         withContext(Dispatchers.IO) {
-                                                            dao.upsertTimer(pass)
+                                                            GrantsLedger.startPass(applicationContext, pass)
                                                             GameLockoutCoordinator.releaseAllLocks(applicationContext)
                                                         }
                                                         finish()
@@ -685,10 +789,9 @@ class LockedAppActivity : ComponentActivity() {
                                                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                 val req = ParentCommandEngine.buildSignedRequest(applicationContext, askMinutes, "Extra time for $appLabel", nowUtc)
                                                 if (req != null) {
-                                                    P2pSyncQueue.enqueue(applicationContext, req)
-                                                    WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
+                                                    FamilyOutbox.send(applicationContext, req)
                                                     askQrToken = req
-                                                    feedback = "Sent +${askMinutes}m over Wi-Fi — unlocks automatically once approved."
+                                                    feedback = "Request for +${askMinutes}m is on its way. This unlocks by itself once approved."
                                                 } else {
                                                     feedback = "Ask Primary Phone for their 6-digit code."
                                                 }
@@ -725,7 +828,7 @@ class LockedAppActivity : ComponentActivity() {
                                 val dao = AppDatabase.getInstance(applicationContext).lockDao()
                                 val outcome = withContext(Dispatchers.IO) {
                                     QrPairingAndCommandHandler.handleScannedPayload(
-                                        applicationContext, dao, raw, TrustedTimeClock.now().trustedUtcMs
+                                        applicationContext, dao, raw, TrustedTimeClock.now().trustedUtcMs, ownerAuthorized = false
                                     )
                                 }
                                 if (outcome is QrFamilyOutcome.CommandApplied) {
@@ -747,6 +850,7 @@ class LockedAppActivity : ComponentActivity() {
     }
 
     private fun goHome() {
+        if (isLaunchPromptState) GameLaunchPromptManager.markDeclined(pkgNameState)
         val home = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -756,13 +860,49 @@ class LockedAppActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_GUARD_SURFACE = "extra_guard_surface"
+
+        /** Puts the owner check in front of a system page. */
+        fun ownerPageIntent(context: Context, surface: GuardSurface, packageName: String): Intent =
+            Intent(context, LockedAppActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_GUARD_SURFACE, surface.name)
+                putExtra(EXTRA_PACKAGE_NAME, packageName)
+                putExtra(EXTRA_REASON, surface.explanation)
+            }
+
+        private fun guardSurface(intent: Intent?): GuardSurface? =
+            intent?.getStringExtra(EXTRA_GUARD_SURFACE)?.let { name -> GuardSurface.entries.firstOrNull { it.name == name } }
+
         const val EXTRA_RULE_ID = "extra_rule_id"
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
         const val EXTRA_REASON = "extra_reason"
         const val EXTRA_MINDFUL_PAUSE = "extra_mindful_pause"
+        const val EXTRA_LAUNCH_PROMPT = "extra_launch_prompt"
         const val EXTRA_SHARED_CHOOSER = "extra_shared_chooser"
+        const val EXTRA_SELF_TEST = "extra_self_test"
         const val EXTRA_REMAINING_MINUTES = "extra_remaining_minutes"
+        const val EXTRA_BUDGET_MINUTES = "extra_budget_minutes"
         const val EXTRA_SHARED_ZERO_BUDGET = "extra_shared_zero_budget"
+    }
+}
+
+@Composable
+private fun SelfTestScreen(onDone: () -> Unit) {
+    LaunchedEffect(Unit) {
+        delay(3_000L)
+        onDone()
+    }
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("The lock works", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Text("This screen covers a locked app. It closes by itself.", textAlign = TextAlign.Center)
+            Button(onClick = onDone) { Text("Close") }
+        }
     }
 }
 

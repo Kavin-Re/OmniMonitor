@@ -1,11 +1,8 @@
 package com.omnimonitor.app.core.export
 
-import android.content.Context
-import android.os.Environment
 import com.omnimonitor.app.core.timeline.TimelineEvent
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,20 +18,15 @@ object TelemetryExporter {
         return "\"${safe.replace("\"", "\"\"")}\""
     }
 
-    fun exportTimelineCsv(context: Context, events: List<TimelineEvent>): File {
-        val dir = exportDir(context)
-        val file = File(dir, "omnimonitor_timeline_${stamp()}.csv")
-        val sb = StringBuilder("id,timestampUtc,elapsedRealtimeMs,bootId,eventType,source,confidence,summary\n")
+    fun timelineCsv(events: List<TimelineEvent>): String = buildString {
+        append("id,timestampUtc,elapsedRealtimeMs,bootId,eventType,source,confidence,summary\n")
         events.forEach { e ->
-            sb.append("${e.id},${e.timestampUtc},${e.elapsedRealtimeMs},${neutralizeCsvCell(e.bootId)},${neutralizeCsvCell(e.eventType)},${neutralizeCsvCell(e.source)},${e.confidence ?: ""},${neutralizeCsvCell(e.summary)}\n")
+            append("${e.id},${e.timestampUtc},${e.elapsedRealtimeMs},${neutralizeCsvCell(e.bootId)},")
+            append("${neutralizeCsvCell(e.eventType)},${neutralizeCsvCell(e.source)},${e.confidence ?: ""},${neutralizeCsvCell(e.summary)}\n")
         }
-        file.writeText(sb.toString())
-        return file
     }
 
-    fun exportTimelineJson(context: Context, events: List<TimelineEvent>): File {
-        val dir = exportDir(context)
-        val file = File(dir, "omnimonitor_timeline_${stamp()}.json")
+    fun timelineJson(events: List<TimelineEvent>): String {
         val arr = JSONArray()
         events.forEach { e ->
             arr.put(
@@ -50,32 +42,14 @@ object TelemetryExporter {
                 }
             )
         }
-        file.writeText(arr.toString(2))
-        return file
+        return arr.toString(2)
     }
 
-    fun exportSensorCsv(context: Context, rows: List<Triple<Long, String, String>>): File {
-        val dir = exportDir(context)
-        val file = File(dir, "omnimonitor_sensors_${stamp()}.csv")
-        val sb = StringBuilder("timestampUtc,sensor,values\n")
-        rows.forEach { (ts, name, values) ->
-            sb.append("$ts,${neutralizeCsvCell(name)},${neutralizeCsvCell(values)}\n")
-        }
-        file.writeText(sb.toString())
-        return file
-    }
+    const val SENSOR_CSV_HEADER = "timestampUtc,sensor,values\n"
 
-    fun exportLogsTxt(context: Context, lines: List<String>): File {
-        val dir = exportDir(context)
-        val file = File(dir, "omnimonitor_logs_${stamp()}.txt")
-        file.writeText(lines.joinToString("\n"))
-        return file
-    }
+    fun sensorCsvRow(timestampUtc: Long, name: String, values: String): String =
+        "$timestampUtc,${neutralizeCsvCell(name)},${neutralizeCsvCell(values)}\n"
 
-    private fun exportDir(context: Context): File {
-        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
-        return File(base, "exports").apply { mkdirs() }
-    }
-
-    private fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    fun fileName(kind: String, extension: String): String =
+        "omnimonitor_${kind}_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.$extension"
 }

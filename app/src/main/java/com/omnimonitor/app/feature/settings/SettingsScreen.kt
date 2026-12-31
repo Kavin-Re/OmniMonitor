@@ -1,7 +1,14 @@
 package com.omnimonitor.app.feature.settings
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -31,12 +39,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.omnimonitor.app.core.resilience.EncryptedBackupEngine
-import com.omnimonitor.app.core.resilience.SelfCrashGuard
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
+import com.omnimonitor.app.core.FormatUtils
+import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.BootSessionEntity
 import com.omnimonitor.app.core.database.entity.CoverageLedgerEntity
 import com.omnimonitor.app.core.datastore.AppExperienceMode
@@ -44,12 +48,25 @@ import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.core.datastore.OmniThemeMode
 import com.omnimonitor.app.core.diagnostics.ApiDiagnosticItem
 import com.omnimonitor.app.core.diagnostics.CapabilityState
+import com.omnimonitor.app.core.export.TelemetryExporter
+import com.omnimonitor.app.core.history.HistoryExporter
+import com.omnimonitor.app.core.history.HistoryKeeper
 import com.omnimonitor.app.core.monitoring.FailureDetection
+import com.omnimonitor.app.core.monitoring.FloatingHudService
+import com.omnimonitor.app.core.monitoring.LiveMonitorService
+import com.omnimonitor.app.core.monitoring.TelemetryHub
+import com.omnimonitor.app.core.resilience.ProcessRestarter
+import com.omnimonitor.app.core.resilience.SelfCrashGuard
 import com.omnimonitor.app.core.shizuku.ShizukuBridge
 import com.omnimonitor.app.core.shizuku.ShizukuStatus
 import com.omnimonitor.app.core.web.WebCompanionState
 import com.omnimonitor.app.ui.components.KeyValueRow
+import com.omnimonitor.app.ui.components.rememberDocumentSaver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     diagnostics: List<ApiDiagnosticItem>,
@@ -586,10 +603,12 @@ fun SettingsScreen(
         }
         }
 
+        item { HistoryCard() }
+
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Encrypted Chunked AEAD Backup", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Encrypted Backup", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(
                         value = backupPassphrase,
                         onValueChange = { backupPassphrase = it },
@@ -597,118 +616,110 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            if (backupPassphrase.length < 6) {
-                                backupStatus = "Use at least 6 characters."
-                                return@Button
-                            }
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        com.omnimonitor.app.core.database.AppDatabase.getInstance(context)
-                                            .openHelper.writableDatabase
-                                            .query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-                                        val dbFile = context.getDatabasePath("omnimonitor.db")
-                                        val outFile = File(context.filesDir, "omnimonitor_backup.ombk")
-                                        dbFile.inputStream().use { ins ->
-                                            outFile.outputStream().use { out ->
-                                                EncryptedBackupEngine.encryptChunked(ins, out, backupPassphrase.toCharArray())
-                                            }
-                                        }
-                                        "Encrypted backup saved (${outFile.length() / 1024} KB)"
-                                    }.getOrElse { "Backup failed: ${it.message}" }
-                                }
-                                backupStatus = res
-                            }
-                        }) { Text("Create Encrypted Backup") }
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val inFile = File(context.filesDir, "omnimonitor_backup.ombk")
-                                        if (!inFile.exists()) return@runCatching "No backup file found."
-                                        val valid = inFile.inputStream().use { ins ->
-                                            EncryptedBackupEngine.verifyChunked(ins, backupPassphrase.toCharArray())
-                                        }
-                                        if (valid) {
-                                            "Verified backup (valid AES-GCM chunks & SQLite3 header)"
-                                        } else {
-                                            "Backup verification failed (wrong passphrase or corrupt header)."
-                                        }
-                                    }.getOrElse { "Verify failed: ${it.message}" }
-                                }
-                                backupStatus = res
-                            }
-                        }) { Text("Verify Backup") }
-                    }
-                    val safRestoreLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-                        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-                    ) { uri ->
+                    val saver = rememberDocumentSaver { backupStatus = it }
+                    var chosenAction by remember { mutableStateOf(BackupAction.VERIFY) }
+                    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                         if (uri != null) {
-                            if (backupPassphrase.length < 6) {
-                                backupStatus = "Enter backup passphrase (6+ chars) before restoring."
-                                return@rememberLauncherForActivityResult
-                            }
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val verified = context.contentResolver.openInputStream(uri)?.use { ins ->
-                                            EncryptedBackupEngine.verifyChunked(ins, backupPassphrase.toCharArray())
-                                        } ?: false
-                                        if (!verified) return@runCatching "Restore aborted: invalid passphrase or corrupt backup."
-                                        val dbFile = context.getDatabasePath("omnimonitor.db")
-                                        val tmpFile = File(dbFile.parentFile, "omnimonitor.db.restore.tmp")
-                                        context.contentResolver.openInputStream(uri)?.use { ins ->
-                                            tmpFile.outputStream().use { out ->
-                                                EncryptedBackupEngine.decryptChunked(ins, out, backupPassphrase.toCharArray())
-                                            }
-                                        } ?: return@runCatching "Unable to open selected backup."
-                                        val headerBytes = tmpFile.inputStream().use { ins ->
-                                            ByteArray(16).also { buf -> ins.read(buf) }
-                                        }
-                                        if (!EncryptedBackupEngine.hasValidSqliteHeader(headerBytes)) {
-                                            tmpFile.delete()
-                                            return@runCatching "Restore aborted: decrypted file is not a valid SQLite DB."
-                                        }
-                                        val checkOk = runCatching {
-                                            android.database.sqlite.SQLiteDatabase.openDatabase(
-                                                tmpFile.absolutePath,
-                                                null,
-                                                android.database.sqlite.SQLiteDatabase.OPEN_READONLY
-                                            ).use { sq ->
-                                                sq.rawQuery("PRAGMA integrity_check", null).use { c ->
-                                                    c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
-                                                }
-                                            }
-                                        }.getOrDefault(false)
-                                        if (!checkOk) {
-                                            tmpFile.delete()
-                                            return@runCatching "Restore aborted: SQLite integrity_check failed."
-                                        }
-                                        val db = com.omnimonitor.app.core.database.AppDatabase.getInstance(context)
-                                        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-                                        com.omnimonitor.app.core.database.AppDatabase.closeAndClearInstance()
-                                        File(dbFile.parentFile, "omnimonitor.db-wal").delete()
-                                        File(dbFile.parentFile, "omnimonitor.db-shm").delete()
-                                        if (tmpFile.renameTo(dbFile)) {
-                                            "Atomic SAF restore succeeded — restart app to reload DB."
-                                        } else {
-                                            tmpFile.delete()
-                                            "Restore failed during atomic swap."
-                                        }
-                                    }.getOrElse { "Restore failed: ${it.message}" }
-                                }
-                                backupStatus = res
-                            }
+                            backupStatus = "Working…"
+                            scope.launch { backupStatus = useBackup(context, uri, backupPassphrase.toCharArray(), chosenAction) }
                         }
                     }
-                    OutlinedButton(onClick = { safRestoreLauncher.launch(arrayOf("*/*")) }) {
-                        Text("Restore from SAF Backup")
+                    fun withPassphrase(action: () -> Unit) {
+                        if (backupPassphrase.length < 6) backupStatus = "Use at least 6 characters for the passphrase." else action()
                     }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            withPassphrase {
+                                val passphrase = backupPassphrase.toCharArray()
+                                saver.save(TelemetryExporter.fileName("backup", "ombk"), "application/octet-stream") {
+                                    AppDatabase.backup(context).export(it, passphrase)
+                                }
+                            }
+                        }) { Text("Create Backup") }
+                        OutlinedButton(onClick = {
+                            withPassphrase {
+                                chosenAction = BackupAction.VERIFY
+                                openBackup.launch(arrayOf("*/*"))
+                            }
+                        }) { Text("Check a Backup") }
+                        OutlinedButton(onClick = {
+                            withPassphrase {
+                                chosenAction = BackupAction.RESTORE
+                                openBackup.launch(arrayOf("*/*"))
+                            }
+                        }) { Text("Restore") }
+                    }
+                    Text(
+                        "Restoring replaces all history on this phone and restarts the app.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     backupStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                 }
             }
+        }
+    }
+}
+
+private enum class BackupAction { VERIFY, RESTORE }
+
+private suspend fun useBackup(context: Context, uri: Uri, passphrase: CharArray, action: BackupAction): String =
+    withContext(Dispatchers.IO) {
+        fun open() = checkNotNull(context.contentResolver.openInputStream(uri)) { "The file could not be opened." }
+        val backup = AppDatabase.backup(context)
+        try {
+            open().use { backup.verify(it, passphrase) }
+            if (action == BackupAction.VERIFY) return@withContext "This backup is complete and the passphrase is right."
+            // Nothing may touch the database between closing it and the restart.
+            context.stopService(Intent(context, LiveMonitorService::class.java))
+            context.stopService(Intent(context, FloatingHudService::class.java))
+            TelemetryHub.get(context).shutDown()
+            try {
+                open().use { backup.restore(it, passphrase) }
+            } finally {
+                // Also after a failure, because the measuring has already been stopped.
+                ProcessRestarter.restart(context)
+            }
+            "Restored. Restarting."
+        } catch (e: Exception) {
+            e.message ?: "The backup could not be read."
+        }
+    }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HistoryCard() {
+    val context = LocalContext.current
+    var status by remember { mutableStateOf<String?>(null) }
+    var days by remember { mutableStateOf(HistoryKeeper.eventDays(context)) }
+    val size = remember { FormatUtils.formatBytes(HistoryKeeper.databaseBytes(context)) }
+    val saver = rememberDocumentSaver { status = it }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("History", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            KeyValueRow("Size on this phone", size)
+            Text(
+                "Battery and network samples are kept in detail for ${HistoryKeeper.RAW_DAYS} days, then as hourly and later daily figures. " +
+                    "Events are removed after:",
+                style = MaterialTheme.typography.bodySmall
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HistoryKeeper.EVENT_DAY_CHOICES.forEach { choice ->
+                    FilterChip(
+                        selected = days == choice,
+                        onClick = {
+                            HistoryKeeper.setEventDays(context, choice)
+                            days = choice
+                        },
+                        label = { Text("$choice days") }
+                    )
+                }
+            }
+            OutlinedButton(onClick = {
+                saver.save(TelemetryExporter.fileName("history", "zip"), "application/zip") {
+                    HistoryExporter.writeZip(AppDatabase.getInstance(context), it)
+                }
+            }) { Text("Export All History") }
+            status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
         }
     }
 }

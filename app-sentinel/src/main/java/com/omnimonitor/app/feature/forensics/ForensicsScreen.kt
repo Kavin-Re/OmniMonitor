@@ -88,9 +88,9 @@ fun ForensicsLabSections(
         if (uri != null) {
             exifStatus = "Stripping EXIF..."
             scope.launch {
-                val out = withContext(Dispatchers.IO) { ForensicsTools.stripExifFromUri(context, uri) }
-                strippedFile = out
-                exifStatus = if (out != null) "Stripped EXIF → ${out.name} (${out.length()} B)" else "Failed to strip EXIF"
+                val out = withContext(Dispatchers.IO) { runCatching { ForensicsTools.stripPhoto(context, uri) } }
+                strippedFile = out.getOrNull()
+                exifStatus = out.fold({ "Clean copy ready: ${it.name} (${it.length()} B)" }, { "Not cleaned. ${it.message}" })
             }
         }
     }
@@ -158,7 +158,7 @@ fun ForensicsLabSections(
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 context.startActivity(Intent.createChooser(share, "Share Clean Image"))
-                            }
+                            }.onFailure { exifStatus = "Sharing failed: ${it.message}" }
                         }
                     ) {
                         Text("Share / Save Clean Image")

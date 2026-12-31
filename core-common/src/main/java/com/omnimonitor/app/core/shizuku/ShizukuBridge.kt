@@ -3,7 +3,6 @@ package com.omnimonitor.app.core.shizuku
 import android.content.Context
 import android.content.pm.PackageManager
 import rikka.shizuku.Shizuku
-import java.util.concurrent.TimeUnit
 
 data class ShizukuStatus(
     val isInstalled: Boolean = false,
@@ -14,6 +13,7 @@ data class ShizukuStatus(
 object ShizukuBridge {
     private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
     private var deathListener: Shizuku.OnBinderDeadListener? = null
+    private var receivedListener: Shizuku.OnBinderReceivedListener? = null
 
     fun inspect(context: Context): ShizukuStatus {
         val installed = try {
@@ -43,12 +43,17 @@ object ShizukuBridge {
         )
     }
 
-    fun registerDeathRecipient(onDead: () -> Unit) {
+    /** Reports false when Shizuku stops and true when it is there again. Replaces the previous watcher. */
+    fun watchBinder(onChange: (Boolean) -> Unit) {
         try {
             deathListener?.let { Shizuku.removeBinderDeadListener(it) }
-            val listener = Shizuku.OnBinderDeadListener { onDead() }
-            deathListener = listener
-            Shizuku.addBinderDeadListener(listener)
+            receivedListener?.let { Shizuku.removeBinderReceivedListener(it) }
+            val died = Shizuku.OnBinderDeadListener { onChange(false) }
+            val received = Shizuku.OnBinderReceivedListener { onChange(true) }
+            deathListener = died
+            receivedListener = received
+            Shizuku.addBinderDeadListener(died)
+            Shizuku.addBinderReceivedListener(received)
         } catch (_: Exception) {
         }
     }
@@ -62,30 +67,9 @@ object ShizukuBridge {
         }
     }
 
+    /** The lines the command printed, or null when it did not run to its end. */
     fun runCommand(cmd: Array<String>): List<String>? {
-        var process: Process? = null
-        return try {
-            if (!Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                return null
-            }
-            val method = Shizuku::class.java.getDeclaredMethod(
-                "newProcess",
-                Array<String>::class.java,
-                Array<String>::class.java,
-                String::class.java
-            )
-            method.isAccessible = true
-            process = method.invoke(null, cmd, null, null) as Process
-            val proc = process!!
-            if (!proc.waitFor(8, TimeUnit.SECONDS)) {
-                proc.destroyForcibly()
-                return null
-            }
-            proc.inputStream.bufferedReader().use { it.readLines() }
-        } catch (_: Exception) {
-            null
-        } finally {
-            runCatching { process?.destroy() }
-        }
+        val result = PrivilegedRunner.shizuku(*cmd)
+        return if (result.exitCode < 0) null else result.stdout.lines().dropLastWhile { it.isEmpty() }
     }
 }

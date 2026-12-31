@@ -29,39 +29,103 @@ import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.notifications.OmniNotificationRouter
 import kotlinx.coroutines.runBlocking
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 /**
- * Pure-Kotlin bounded chunking codec for BLE GATT transfers of OMNI_FRAME_V2 payloads.
- * Header format per chunk: [seqIdx (0..63), totalChunks (1..64), payload...]
+ * Cuts OMNI_FRAME_V2 payloads into BLE GATT packets.
+ *
+ * Up to 64 chunks: [seq, total, payload...], which every version understands.
+ * More chunks: [seq low, 0, seq high (4 bits) + total high (4 bits), total low, payload...], and the frame is gzipped
+ * when that helps. Older versions drop these packets because of the 0. They never got such a frame before either.
  */
 object BleChunkCodec {
     const val MAX_CHUNKS = 64
+    const val MAX_LONG_CHUNKS = 4_095
     const val DEFAULT_CHUNK_PAYLOAD = 180
+
+    /** What fits into one write on the smallest MTU of 23: 3 bytes belong to Bluetooth and 2 to the short header. */
+    const val SMALLEST_CHUNK_PAYLOAD = 18
 
     fun encodeChunks(frameBytes: ByteArray, chunkPayloadSize: Int = DEFAULT_CHUNK_PAYLOAD): List<ByteArray> {
         if (frameBytes.isEmpty() || frameBytes.size > P2pSyncProtocol.MAX_FRAME_BYTES) return emptyList()
-        val safeSize = chunkPayloadSize.coerceIn(16, 480)
-        val total = ((frameBytes.size + safeSize - 1) / safeSize)
-        if (total > MAX_CHUNKS) return emptyList()
-        val out = ArrayList<ByteArray>(total)
-        for (i in 0 until total) {
-            val start = i * safeSize
-            val end = minOf(start + safeSize, frameBytes.size)
-            val chunk = ByteArray(2 + (end - start))
-            chunk[0] = i.toByte()
-            chunk[1] = total.toByte()
-            System.arraycopy(frameBytes, start, chunk, 2, end - start)
-            out.add(chunk)
+        val packetSize = 2 + chunkPayloadSize.coerceIn(16, 480)
+        val short = split(frameBytes, packetSize - 2)
+        if (short.size <= MAX_CHUNKS) {
+            return short.mapIndexed { i, part -> byteArrayOf(i.toByte(), short.size.toByte()) + part }
         }
-        return out
+        val zipped = gzip(frameBytes)
+        val long = split(if (zipped.size < frameBytes.size) zipped else frameBytes, packetSize - 4)
+        if (long.size > MAX_LONG_CHUNKS) return emptyList()
+        return long.mapIndexed { i, part ->
+            byteArrayOf(i.toByte(), 0, ((i shr 8 shl 4) or (long.size shr 8)).toByte(), long.size.toByte()) + part
+        }
+    }
+
+    private fun split(bytes: ByteArray, size: Int): List<ByteArray> =
+        (bytes.indices step size).map { bytes.copyOfRange(it, minOf(it + size, bytes.size)) }
+
+    private fun gzip(bytes: ByteArray): ByteArray =
+        ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(bytes) } }.toByteArray()
+
+    /** Frames are text, so the two gzip marker bytes cannot begin one. Null when the content is broken or too long. */
+    internal fun unzipIfNeeded(bytes: ByteArray): ByteArray? {
+        if (bytes.size < 2 || bytes[0] != 0x1f.toByte() || bytes[1] != 0x8b.toByte()) return bytes
+        return runCatching {
+            GZIPInputStream(bytes.inputStream()).use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(4_096)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    if (out.size() > P2pSyncProtocol.MAX_FRAME_BYTES) return null
+                }
+                out.toByteArray()
+            }
+        }.getOrNull()
+    }
+
+    internal class Header(val seq: Int, val total: Int, val size: Int)
+
+    internal fun headerOf(packet: ByteArray): Header? {
+        if (packet.size < 3) return null
+        val low = packet[0].toInt() and 0xFF
+        val shortTotal = packet[1].toInt() and 0xFF
+        val header = if (shortTotal != 0) {
+            Header(low, shortTotal, 2).takeIf { shortTotal <= MAX_CHUNKS }
+        } else {
+            if (packet.size < 5) return null
+            val high = packet[2].toInt() and 0xFF
+            Header((high shr 4 shl 8) or low, ((high and 0x0F) shl 8) or (packet[3].toInt() and 0xFF), 4)
+        }
+        return header?.takeIf { it.seq < it.total }
+    }
+}
+
+/**
+ * The chunks of one reply. A phone with a small MTU reads a chunk in several parts: the first at offset 0 and
+ * the rest at rising offsets of the same chunk.
+ */
+class BleReplyReader(chunks: List<ByteArray>) {
+    private val waiting = ArrayDeque(chunks)
+    private var current = ByteArray(0)
+
+    /** Null when [offset] lies outside the chunk. An empty answer at offset 0 means that everything was read. */
+    @Synchronized
+    fun read(offset: Int): ByteArray? {
+        if (offset == 0) current = waiting.removeFirstOrNull() ?: ByteArray(0)
+        return if (offset in 0..current.size) current.copyOfRange(offset, current.size) else null
     }
 }
 
 class BleChunkAssembler {
     private var expectedTotal = -1
     private var lastActivityMs = 0L
+    private var receivedBytes = 0
     private val chunks = mutableMapOf<Int, ByteArray>()
 
     @Synchronized
@@ -72,6 +136,7 @@ class BleChunkAssembler {
     fun reset() {
         expectedTotal = -1
         lastActivityMs = 0L
+        receivedBytes = 0
         chunks.clear()
     }
 
@@ -83,35 +148,55 @@ class BleChunkAssembler {
             reset()
         }
         lastActivityMs = nowMs
-        val seq = packet[0].toInt() and 0xFF
-        val total = packet[1].toInt() and 0xFF
-        if (total !in 1..BleChunkCodec.MAX_CHUNKS || seq !in 0 until total) {
+        val header = BleChunkCodec.headerOf(packet)
+        if (header == null || (expectedTotal != -1 && expectedTotal != header.total)) {
             reset()
             return null
         }
-        if (expectedTotal == -1) expectedTotal = total
-        if (expectedTotal != total) {
+        expectedTotal = header.total
+        val part = packet.copyOfRange(header.size, packet.size)
+        receivedBytes += part.size - (chunks.put(header.seq, part)?.size ?: 0)
+        if (receivedBytes > P2pSyncProtocol.MAX_FRAME_BYTES) {
             reset()
             return null
         }
-        chunks[seq] = packet.copyOfRange(2, packet.size)
-        if (chunks.size == expectedTotal) {
-            val totalBytes = (0 until expectedTotal).sumOf { chunks[it]?.size ?: 0 }
-            if (totalBytes > P2pSyncProtocol.MAX_FRAME_BYTES) {
-                reset()
-                return null
-            }
-            val merged = ByteArray(totalBytes)
-            var offset = 0
-            for (i in 0 until expectedTotal) {
-                val part = chunks[i] ?: run { reset(); return null }
-                System.arraycopy(part, 0, merged, offset, part.size)
-                offset += part.size
-            }
-            reset()
-            return merged
-        }
-        return null
+        if (chunks.size < expectedTotal) return null
+        val merged = ByteArrayOutputStream(receivedBytes)
+        for (i in 0 until expectedTotal) merged.write(chunks.getValue(i))
+        reset()
+        return BleChunkCodec.unzipIfNeeded(merged.toByteArray())
+    }
+}
+
+/** When a session ends. Each packet moves the end back a little, up to [LONGEST_MS] after the start. */
+internal class SyncDeadline(private val clock: () -> Long, private val schedule: (inMs: Long) -> Unit) {
+    private var startedAt = 0L
+    private var endsAt = 0L
+
+    @Synchronized
+    fun start(durationMs: Long) {
+        startedAt = clock()
+        endsAt = startedAt + durationMs
+        schedule(durationMs)
+    }
+
+    @Synchronized
+    fun stop() {
+        endsAt = 0L
+    }
+
+    @Synchronized
+    fun onProgress() {
+        val now = clock()
+        val wanted = minOf(now + QUIET_MS, startedAt + LONGEST_MS)
+        if (endsAt == 0L || wanted <= endsAt) return
+        endsAt = wanted
+        schedule(wanted - now)
+    }
+
+    companion object {
+        const val QUIET_MS = 5_000L
+        const val LONGEST_MS = 60_000L
     }
 }
 
@@ -133,8 +218,15 @@ class BleP2pSyncManager(private val context: Context) {
     private val seenAddresses = mutableSetOf<String>()
     private val serverAssemblers = java.util.concurrent.ConcurrentHashMap<String, BleChunkAssembler>()
     private val clientAssembler = BleChunkAssembler()
-    private val serverReplyQueues = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<ByteArray>>()
+    private val serverReplies = java.util.concurrent.ConcurrentHashMap<String, BleReplyReader>()
     private val stopRunnable = Runnable { stopSync() }
+    private val deadline = SyncDeadline(android.os.SystemClock::elapsedRealtime) { inMs ->
+        mainHandler.removeCallbacks(stopRunnable)
+        mainHandler.postDelayed(stopRunnable, inMs)
+    }
+
+    /** True until the session ended. A long message keeps it open past its usual end. */
+    val isRunning: Boolean get() = running.get()
 
     fun hasBlePermissions(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -189,6 +281,7 @@ class BleP2pSyncManager(private val context: Context) {
                     value: ByteArray?
                 ) {
                     if (characteristic.uuid == CHAR_TX_UUID && value != null) {
+                        deadline.onProgress()
                         val nowMs = System.currentTimeMillis()
                         serverAssemblers.entries.removeIf { it.value.isExpired(nowMs) }
                         if (serverAssemblers.size >= 8 && !serverAssemblers.containsKey(device.address)) {
@@ -202,11 +295,10 @@ class BleP2pSyncManager(private val context: Context) {
                             val env = P2pSyncProtocol.decodeAuthenticated(String(merged, Charsets.UTF_8), secretBytes, nowUtc)
                             if (env != null && env.pairId == pairId) {
                                 processTokens(env.tokens, onStatus)
-                                val outbound = P2pSyncQueue.peekAll(context)
+                                val outbound = runBlocking { FamilyOutbox.nextFrame(context, nowUtc) }
                                 val reply = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
                                 val replyChunks = BleChunkCodec.encodeChunks(reply.toByteArray(Charsets.UTF_8))
-                                val q = ArrayDeque<ByteArray>().apply { addAll(replyChunks) }
-                                serverReplyQueues[device.address] = q
+                                serverReplies[device.address] = BleReplyReader(replyChunks)
                             }
                         }
                     }
@@ -222,14 +314,11 @@ class BleP2pSyncManager(private val context: Context) {
                     characteristic: BluetoothGattCharacteristic
                 ) {
                     if (characteristic.uuid == CHAR_RX_UUID) {
-                        val q = serverReplyQueues[device.address]
-                        val wasNonEmpty = q != null && q.isNotEmpty()
-                        val nextChunk = if (wasNonEmpty) q!!.removeFirst() else ByteArray(0)
-                        if (wasNonEmpty && q!!.isEmpty()) {
-                            P2pSyncQueue.clear(context)
-                            serverReplyQueues.remove(device.address)
-                        }
-                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, nextChunk)
+                        val reply = serverReplies[device.address]
+                        if (reply != null) deadline.onProgress()
+                        val part = if (reply != null) reply.read(offset) else ByteArray(0)
+                        val status = if (part != null) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_INVALID_OFFSET
+                        gattServer?.sendResponse(device, requestId, status, offset, part)
                     } else {
                         gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
                     }
@@ -285,8 +374,7 @@ class BleP2pSyncManager(private val context: Context) {
             bt.bluetoothLeScanner?.startScan(listOf(filter), scanSettings, cb)
         }
 
-        mainHandler.removeCallbacks(stopRunnable)
-        mainHandler.postDelayed(stopRunnable, timeoutMs.toLong())
+        deadline.start(timeoutMs.toLong())
     }
 
     private fun connectAndExchange(
@@ -299,7 +387,9 @@ class BleP2pSyncManager(private val context: Context) {
             val gattCallback = object : BluetoothGattCallback() {
                 private var chunks: List<ByteArray> = emptyList()
                 private var chunkIdx = 0
-                private var negotiatedPayloadSize = BleChunkCodec.DEFAULT_CHUNK_PAYLOAD
+                private var sentTokens: List<String> = emptyList()
+                // Until the other phone agrees to more, only the smallest packets get through.
+                private var negotiatedPayloadSize = BleChunkCodec.SMALLEST_CHUNK_PAYLOAD
                 private var txCharRef: BluetoothGattCharacteristic? = null
                 private var rxCharRef: BluetoothGattCharacteristic? = null
 
@@ -310,7 +400,8 @@ class BleP2pSyncManager(private val context: Context) {
                         return
                     }
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        gatt.requestMtu(247)
+                        // No answer comes when Android does not accept the request.
+                        if (!gatt.requestMtu(247)) gatt.discoverServices()
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         runCatching { gatt.close() }
                         if (activeGatt == gatt) activeGatt = null
@@ -319,9 +410,9 @@ class BleP2pSyncManager(private val context: Context) {
 
                 override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
                     negotiatedPayloadSize = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) {
-                        (mtu - 5).coerceIn(18, 480)
+                        (mtu - 5).coerceIn(BleChunkCodec.SMALLEST_CHUNK_PAYLOAD, 480)
                     } else {
-                        18
+                        BleChunkCodec.SMALLEST_CHUNK_PAYLOAD
                     }
                     gatt.discoverServices()
                 }
@@ -334,10 +425,13 @@ class BleP2pSyncManager(private val context: Context) {
 
                     clientAssembler.reset()
                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                    val outbound = P2pSyncQueue.peekAll(context)
+                    val outbound = runBlocking { FamilyOutbox.nextFrame(context, nowUtc) }
+                    sentTokens = outbound
                     val frame = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
                     chunks = BleChunkCodec.encodeChunks(frame.toByteArray(Charsets.UTF_8), negotiatedPayloadSize)
                     chunkIdx = 0
+                    // Many small packets take a while at the normal pace.
+                    if (chunks.size > BleChunkCodec.MAX_CHUNKS) gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                     if (chunks.isNotEmpty()) {
                         writeChunk(gatt, tx, chunks[0])
                     } else {
@@ -347,6 +441,7 @@ class BleP2pSyncManager(private val context: Context) {
 
                 override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
                     chunkIdx++
+                    deadline.onProgress()
                     val tx = txCharRef
                     if (status == BluetoothGatt.GATT_SUCCESS && tx != null && chunkIdx < chunks.size) {
                         writeChunk(gatt, tx, chunks[chunkIdx])
@@ -394,6 +489,7 @@ class BleP2pSyncManager(private val context: Context) {
                     status: Int
                 ) {
                     if (status == BluetoothGatt.GATT_SUCCESS && raw != null && raw.isNotEmpty()) {
+                        deadline.onProgress()
                         val merged = clientAssembler.offer(raw)
                         if (merged == null) {
                             gatt.readCharacteristic(characteristic)
@@ -402,10 +498,8 @@ class BleP2pSyncManager(private val context: Context) {
                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
                         P2pSyncProtocol.decodeAuthenticated(String(merged, Charsets.UTF_8), secretBytes, nowUtc)?.let { env ->
                             if (env.pairId == pairId) {
+                                runBlocking { FamilyOutbox.onReply(context, sentTokens, env.tokens) }
                                 processTokens(env.tokens, onStatus)
-                                if (chunks.isNotEmpty()) {
-                                    P2pSyncQueue.clear(context)
-                                }
                             }
                         }
                     }
@@ -420,31 +514,12 @@ class BleP2pSyncManager(private val context: Context) {
         }
     }
 
-    private fun processTokens(tokens: List<String>, onStatus: (String) -> Unit) {
-        if (tokens.isEmpty()) return
-        val dao = AppDatabase.getInstance(context).lockDao()
-        val nowUtc = TrustedTimeClock.now().trustedUtcMs
-        runBlocking {
-            tokens.forEach { tok ->
-                when (val outcome = QrPairingAndCommandHandler.handleScannedPayload(context, dao, tok, nowUtc)) {
-                    is QrFamilyOutcome.CommandApplied -> onStatus(outcome.message)
-                    is QrFamilyOutcome.ChildRequestReceived -> {
-                        ParentCommandEngine.savePendingChildRequest(context, outcome.request)
-                        OmniNotificationRouter.postTimeRequestWithActions(
-                            context = context,
-                            sequence = outcome.request.sequence,
-                            requestedMinutes = outcome.request.requestedMinutes,
-                            reason = outcome.request.reason
-                        )
-                        onStatus("BLE request: +${outcome.request.requestedMinutes}m")
-                    }
-                    else -> {}
-                }
-            }
-        }
+    private fun processTokens(tokens: List<String>, onStatus: (String) -> Unit) = runBlocking {
+        for (token in tokens) FamilyInbox.receive(context, token)?.let(onStatus)
     }
 
     fun stopSync() {
+        deadline.stop()
         mainHandler.removeCallbacks(stopRunnable)
         running.set(false)
         runCatching { advertiseCallback?.let { adapter?.bluetoothLeAdvertiser?.stopAdvertising(it) } }
@@ -457,7 +532,7 @@ class BleP2pSyncManager(private val context: Context) {
         gattServer = null
         serverAssemblers.clear()
         clientAssembler.reset()
-        serverReplyQueues.clear()
+        serverReplies.clear()
     }
 
     companion object {

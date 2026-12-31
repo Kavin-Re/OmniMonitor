@@ -138,19 +138,24 @@ object OmniNotificationRouter {
         return true
     }
 
-    private val seenRequestSeqs = mutableSetOf<Long>()
+    private val seenRequests = object : LinkedHashMap<String, Unit>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, Unit>) = size > 256
+    }
+
+    /** Sequences restart with every pairing, so a request is known by its sender and time as well. */
 
     fun postTimeRequestWithActions(
         context: Context,
         sequence: Long,
         requestedMinutes: Int,
-        reason: String
+        reason: String,
+        peerId: String = "",
+        issuedAtUtc: Long = 0L
     ): Boolean {
-        synchronized(seenRequestSeqs) {
-            if (!seenRequestSeqs.add(sequence)) return false
-            if (seenRequestSeqs.size > 256) seenRequestSeqs.clear()
+        val dedupKey = "time_req_${peerId}_${sequence}_$issuedAtUtc"
+        synchronized(seenRequests) {
+            if (seenRequests.put(dedupKey, Unit) != null) return false
         }
-        val dedupKey = "time_req_$sequence"
         if (!shouldNotify(dedupKey, 5_000L)) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -180,10 +185,13 @@ object OmniNotificationRouter {
 
         val actionProvider = timeRequestActionProvider
         if (actionProvider != null) {
-            val approvePi = actionProvider.createApprovePendingIntent(context, requestedMinutes, notifId, notifId + 1)
+            // Ids of neighbouring requests differ by one, so notifId + 1 would replace another request's button.
+            val approvePi = actionProvider.createApprovePendingIntent(
+                context, requestedMinutes, notifId, "$dedupKey/approve".hashCode()
+            )
             builder.addAction(0, "Approve +${requestedMinutes}m", approvePi)
             if (requestedMinutes > 5) {
-                val counterPi = actionProvider.createApprovePendingIntent(context, 5, notifId, notifId + 2)
+                val counterPi = actionProvider.createApprovePendingIntent(context, 5, notifId, "$dedupKey/five".hashCode())
                 builder.addAction(0, "Give +5m", counterPi)
             }
         }

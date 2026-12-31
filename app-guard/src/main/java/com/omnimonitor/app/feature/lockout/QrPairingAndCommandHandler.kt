@@ -2,6 +2,9 @@ package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
 import com.omnimonitor.app.core.database.dao.LockDao
+import com.omnimonitor.app.core.database.entity.LockEventEntity
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import com.omnimonitor.app.core.qr.OmniQr
 
@@ -16,11 +19,31 @@ sealed interface QrFamilyOutcome {
  * Zero-friction, security-enforced QR & token router for Parent <-> Child setup and live commands.
  */
 object QrPairingAndCommandHandler {
+    private val oneAtATime = Mutex()
+    private const val OWNER_REQUIRED = "Unlock OmniGuard with your PIN or code first, then scan the pairing QR in the app."
+
+    /**
+     * [ownerAuthorized] must be true to store a new pairing or TOTP secret. Get it from [OwnerAuth.isAuthorized].
+     * Pass false for anything another app or person can trigger: links, the lock screen and sync frames.
+     * Signed commands, requests and receipts carry their own proof and do not need it.
+     */
     suspend fun handleScannedPayload(
         context: Context,
         dao: LockDao,
         rawPayload: String,
-        nowUtcMs: Long
+        nowUtcMs: Long,
+        ownerAuthorized: Boolean
+    ): QrFamilyOutcome = oneAtATime.withLock {
+        // The same token can arrive over two connections at once. The second must see the first one's sequence.
+        route(context, dao, rawPayload, TrustedTimeClock.codeCheckTime(nowUtcMs), ownerAuthorized)
+    }
+
+    private suspend fun route(
+        context: Context,
+        dao: LockDao,
+        rawPayload: String,
+        nowUtcMs: Long,
+        ownerAuthorized: Boolean
     ): QrFamilyOutcome {
         val trimmed = rawPayload.trim()
         if (trimmed.length > 8192) {
@@ -29,13 +52,7 @@ object QrPairingAndCommandHandler {
 
         // 1. Expiring 2-minute Pairing Offer (OMNI_PAIR1|...) — single-use nonce consumption
         if (trimmed.startsWith("OMNI_PAIR1|")) {
-            val isRestricted = ChildModePolicy.isChildRestricted(
-                ParentCommandEngine.getRole(context),
-                DeviceOwnerEnforcer.isDeviceOwner(context)
-            )
-            if (isRestricted && ParentCommandEngine.getPairedSecretBase32(context) != null) {
-                return QrFamilyOutcome.Rejected("Already paired — Primary Phone TOTP required to re-pair.")
-            }
+            if (!ownerAuthorized) return QrFamilyOutcome.Rejected(OWNER_REQUIRED)
             val offer = FamilyTrustAndPairing.acceptPairingOffer(trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Pairing QR expired (>2m) or invalid.")
             val rawSecret = TotpEngine.decodeBase32(offer.secretBase32)
@@ -52,7 +69,7 @@ object QrPairingAndCommandHandler {
             ParentCommandEngine.setPairedSecretBase32(context, offer.secretBase32)
             ParentCommandEngine.setPeerSecretBase32(context, offer.pairId, offer.secretBase32)
             ParentCommandEngine.setLastAcceptedChildSequence(context, 0L)
-            ParentCommandEngine.setLastAcceptedRequestSequence(context, 0L)
+            ParentCommandEngine.forgetApplied(context)
             runCatching {
                 val meshDao = com.omnimonitor.app.core.database.AppDatabase.getInstance(context).meshDao()
                 meshDao.upsertPeer(
@@ -70,26 +87,25 @@ object QrPairingAndCommandHandler {
             // Zero-friction: also initialize Keystore-wrapped TOTP config + recovery codes if not already configured
             if (dao.getTotpConfig() == null) {
                 val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
-                    val (_, recoveryEntities) = TotpEngine.generateRecoveryCodes(6)
-                    dao.clearRecoveryCodes()
-                    dao.insertRecoveryCodes(recoveryEntities)
-                    dao.upsertTotpConfig(
-                        TotpConfigEntity(
-                            id = 1,
-                            enabled = true,
-                            partnerMode = true,
-                            algorithm = "SHA1",
-                            digits = 6,
-                            periodSeconds = 30,
-                            keystoreAlias = TotpEngine.KEYSTORE_ALIAS,
-                            encryptedSecretBase64 = enc,
-                            ivBase64 = iv,
-                            lastAcceptedStep = -1L,
-                            failedAttempts = 0,
-                            lockoutUntilUtc = 0L,
-                            updatedAtUtc = nowUtcMs
-                        )
+                // Written-down codes stay valid. New ones wait in the console for the owner to save.
+                OwnerSetupSecrets.ensureRecoveryCodes(dao)
+                dao.upsertTotpConfig(
+                    TotpConfigEntity(
+                        id = 1,
+                        enabled = true,
+                        partnerMode = true,
+                        algorithm = "SHA1",
+                        digits = 6,
+                        periodSeconds = 30,
+                        keystoreAlias = TotpEngine.KEYSTORE_ALIAS,
+                        encryptedSecretBase64 = enc,
+                        ivBase64 = iv,
+                        lastAcceptedStep = -1L,
+                        failedAttempts = 0,
+                        lockoutUntilUtc = 0L,
+                        updatedAtUtc = nowUtcMs
                     )
+                )
             }
             val agreement = FamilyTrustAndPairing.loadAgreement(context)
             FamilyTrustAndPairing.saveAgreement(context, agreement.copy(lastSyncedUtc = nowUtcMs))
@@ -110,24 +126,29 @@ object QrPairingAndCommandHandler {
                 is CommandVerifyResult.Rejected -> QrFamilyOutcome.Rejected("Command rejected: ${res.reason}")
                 is CommandVerifyResult.Valid -> {
                     val cmd = res.command
-                    ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
+                    TrustedTimeClock.confirmAtLeast(context, cmd.issuedAtUtc)
                     val msg = applyVerifiedCommand(context, dao, cmd, nowUtcMs)
+                    // Last, so a command is repeated rather than lost when the process ends half way.
+                    ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
+                    ParentCommandEngine.rememberApplied(context, cmd.sequence)
+                    logEvent(
+                        dao, nowUtcMs, cmd.ruleId, "PARENT_COMMAND_APPLIED",
+                        "${cmd.type.name} (${cmd.valueMinutes}m) seq=${cmd.sequence}"
+                    )
                     QrFamilyOutcome.CommandApplied(msg)
                 }
             }
         }
 
-        // 3. Signed Time Request (OMNI_REQ1|...) — replay-protected by sequence
+        // 3. Signed Time Request (OMNI_REQ1|...) — each one is accepted once
         if (trimmed.startsWith("OMNI_REQ1|")) {
             val b32 = ParentCommandEngine.getPairedSecretBase32(context)
                 ?: return QrFamilyOutcome.Rejected("Pair devices first to verify time requests.")
             val req = ParentCommandEngine.verifyChildRequest(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid or expired time request QR.")
-            val lastReqSeq = ParentCommandEngine.getLastAcceptedRequestSequence(context)
-            if (req.sequence <= lastReqSeq) {
+            if (!ParentCommandEngine.acceptChildRequest(context, req, nowUtcMs)) {
                 return QrFamilyOutcome.Rejected("Time request already processed (replay rejected).")
             }
-            ParentCommandEngine.setLastAcceptedRequestSequence(context, req.sequence)
             return QrFamilyOutcome.ChildRequestReceived(req)
         }
 
@@ -138,33 +159,47 @@ object QrPairingAndCommandHandler {
                 ?: return QrFamilyOutcome.Rejected("Pair devices first.")
             val stat = ParentCommandEngine.verifyChildStatus(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid status receipt.")
-            if (stat.issuedAtUtc <= ParentCommandEngine.getLastChildStatusUtc(context)) {
+            if (!ChildReports.acceptStatus(context, stat)) {
                 return QrFamilyOutcome.Rejected("Status receipt already processed (replay rejected).")
             }
-            ParentCommandEngine.saveLastChildStatus(context, stat)
             runCatching {
                 val meshDao = com.omnimonitor.app.core.database.AppDatabase.getInstance(context).meshDao()
-                val pairId = ParentCommandEngine.getPairId(context)
-                val lockLabel = if (stat.isLocked) "LOCKED" else "OPEN"
-                val statusText = "${stat.usedMinutes}m / ${stat.budgetMinutes}m ($lockLabel)"
-                val cycleKey = java.time.LocalDate.now().toString()
-                if (meshDao.getPeer(pairId) != null) {
-                    meshDao.updatePeerSync(pairId, nowUtcMs, cycleKey, statusText)
+                val row = ChildReports.peerRow(
+                    // The pairing of now, as before, also when the report was signed for an earlier one.
+                    phone = ChildPhone.of(stat.pairId).copy(pairId = ParentCommandEngine.getPairId(context)),
+                    status = stat,
+                    fingerprint = ParentCommandEngine.getPeerCertFingerprint(context) ?: "",
+                    nowUtc = nowUtcMs,
+                    cycleKey = java.time.LocalDate.now().toString()
+                )
+                if (meshDao.getPeer(row.peerId) != null) {
+                    meshDao.updatePeerSync(row.peerId, row.lastSeenUtc, row.lastSyncedCycleKey, row.status)
                 } else {
-                    meshDao.upsertPeer(
-                        com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity(
-                            peerId = pairId,
-                            displayName = "Paired Phone (${pairId.take(6)})",
-                            role = DeviceRole.CHILD_MANAGED.name,
-                            fingerprint = ParentCommandEngine.getPeerCertFingerprint(context) ?: "",
-                            lastSeenUtc = nowUtcMs,
-                            lastSyncedCycleKey = cycleKey,
-                            status = statusText
-                        )
-                    )
+                    meshDao.upsertPeer(row)
                 }
             }
             return QrFamilyOutcome.CommandApplied("Paired usage updated: ${stat.usedMinutes}m / ${stat.budgetMinutes}m.")
+        }
+
+        // 3d. Time during which protection was off on the other phone (OMNI_GAP1|...)
+        if (trimmed.startsWith(ParentCommandEngine.GAP_PREFIX)) {
+            val b32 = ParentCommandEngine.getPairedSecretForPeer(context, trimmed.split('|').getOrNull(1).orEmpty())
+                ?: return QrFamilyOutcome.Rejected("Pair devices first.")
+            val gap = ParentCommandEngine.verifyProtectionGap(TotpEngine.decodeBase32(b32), trimmed)
+                ?: return QrFamilyOutcome.Rejected("Invalid protection report.")
+            if (!ParentCommandEngine.acceptProtectionGap(context, gap)) {
+                return QrFamilyOutcome.Rejected("Protection report already processed (replay rejected).")
+            }
+            ProtectionHeartbeat.logGap(context, gap, "paired phone")
+            com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+                context = context,
+                tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
+                dedupKey = "peer_gap_${gap.toUtc}",
+                title = "The paired phone was not protected",
+                body = gap.describe() + ".",
+                targetRoute = "lockout"
+            )
+            return QrFamilyOutcome.CommandApplied(gap.describe() + " on the paired phone.")
         }
 
         // 3c. Signed Restricted Apps Snapshot (OMNI_APPS1|...)
@@ -174,21 +209,16 @@ object QrPairingAndCommandHandler {
                 ?: return QrFamilyOutcome.Rejected("Pair devices first.")
             val apps = ParentCommandEngine.verifyRestrictedApps(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid restricted apps snapshot.")
-            if (apps.issuedAtUtc <= ParentCommandEngine.getLastRestrictedAppsUtc(context)) {
+            if (!ChildReports.acceptApps(context, apps)) {
                 return QrFamilyOutcome.Rejected("Apps snapshot already processed (replay rejected).")
             }
-            ParentCommandEngine.saveLastRestrictedAppsUtc(context, apps.issuedAtUtc)
-            ParentCommandEngine.saveLastRestrictedApps(context, apps.appsCsv)
             return QrFamilyOutcome.CommandApplied("Synced restricted apps list.")
         }
 
         // 4. Standard otpauth://totp/... URI (never overwrite an existing TOTP/paired secret)
         OmniQr.extractTotpSecretFromUri(trimmed)?.let { secret ->
-            val isRestricted = ChildModePolicy.isChildRestricted(
-                ParentCommandEngine.getRole(context),
-                DeviceOwnerEnforcer.isDeviceOwner(context)
-            )
-            if (dao.getTotpConfig() != null || (isRestricted && ParentCommandEngine.getPairedSecretBase32(context) != null)) {
+            if (!ownerAuthorized) return QrFamilyOutcome.Rejected(OWNER_REQUIRED)
+            if (dao.getTotpConfig() != null) {
                 return QrFamilyOutcome.Rejected("TOTP already configured — Primary Phone authorization required to replace.")
             }
             ParentCommandEngine.setPairedSecretBase32(context, secret)
@@ -215,10 +245,20 @@ object QrPairingAndCommandHandler {
                     )
                 }
             }
+            OwnerSetupSecrets.ensureRecoveryCodes(dao)
             return QrFamilyOutcome.Paired("TOTP", secret, "Imported TOTP secret from QR.")
         }
 
         return QrFamilyOutcome.Rejected("Unrecognized QR code format.")
+    }
+
+    private suspend fun logEvent(dao: LockDao, nowUtcMs: Long, ruleId: String, type: String, detail: String) {
+        dao.insertLockEvent(
+            LockEventEntity(
+                timestampUtc = nowUtcMs, elapsedRealtimeMs = android.os.SystemClock.elapsedRealtime(), bootId = "runtime",
+                ruleId = ruleId, packageName = null, userSerial = null, eventType = type, detail = detail, metadataJson = null
+            )
+        )
     }
 
     private suspend fun applyVerifiedCommand(
@@ -230,33 +270,37 @@ object QrPairingAndCommandHandler {
         val rule = dao.getRule(cmd.ruleId) ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
         return when (cmd.type) {
             ParentCommandType.LOCK_NOW -> {
-                dao.upsertRule(rule.copy(dailyBudgetMs = 0L, enabled = true, updatedAtUtc = nowUtcMs))
+                GrantsLedger.lockNow(context, rule, cmd.valueMinutes, nowUtcMs, "parent")
+                if (!rule.enabled) dao.upsertRule(rule.copy(enabled = true, updatedAtUtc = nowUtcMs))
                 GameLockoutCoordinator.startEnforcementService(context)
-                "Locked immediately by Parent."
+                if (cmd.valueMinutes > 0) "Locked by Parent for ${cmd.valueMinutes}m." else "Locked by Parent until the daily reset."
             }
             ParentCommandType.GRANT_PASS -> {
                 val pass = TimedPassAndFriction.createTimedPass(rule.ruleId, cmd.valueMinutes, nowUtcMs, "parent_qr")
-                dao.upsertTimer(pass)
+                GrantsLedger.startPass(context, pass)
                 GameLockoutCoordinator.releaseAllLocks(context)
-                "Granted +${cmd.valueMinutes}m pass by Parent."
+                "Granted +${(pass.expiresAtUtc - pass.startedAtUtc) / 60_000L}m pass by Parent."
             }
             ParentCommandType.SET_BUDGET -> {
+                GrantsLedger.endLockNow(context, rule.ruleId)
                 dao.upsertRule(rule.copy(dailyBudgetMs = cmd.valueMinutes * 60_000L, enabled = true, updatedAtUtc = nowUtcMs))
                 GameLockoutCoordinator.startEnforcementService(context)
                 "Daily budget updated to ${cmd.valueMinutes}m."
             }
             ParentCommandType.UNLOCK_ALL -> {
+                GrantsLedger.endLockNow(context, rule.ruleId)
                 dao.upsertRule(rule.copy(enabled = false, updatedAtUtc = nowUtcMs))
                 GameLockoutCoordinator.releaseAllLocks(context)
                 "Focus guard paused by Parent."
             }
             ParentCommandType.SET_HOLIDAY_GRACE -> {
-                ParentCommandEngine.setHolidayGraceMinutes(context, cmd.valueMinutes)
-                if (cmd.valueMinutes > 0) "Holiday Grace (+${cmd.valueMinutes}m) enabled." else "Holiday Grace turned off."
+                GrantsLedger.setHolidayGrace(context, rule, cmd.valueMinutes, nowUtcMs, "parent")
+                if (cmd.valueMinutes > 0) "Holiday Grace (+${cmd.valueMinutes}m a day) enabled for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "Holiday Grace turned off."
             }
             ParentCommandType.RELEASE_DEVICE_OWNER -> {
-                val ok = DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = cmd.valueMinutes == 1)
-                if (ok) "Device Owner protections released." else "Device Owner not active."
+                val ok = DeviceOwnerEnforcer.isDeviceOwner(context) &&
+                    SelfProtection.release(context, giveUpAdmin = cmd.valueMinutes == 1)
+                if (ok) "Device Owner protections released." else "Device Owner is not active, or an app could not be unsuspended."
             }
             ParentCommandType.START_GUEST_VISIT -> {
                 GuestVisitManager.startGuestVisit(context, dao, cmd.valueMinutes, nowUtcMs)
@@ -273,7 +317,8 @@ object QrPairingAndCommandHandler {
                 "Switched to Personal (Child) mode by Primary Phone."
             }
             ParentCommandType.OTA_UPDATE -> {
-                "OTA update signal acknowledged."
+                // The command carries no address or checksum, so there is nothing to install from.
+                "This version cannot update itself. Install the new version by hand."
             }
         }
     }

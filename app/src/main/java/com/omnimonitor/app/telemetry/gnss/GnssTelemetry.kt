@@ -5,13 +5,19 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.GnssStatus
+import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import java.util.Locale
 
 data class GnssSatelliteInfo(
@@ -88,8 +94,13 @@ class GnssTelemetry(private val context: Context) {
         }
     }
 
+    /** The satellites while [watch] is true, and none otherwise. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeSatellitesWhile(watch: Flow<Boolean>): Flow<List<GnssSatelliteInfo>> =
+        watch.distinctUntilChanged().flatMapLatest { if (it) observeSatellites() else flowOf(emptyList()) }
+
     @SuppressLint("MissingPermission")
-    fun observeSatellites(): Flow<List<GnssSatelliteInfo>> = callbackFlow {
+    private fun observeSatellites(): Flow<List<GnssSatelliteInfo>> = callbackFlow {
         val hasPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION
@@ -115,11 +126,19 @@ class GnssTelemetry(private val context: Context) {
                 trySend(list)
             }
         }
+        // The status callback alone does not switch the receiver on: without a request it stays silent on a real phone.
+        val keepReceiverOn = object : LocationListener {
+            override fun onLocationChanged(location: Location) {}
+            override fun onProviderDisabled(provider: String) { trySend(emptyList()) }
+            override fun onProviderEnabled(provider: String) {}
+        }
         try {
             lm.registerGnssStatusCallback(callback, Handler(Looper.getMainLooper()))
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, keepReceiverOn, Looper.getMainLooper())
         } catch (_: Exception) {
         }
         awaitClose {
+            runCatching { lm.removeUpdates(keepReceiverOn) }
             try {
                 lm.unregisterGnssStatusCallback(callback)
             } catch (_: Exception) {

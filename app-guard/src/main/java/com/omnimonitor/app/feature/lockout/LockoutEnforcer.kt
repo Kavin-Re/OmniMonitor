@@ -12,19 +12,19 @@ import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 object LockoutEnforcer {
     private val SAFE_PKG = Regex("^[a-zA-Z0-9_.]{1,128}$")
 
-    private fun isSafeTarget(packageName: String, userSerial: Int): Boolean =
-        userSerial >= 0 && SAFE_PKG.matches(packageName)
+    private fun isSafeTarget(packageName: String, userId: Int): Boolean =
+        userId >= 0 && SAFE_PKG.matches(packageName)
 
-    fun executeSuspendCommand(packageName: String, userSerial: Int, executor: ShellCommandExecutor): Pair<Int, String> {
-        if (!isSafeTarget(packageName, userSerial)) return -1 to "INVALID_PACKAGE_OR_USER"
-        val primary = executor.run("cmd package suspend --user $userSerial $packageName")
-        return if (primary.first == 0) primary else executor.run("pm suspend --user $userSerial $packageName")
+    fun executeSuspendCommand(packageName: String, userId: Int, executor: ShellCommandExecutor): Pair<Int, String> {
+        if (!isSafeTarget(packageName, userId)) return -1 to "INVALID_PACKAGE_OR_USER"
+        val primary = executor.run("cmd package suspend --user $userId $packageName")
+        return if (primary.first == 0) primary else executor.run("pm suspend --user $userId $packageName")
     }
 
-    fun executeUnsuspendCommand(packageName: String, userSerial: Int, executor: ShellCommandExecutor): Pair<Int, String> {
-        if (!isSafeTarget(packageName, userSerial)) return -1 to "INVALID_PACKAGE_OR_USER"
-        val primary = executor.run("cmd package unsuspend --user $userSerial $packageName")
-        return if (primary.first == 0) primary else executor.run("pm unsuspend --user $userSerial $packageName")
+    fun executeUnsuspendCommand(packageName: String, userId: Int, executor: ShellCommandExecutor): Pair<Int, String> {
+        if (!isSafeTarget(packageName, userId)) return -1 to "INVALID_PACKAGE_OR_USER"
+        val primary = executor.run("cmd package unsuspend --user $userId $packageName")
+        return if (primary.first == 0) primary else executor.run("pm unsuspend --user $userId $packageName")
     }
 
     suspend fun suspendPackageWithJournal(
@@ -45,7 +45,7 @@ object LockoutEnforcer {
             (flags and ApplicationInfo.FLAG_SUSPENDED) != 0
         }.getOrDefault(false)
 
-        val (exit, output) = executeSuspendCommand(packageName, userSerial, executor)
+        val (exit, output) = executeSuspendCommand(packageName, ReinstallGuard.currentUserId(), executor)
         val verifiedSuspended = if (exit == 0) {
             runCatching {
                 val flags = context.packageManager.getApplicationInfo(packageName, 0).flags
@@ -55,17 +55,23 @@ object LockoutEnforcer {
             false
         }
 
-        dao.upsertSuspension(
-            LockSuspensionEntity(
-                packageName = packageName,
-                userSerial = userSerial,
-                ruleId = ruleId,
-                suspendedAtUtc = nowUtc,
-                priorFlagSuspended = priorSuspended,
-                restoredAtUtc = null,
-                status = if (verifiedSuspended) "SUSPENDED" else "FAILED"
+        // An active row describes a suspension that is still in place. Keep it: a later attempt would record
+        // our own suspension as the prior state, or replace the row with FAILED and forget to undo it.
+        val alreadyJournaled = dao.getActiveSuspensions()
+            .any { it.packageName == packageName && it.userSerial == userSerial }
+        if (!alreadyJournaled) {
+            dao.upsertSuspension(
+                LockSuspensionEntity(
+                    packageName = packageName,
+                    userSerial = userSerial,
+                    ruleId = ruleId,
+                    suspendedAtUtc = nowUtc,
+                    priorFlagSuspended = priorSuspended,
+                    restoredAtUtc = null,
+                    status = if (verifiedSuspended) "SUSPENDED" else "FAILED"
+                )
             )
-        )
+        }
         dao.insertLockEvent(
             LockEventEntity(
                 timestampUtc = nowUtc,
@@ -82,6 +88,35 @@ object LockoutEnforcer {
         return verifiedSuspended
     }
 
+    /** Suspends through Device Owner and journals it, so the reconciler can release it later. */
+    suspend fun suspendAsDeviceOwnerWithJournal(
+        context: Context,
+        dao: LockDao,
+        ruleId: String,
+        packageName: String,
+        userSerial: Int,
+        nowUtc: Long
+    ): Boolean {
+        val failed = DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(packageName), true)
+        if (failed.isNotEmpty()) return false
+        val alreadyJournaled = dao.getActiveSuspensions()
+            .any { it.packageName == packageName && it.userSerial == userSerial }
+        if (!alreadyJournaled) {
+            dao.upsertSuspension(
+                LockSuspensionEntity(
+                    packageName = packageName,
+                    userSerial = userSerial,
+                    ruleId = ruleId,
+                    suspendedAtUtc = nowUtc,
+                    priorFlagSuspended = false,
+                    restoredAtUtc = null,
+                    status = "SUSPENDED"
+                )
+            )
+        }
+        return true
+    }
+
     suspend fun unsuspendPackageWithJournal(
         dao: LockDao,
         packageName: String,
@@ -90,7 +125,7 @@ object LockoutEnforcer {
         executor: ShellCommandExecutor
     ): Boolean {
         val nowUtc = System.currentTimeMillis()
-        val (exit, output) = executeUnsuspendCommand(packageName, userSerial, executor)
+        val (exit, output) = executeUnsuspendCommand(packageName, ReinstallGuard.currentUserId(), executor)
         if (exit == 0) {
             dao.markSuspensionRestored(packageName, userSerial, nowUtc)
         }
@@ -118,9 +153,10 @@ object LockoutEnforcer {
         bootId: String,
         executor: ShellCommandExecutor
     ): Boolean {
-        if (!isSafeTarget(packageName, userSerial)) return false
+        val userId = ReinstallGuard.currentUserId()
+        if (!isSafeTarget(packageName, userId)) return false
         val nowUtc = System.currentTimeMillis()
-        val (exit, output) = executor.run("am force-stop --user $userSerial $packageName")
+        val (exit, output) = executor.run("am force-stop --user $userId $packageName")
         dao.insertLockEvent(
             LockEventEntity(
                 timestampUtc = nowUtc,
@@ -146,16 +182,20 @@ object LockoutEnforcer {
     ): Boolean {
         if (uid < 0 || !SAFE_PKG.matches(packageName)) return false
         val nowUtc = System.currentTimeMillis()
-        dao.upsertPipJournal(
-            PipAppOpJournalEntity(
-                packageName = packageName,
-                uid = uid,
-                priorMode = priorMode,
-                changedAtUtc = nowUtc,
-                restoredAtUtc = null,
-                active = true
+        // On a repeated lock the current mode is already our own IGNORE, so the first journaled mode wins.
+        val alreadyJournaled = dao.getActivePipJournals().any { it.packageName == packageName && it.uid == uid }
+        if (!alreadyJournaled) {
+            dao.upsertPipJournal(
+                PipAppOpJournalEntity(
+                    packageName = packageName,
+                    uid = uid,
+                    priorMode = priorMode,
+                    changedAtUtc = nowUtc,
+                    restoredAtUtc = null,
+                    active = true
+                )
             )
-        )
+        }
         val (exit, _) = executor.run("cmd appops set --uid $uid PICTURE_IN_PICTURE ignore")
         return exit == 0
     }
@@ -163,10 +203,16 @@ object LockoutEnforcer {
     suspend fun restoreAllPipJournals(
         dao: LockDao,
         executor: ShellCommandExecutor
+    ): Int = restorePipJournals(dao, executor) { true }
+
+    suspend fun restorePipJournals(
+        dao: LockDao,
+        executor: ShellCommandExecutor,
+        shouldRestore: (String) -> Boolean
     ): Int {
         var restored = 0
         val nowUtc = System.currentTimeMillis()
-        for (entry in dao.getActivePipJournals()) {
+        for (entry in dao.getActivePipJournals().filter { shouldRestore(it.packageName) }) {
             val modeStr = when (entry.priorMode) {
                 0 -> "allow"
                 1 -> "ignore"

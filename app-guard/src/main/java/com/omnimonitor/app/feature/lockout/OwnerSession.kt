@@ -1,0 +1,192 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.content.Context
+import android.os.SystemClock
+import com.omnimonitor.app.core.database.dao.LockDao
+import com.omnimonitor.app.core.database.entity.LockEventEntity
+import com.omnimonitor.app.core.database.entity.TotpConfigEntity
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Proof that the phone's owner entered a PIN, code or recovery code in the last [TTL_MS].
+ * It lives in memory only, uses the monotonic clock, and ends when the app leaves the screen.
+ */
+object OwnerSession {
+    const val TTL_MS = 2 * 60_000L
+
+    private val _expiresAtElapsedMs = MutableStateFlow(0L)
+
+    /** Elapsed-realtime moment the session ends, or 0 when there is none. */
+    val expiresAtElapsedMs: StateFlow<Long> = _expiresAtElapsedMs.asStateFlow()
+
+    @Volatile
+    private var awaitingPickerResult = false
+
+    fun open(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        // A picker that never reported back must not keep this session open after the app is left.
+        awaitingPickerResult = false
+        _expiresAtElapsedMs.value = nowElapsedMs + TTL_MS
+    }
+
+    fun clear() {
+        awaitingPickerResult = false
+        _expiresAtElapsedMs.value = 0L
+    }
+
+    fun remainingMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long =
+        // More than one TTL ahead is impossible for a session this process opened.
+        (_expiresAtElapsedMs.value - nowElapsedMs).let { if (it in 1..TTL_MS) it else 0L }
+
+    fun isActive(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean = remainingMs(nowElapsedMs) > 0L
+
+    /**
+     * A file picker or a system consent screen covers the app and stops it. Call this just before opening one the
+     * owner asked for, so its result still arrives in an unlocked app. The two-minute limit keeps running.
+     */
+    fun keepThroughPicker() {
+        awaitingPickerResult = true
+    }
+
+    fun onPickerResult() {
+        awaitingPickerResult = false
+    }
+
+    /** Call from the activity's onStop. A rotation is not leaving the app. */
+    fun onHostStopped(isChangingConfigurations: Boolean) {
+        if (!isChangingConfigurations && !awaitingPickerResult) clear()
+    }
+}
+
+/**
+ * Secrets that were just created and that the owner still has to write down. Kept outside the screen so that a
+ * rotation or a trip to the authenticator app does not lose them. Show them only to an authorized owner.
+ */
+object OwnerSetupSecrets {
+    private val _pendingTotpSecret = MutableStateFlow<String?>(null)
+
+    /** A new TOTP secret that is not active yet. It replaces the old one only after a code from it is confirmed. */
+    val pendingTotpSecret: StateFlow<String?> = _pendingTotpSecret.asStateFlow()
+
+    private val _recoveryCodes = MutableStateFlow<List<String>>(emptyList())
+    val recoveryCodes: StateFlow<List<String>> = _recoveryCodes.asStateFlow()
+
+    fun beginTotpSetup(): String =
+        TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20)).also { _pendingTotpSecret.value = it }
+
+    fun cancelTotpSetup() {
+        _pendingTotpSecret.value = null
+    }
+
+    /** Makes the pending secret the active lock when [code] proves that the authenticator app has it. */
+    suspend fun confirmTotpSetup(
+        dao: LockDao,
+        code: String,
+        nowUtcMs: Long,
+        wrapSecret: (ByteArray) -> Pair<String, String> = TotpEngine::wrapSecretWithKeystore
+    ): Boolean {
+        val pending = _pendingTotpSecret.value ?: return false
+        val secret = TotpEngine.decodeBase32(pending)
+        val result = TotpEngine.verifyWithGuards(
+            secret = secret,
+            candidateCode = code.trim(),
+            nowUtcMs = nowUtcMs,
+            lastAcceptedStep = -1L,
+            failedAttempts = 0,
+            lockoutUntilUtc = 0L
+        )
+        if (result !is TotpVerifyResult.Accepted) return false
+        val (encrypted, iv) = wrapSecret(secret)
+        dao.upsertTotpConfig(
+            TotpConfigEntity(
+                1, true, false, "SHA1", 6, 30, TotpEngine.KEYSTORE_ALIAS, encrypted, iv, result.step, 0, 0L, nowUtcMs
+            )
+        )
+        ensureRecoveryCodes(dao)
+        _pendingTotpSecret.value = null
+        return true
+    }
+
+    /** Creates codes only when none are left, so codes that the owner already wrote down keep working. */
+    suspend fun ensureRecoveryCodes(dao: LockDao) {
+        if (dao.getUnusedRecoveryCodes().isEmpty()) createRecoveryCodes(dao)
+    }
+
+    /** Replaces all recovery codes and keeps the plain text for the owner to save. */
+    suspend fun createRecoveryCodes(dao: LockDao) {
+        val (plain, entities) = TotpEngine.generateRecoveryCodes(6)
+        dao.clearRecoveryCodes()
+        dao.insertRecoveryCodes(entities)
+        _recoveryCodes.value = plain
+    }
+
+    fun markRecoveryCodesSaved() {
+        _recoveryCodes.value = emptyList()
+    }
+}
+
+/** Decides when owner proof is needed and checks it. */
+object OwnerAuth {
+    /** True when there is something to unlock with. Without it, first-run setup must stay open. */
+    suspend fun isCredentialConfigured(context: Context, dao: LockDao): Boolean =
+        ParentCommandEngine.hasLocalParentPin(context) || dao.getTotpConfig()?.enabled == true
+
+    /** True during an owner session, or on a phone that has no credential and is not a paired child phone. */
+    suspend fun isAuthorized(
+        context: Context,
+        dao: LockDao,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Boolean {
+        return OwnerSession.isActive(nowElapsedMs) || needsNoUnlock(context, dao)
+    }
+
+    /** True when there is nothing to check against: no PIN, no code, and not a child phone that has been paired. */
+    suspend fun needsNoUnlock(context: Context, dao: LockDao): Boolean {
+        if (isCredentialConfigured(context, dao)) return false
+        val restricted = ChildModePolicy.isChildRestricted(
+            ParentCommandEngine.getRole(context),
+            DeviceOwnerEnforcer.isDeviceOwner(context)
+        )
+        return !(restricted && ParentCommandEngine.getPairedSecretBase32(context) != null)
+    }
+
+    /** Checks a PIN, TOTP code or recovery code, and opens an owner session when it is right. */
+    suspend fun unlock(
+        context: Context,
+        dao: LockDao,
+        candidate: String,
+        nowUtcMs: Long = TrustedTimeClock.now().trustedUtcMs,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): TotpChallengeOutcome {
+        val outcome = TotpVerificationService.verifyWithPinOrTotp(context, dao, candidate, nowUtcMs, nowElapsedMs)
+        if (outcome.authorized) {
+            OwnerSession.open(nowElapsedMs)
+            recordEvent(dao, "OWNER_SESSION_OPENED", outcome.message, nowUtcMs, nowElapsedMs)
+        }
+        return outcome
+    }
+
+    /** Leaves a trace of each protected change in the lock history. */
+    suspend fun recordEvent(
+        dao: LockDao,
+        eventType: String,
+        detail: String,
+        nowUtcMs: Long = TrustedTimeClock.now().trustedUtcMs,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ) {
+        dao.insertLockEvent(
+            LockEventEntity(
+                timestampUtc = nowUtcMs,
+                elapsedRealtimeMs = nowElapsedMs,
+                bootId = "runtime",
+                ruleId = null,
+                packageName = null,
+                userSerial = null,
+                eventType = eventType,
+                detail = detail.take(200),
+                metadataJson = null
+            )
+        )
+    }
+}

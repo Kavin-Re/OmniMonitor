@@ -1,16 +1,9 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
-import java.security.KeyStore
+import android.content.SharedPreferences
 import java.security.MessageDigest
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.Mac
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 enum class DeviceRole {
@@ -92,6 +85,7 @@ object ParentCommandEngine {
     private const val PREFS = "omnimonitor_parent_child"
     private const val KEY_ALIAS = "omni_parent_pair_aes"
     private const val MAX_FUTURE_SKEW_MS = 60_000L
+    private const val REQUEST_LIFETIME_MS = 24 * 3_600_000L
     private val RULE_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,48}$")
 
     fun sanitizeRuleId(raw: String): String {
@@ -117,32 +111,54 @@ object ParentCommandEngine {
         }
     }
 
+    /** Tells this phone apart from other children of the same pairing. Random, so it says nothing about the phone. */
+    @Synchronized
+    fun getDeviceTag(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getString("device_tag", null) ?: java.util.UUID.randomUUID().toString().take(8)
+            .also { prefs.edit().putString("device_tag", it).apply() }
+    }
+
     fun setPairId(context: Context, pairId: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString("pair_id", sanitizeRuleId(pairId)).apply()
     }
 
-    fun getPairedSecretBase32(context: Context): String? {
+    fun getPairedSecretBase32(context: Context): String? = readSecret(context, "paired_secret_b32")
+
+    fun setPairedSecretBase32(context: Context, secretBase32: String) = storeSecret(context, "paired_secret_b32", secretBase32)
+
+    /** Secrets written before they were wrapped are plain text. The first read wraps them. */
+    private fun readSecret(context: Context, key: String): String? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val wrapped = prefs.getString("paired_secret_b32_enc", null)
-        if (wrapped != null) {
-            decryptFromKeystore(wrapped)?.let { return it }
-        }
-        return prefs.getString("paired_secret_b32", null)
+        prefs.getString("${key}_enc", null)?.let(::unwrap)?.let { return it }
+        val plain = prefs.getString(key, null)?.takeIf { it.isNotBlank() } ?: return null
+        storeSecret(context, key, plain)
+        return plain
     }
 
-    fun setPairedSecretBase32(context: Context, secretBase32: String) {
+    /** Falls back to plain text on phones whose Keystore does not work, so that pairing still works there. */
+    private fun storeSecret(context: Context, key: String, secretBase32: String) {
         val cleaned = secretBase32.trim().uppercase()
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        val encrypted = encryptWithKeystore(cleaned)
-        if (encrypted != null) {
-            prefs.putString("paired_secret_b32_enc", encrypted)
-            prefs.remove("paired_secret_b32")
+        val wrapped = wrap(cleaned)
+        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (wrapped != null) {
+            edit.putString("${key}_enc", wrapped).remove(key)
         } else {
-            prefs.putString("paired_secret_b32", cleaned)
+            edit.putString(key, cleaned).remove("${key}_enc")
         }
-        prefs.apply()
+        edit.apply()
     }
+
+    private fun wrap(plain: String): String? = runCatching {
+        val (encrypted, iv) = TotpEngine.wrapSecretWithKeystore(plain.toByteArray(Charsets.UTF_8), KEY_ALIAS)
+        "$iv:$encrypted"
+    }.getOrNull()
+
+    private fun unwrap(packed: String): String? = runCatching {
+        val (iv, encrypted) = packed.split(":", limit = 2)
+        String(TotpEngine.unwrapSecretWithKeystore(encrypted, iv, KEY_ALIAS), Charsets.UTF_8)
+    }.getOrNull()
 
     fun nextParentSequence(context: Context): Long {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -159,12 +175,34 @@ object ParentCommandEngine {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("child_last_seq", seq).apply()
     }
 
-    fun getLastAcceptedRequestSequence(context: Context): Long {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("req_last_seq", 0L)
+    /** Tells a repeated command from one that was overtaken by a newer one and never applied. */
+    fun wasApplied(context: Context, sequence: Long): Boolean = sequence in appliedSequences(context)
+
+    fun rememberApplied(context: Context, sequence: Long) {
+        val recent = (appliedSequences(context) + sequence).takeLast(100)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("child_applied_seqs", recent.joinToString(",")).apply()
     }
 
-    fun setLastAcceptedRequestSequence(context: Context, seq: Long) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("req_last_seq", seq).apply()
+    fun forgetApplied(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("child_applied_seqs").apply()
+    }
+
+    private fun appliedSequences(context: Context): List<Long> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("child_applied_seqs", "").orEmpty()
+            .split(',').mapNotNull { it.toLongOrNull() }
+
+    /**
+     * False when this very request was accepted before. Several children share one pairing, and each counts
+     * its own sequence, so a lower number does not mean a repeat. A request is valid for a day, as is this list.
+     */
+    fun acceptChildRequest(context: Context, req: SignedChildRequest, nowUtcMs: Long): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val accepted = prefs.getStringSet("accepted_requests", emptySet()).orEmpty()
+            .filter { nowUtcMs - (it.substringBefore(':').toLongOrNull() ?: 0L) <= REQUEST_LIFETIME_MS }
+        val entry = "${req.issuedAtUtc}:${req.signatureHex}"
+        if (entry in accepted) return false
+        prefs.edit().putStringSet("accepted_requests", (accepted + entry).toSet()).apply()
+        return true
     }
 
     fun isPairOfferConsumed(context: Context, offerKey: String): Boolean {
@@ -193,17 +231,18 @@ object ParentCommandEngine {
     }
 
     fun setPeerSecretBase32(context: Context, peerId: String, secretBase32: String?) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (secretBase32.isNullOrBlank()) {
-            prefs.edit().remove("peer_secret_$peerId").apply()
-        } else {
-            prefs.edit().putString("peer_secret_$peerId", secretBase32.trim().uppercase()).apply()
-        }
+        if (secretBase32.isNullOrBlank()) removePeerSecret(context, peerId)
+        else storeSecret(context, "peer_secret_$peerId", secretBase32)
     }
 
-    fun getPeerSecretBase32(context: Context, peerId: String): String? {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getString("peer_secret_$peerId", null) ?: getPairedSecretBase32(context)
+    fun getPeerSecretBase32(context: Context, peerId: String): String? =
+        readSecret(context, "peer_secret_$peerId") ?: getPairedSecretBase32(context)
+
+    private fun removePeerSecret(context: Context, peerId: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("peer_secret_$peerId")
+            .remove("peer_secret_${peerId}_enc")
+            .apply()
     }
 
     fun nextParentSequenceForPeer(context: Context, peerId: String): Long {
@@ -215,10 +254,15 @@ object ParentCommandEngine {
     }
 
     fun removePeerSecrets(context: Context, peerId: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove("peer_secret_$peerId")
-            .remove("peer_seq_$peerId")
-            .apply()
+        removePeerSecret(context, peerId)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("peer_seq_$peerId").apply()
+    }
+
+    /** A lasting setting may wait a day for the other phone. A pass or a lock is about right now. */
+    private fun defaultLifetimeMs(type: ParentCommandType): Long = when (type) {
+        ParentCommandType.SET_BUDGET, ParentCommandType.SET_HOLIDAY_GRACE, ParentCommandType.SET_ROLE_CHILD ->
+            24 * 60 * 60_000L
+        else -> 10 * 60_000L
     }
 
     fun signCommand(
@@ -228,7 +272,7 @@ object ParentCommandEngine {
         valueMinutes: Int,
         sequence: Long,
         issuedAtUtc: Long,
-        ttlMs: Long = 10 * 60_000L
+        ttlMs: Long = defaultLifetimeMs(type)
     ): SignedParentCommand {
         val safeRuleId = sanitizeRuleId(ruleId)
         val maxMin = if (type == ParentCommandType.START_GUEST_VISIT) 43_200 else 1440
@@ -301,6 +345,29 @@ object ParentCommandEngine {
         return signChildRequest(secretBytes, getPairId(context), minutes, reason, seq, nowUtcMs).toTokenString()
     }
 
+    fun signProtectionGap(secretBytes: ByteArray, pairId: String, gap: ProtectionGap): String {
+        val fields = "${sanitizeRuleId(pairId)}|${gap.fromUtc}|${gap.toUtc}"
+        return "$GAP_PREFIX$fields|${hmacSha256Hex(secretBytes, "GAP|$fields")}"
+    }
+
+    fun verifyProtectionGap(secretBytes: ByteArray, token: String): ProtectionGap? {
+        val fields = token.trim().removePrefix(GAP_PREFIX).substringBeforeLast('|')
+        val expected = hmacSha256Hex(secretBytes, "GAP|$fields")
+        if (!MessageDigest.isEqual(expected.toByteArray(), token.trim().substringAfterLast('|').toByteArray())) return null
+        val (_, from, to) = fields.split('|').takeIf { it.size == 3 } ?: return null
+        return ProtectionGap(from.toLongOrNull() ?: return null, to.toLongOrNull() ?: return null)
+    }
+
+    /** False when this gap, or a later one, was reported before. */
+    fun acceptProtectionGap(context: Context, gap: ProtectionGap): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (gap.toUtc <= prefs.getLong("last_gap_utc", 0L)) return false
+        prefs.edit().putLong("last_gap_utc", gap.toUtc).apply()
+        return true
+    }
+
+    const val GAP_PREFIX = "OMNI_GAP1|"
+
     fun signChildRequest(
         secretBytes: ByteArray,
         pairId: String,
@@ -330,7 +397,7 @@ object ParentCommandEngine {
         val seq = parts[4].toLongOrNull() ?: return null
         val issued = parts[5].toLongOrNull() ?: return null
         val sigHex = parts[6]
-        if (issued > nowUtcMs + MAX_FUTURE_SKEW_MS || nowUtcMs - issued > 24 * 3_600_000L) return null
+        if (issued > nowUtcMs + MAX_FUTURE_SKEW_MS || nowUtcMs - issued > REQUEST_LIFETIME_MS) return null
         val payload = "REQ|$pairId|$minutes|$reason|$seq|$issued"
         val expected = hmacSha256Hex(secretBytes, payload)
         if (!MessageDigest.isEqual(expected.toByteArray(), sigHex.toByteArray())) return null
@@ -408,61 +475,8 @@ object ParentCommandEngine {
         return SignedRestrictedApps(pairId, csv, issued, sigHex)
     }
 
-    fun saveLastChildStatus(context: Context, status: SignedChildStatus) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt("last_stat_used", status.usedMinutes)
-            .putInt("last_stat_budget", status.budgetMinutes)
-            .putBoolean("last_stat_locked", status.isLocked)
-            .putLong("last_stat_utc", status.issuedAtUtc)
-            .apply()
-    }
-
-    fun getLastChildStatusUtc(context: Context): Long =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_stat_utc", 0L)
-
-    fun getLastRestrictedAppsUtc(context: Context): Long =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_apps_utc", 0L)
-
-    fun saveLastRestrictedAppsUtc(context: Context, issuedAtUtc: Long) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putLong("last_apps_utc", issuedAtUtc)
-            .apply()
-    }
-
-    fun getPairedSecretForPeer(context: Context, peerId: String): String? {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val perPeer = if (peerId.isNotBlank()) prefs.getString("peer_secret_$peerId", null)?.takeIf { it.isNotBlank() } else null
-        return perPeer ?: getPairedSecretBase32(context)
-    }
-
-    fun getLastChildStatusSummary(context: Context): String? {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val ts = prefs.getLong("last_stat_utc", 0L)
-        if (ts <= 0L) return null
-        val used = prefs.getInt("last_stat_used", 0)
-        val budget = prefs.getInt("last_stat_budget", 60)
-        val locked = prefs.getBoolean("last_stat_locked", false)
-        return "${used}m / ${budget}m used • ${if (locked) "Resting" else "Active"}"
-    }
-
-    fun getLastChildStatusAgeMinutes(context: Context, nowUtcMs: Long): Long? {
-        val ts = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_stat_utc", 0L)
-        if (ts <= 0L) return null
-        return ((nowUtcMs - ts) / 60_000L).coerceAtLeast(0L)
-    }
-
-    fun saveLastRestrictedApps(context: Context, appsCsv: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("last_restricted_apps_csv", appsCsv)
-            .apply()
-    }
-
-    fun getLastRestrictedApps(context: Context): List<String> {
-        val csv = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString("last_restricted_apps_csv", null) ?: return emptyList()
-        if (csv == "None" || csv.isBlank()) return emptyList()
-        return csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-    }
+    fun getPairedSecretForPeer(context: Context, peerId: String): String? =
+        if (peerId.isBlank()) getPairedSecretBase32(context) else getPeerSecretBase32(context, ChildPhone.of(peerId).pairId)
 
     fun savePendingChildRequest(context: Context, req: SignedChildRequest) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -517,9 +531,8 @@ object ParentCommandEngine {
             sequence = nextParentSequence(context),
             issuedAtUtc = TrustedTimeClock.now().trustedUtcMs
         ).toTokenString()
-        P2pSyncQueue.enqueue(context, tok)
+        FamilyOutbox.send(context, tok)
         clearPendingChildRequest(context)
-        WifiP2pSyncManager.triggerImmediateFlush(context)
         return tok
     }
 
@@ -537,11 +550,15 @@ object ParentCommandEngine {
         val hashHex = sha256Hex("$saltHex:$cleaned")
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("local_parent_pin_hash", "$saltHex:$hashHex")
-            .putInt("local_pin_fails", 0)
-            .putLong("local_pin_lockout_until", 0L)
+            .clearPinLockout()
             .apply()
         return true
     }
+
+    private fun SharedPreferences.Editor.clearPinLockout() = this
+        .putInt("local_pin_fails", 0)
+        .putLong("local_pin_lockout_until", 0L)
+        .putLong("local_pin_lockout_until_elapsed", 0L)
 
     fun hasLocalParentPin(context: Context): Boolean {
         return !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -552,7 +569,8 @@ object ParentCommandEngine {
         context: Context,
         candidate: String,
         nowUtcMs: Long = TrustedTimeClock.now(context = context).trustedUtcMs,
-        nowElapsedMs: Long = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        nowElapsedMs: Long = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L),
+        countFailure: Boolean = true
     ): LocalPinCheckResult {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val lockoutUntil = prefs.getLong("local_pin_lockout_until", 0L)
@@ -578,12 +596,11 @@ object ParentCommandEngine {
         val actual = sha256Hex("${parts[0]}:${candidate.trim()}")
         if (MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))) {
             prefs.edit()
-                .putInt("local_pin_fails", 0)
-                .putLong("local_pin_lockout_until", 0L)
-                .putLong("local_pin_lockout_until_elapsed", 0L)
+                .clearPinLockout()
                 .commit()
             return LocalPinCheckResult(true, "Quick PIN accepted")
         }
+        if (!countFailure) return LocalPinCheckResult(false, "Invalid Quick PIN")
         val fails = prefs.getInt("local_pin_fails", 0) + 1
         val cooldownMs = when {
             fails >= 15 -> 2L * 3_600_000L
@@ -607,6 +624,13 @@ object ParentCommandEngine {
         return LocalPinCheckResult(false, msg, nextLockUntil)
     }
 
+    /** Any accepted code proves the owner is here, so earlier wrong PINs no longer matter. */
+    fun resetLocalPinFailures(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .clearPinLockout()
+            .apply()
+    }
+
     fun verifyLocalParentPin(context: Context, candidate: String): Boolean {
         return verifyLocalParentPinWithGuard(context, candidate).authorized
     }
@@ -614,58 +638,8 @@ object ParentCommandEngine {
     fun clearLocalParentPin(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove("local_parent_pin_hash")
-            .putInt("local_pin_fails", 0)
-            .putLong("local_pin_lockout_until", 0L)
+            .clearPinLockout()
             .apply()
-    }
-
-    fun getHolidayGraceMinutes(context: Context): Int {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getInt("holiday_grace_min", 0)
-            .coerceIn(0, 240)
-    }
-
-    fun setHolidayGraceMinutes(context: Context, minutes: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt("holiday_grace_min", minutes.coerceIn(0, 240))
-            .apply()
-    }
-
-    /**
-     * Allows the user on the paired phone to borrow up to 15m once per cycle from tomorrow's budget.
-     * Returns true if borrowed today; false if already borrowed in this cycle.
-     */
-    fun borrowFromTomorrow(
-        context: Context,
-        todayCycleKey: String,
-        tomorrowCycleKey: String,
-        minutes: Int = 15
-    ): Boolean {
-        if (todayCycleKey.isBlank() || tomorrowCycleKey.isBlank() || todayCycleKey == tomorrowCycleKey) {
-            return false
-        }
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.getString("borrowed_from_cycle", null) == todayCycleKey) return false
-        val safeMin = minutes.coerceIn(5, 30)
-        val todayAdj = (getCycleBudgetAdjustmentMinutes(context, todayCycleKey) + safeMin).coerceIn(-60, 60)
-        val tomorrowAdj = (getCycleBudgetAdjustmentMinutes(context, tomorrowCycleKey) - safeMin).coerceIn(-60, 60)
-        prefs.edit()
-            .putString("borrowed_from_cycle", todayCycleKey)
-            .putInt("adj_min_$todayCycleKey", todayAdj)
-            .putInt("adj_min_$tomorrowCycleKey", tomorrowAdj)
-            .apply()
-        return true
-    }
-
-    fun hasBorrowedToday(context: Context, todayCycleKey: String): Boolean {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString("borrowed_from_cycle", null) == todayCycleKey
-    }
-
-    fun getCycleBudgetAdjustmentMinutes(context: Context, cycleKey: String): Int {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getInt("adj_min_$cycleKey", 0)
-            .coerceIn(-60, 60)
     }
 
     /**
@@ -693,42 +667,6 @@ object ParentCommandEngine {
             .digest(input.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }
-
-    private fun getOrCreateKeystoreKey(): SecretKey? = runCatching {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
-            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-            gen.init(
-                KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build()
-            )
-            gen.generateKey()
-        }
-    }.getOrNull()
-
-    private fun encryptWithKeystore(plain: String): String? = runCatching {
-        val key = getOrCreateKeystoreKey() ?: return null
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-        val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
-        "$ivB64:$ctB64"
-    }.getOrNull()
-
-    private fun decryptFromKeystore(packed: String): String? = runCatching {
-        val (ivB64, ctB64) = packed.split(":", limit = 2)
-        val key = getOrCreateKeystoreKey() ?: return null
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)))
-        String(cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP)), Charsets.UTF_8)
-    }.getOrNull()
 
     private fun hmacSha256Hex(secret: ByteArray, payload: String): String {
         val mac = Mac.getInstance("HmacSHA256")

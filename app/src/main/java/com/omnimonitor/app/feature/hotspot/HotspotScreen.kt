@@ -82,7 +82,7 @@ fun HotspotScreen(
                     KeyValueRow(session.stateLabel, fmt.format(Date(session.startTimestampUtc)))
                     KeyValueRow("Source", "${session.detectionSource} (${(session.confidence * 100).toInt()}%)")
                     session.tetheringBytesDelta?.let { bytes ->
-                        KeyValueRow("Accounting Snapshot", FormatUtils.formatBytes(bytes))
+                        KeyValueRow(if (session.stateLabel == HotspotSessionEntity.ENDED) "Data used" else "24h total at that time", FormatUtils.formatBytes(bytes))
                     }
                 }
             }

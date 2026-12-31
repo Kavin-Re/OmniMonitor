@@ -16,17 +16,23 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.feature.lockout.BleP2pSyncManager
+import com.omnimonitor.app.feature.lockout.AccessibilityKeeper
+import com.omnimonitor.app.feature.lockout.DailyWrapUpNotifier
+import com.omnimonitor.app.feature.lockout.GameLaunchPromptManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.OwnerWindow
 import com.omnimonitor.app.feature.lockout.PackageChangeReceiver
+import com.omnimonitor.app.feature.lockout.SelfProtection
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
+import com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService
 import com.omnimonitor.app.feature.lockout.WifiP2pSyncManager
-import kotlinx.coroutines.CompletableDeferred
+import com.omnimonitor.app.feature.lockout.WindDownReminder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,20 +49,21 @@ class GuardMonitorService : Service() {
     private var screenInteractive = true
     @Volatile
     private var wasAccessibilityEnabled = false
-    @Volatile
-    private var wakeSignal = CompletableDeferred<Unit>()
     private val packageChangeReceiver = PackageChangeReceiver()
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
+                    GameLockoutCoordinator.onScreenOff()
                     SharedAppSessionManager.onScreenOff(applicationContext)
+                    GameLaunchPromptManager.onScreenOff()
+                    OwnerWindow.close()
                 }
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_USER_PRESENT -> {
                     screenInteractive = true
-                    wakeSignal.complete(Unit)
+                    wake()
                 }
             }
         }
@@ -66,7 +73,6 @@ class GuardMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        _isRunning.value = true
         runCatching {
             val screenFilter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
@@ -94,16 +100,28 @@ class GuardMonitorService : Service() {
             )
         }
         ensureChannel()
-        ServiceCompat.startForeground(
-            this,
-            NOTIF_ID,
-            buildNotification(),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            } else {
-                0
-            }
-        )
+        val inForeground = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildNotification(),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                } else {
+                    0
+                }
+            )
+        }.isSuccess
+        if (!inForeground) {
+            // Android recreated the service in the background and does not let it stay.
+            GuardServiceStarter.reportStopped(applicationContext)
+            stopSelf()
+            return
+        }
+        GuardServiceStarter.clearStoppedNotice(applicationContext)
+        _isRunning.value = true
+        com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.resumeIfEnabled(applicationContext)
+        serviceScope.launch { runCatching { SelfProtection.reconcile(applicationContext) } }
         startLoop()
     }
 
@@ -116,25 +134,25 @@ class GuardMonitorService : Service() {
                 }
             }
             ACTION_FLUSH_P2P -> {
-                serviceScope.launch {
-                    WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
-                    runCatching { BleP2pSyncManager(applicationContext).startSyncSession(lowLatency = true) }
-                    GameLockoutCoordinator.tickEnforcement(applicationContext)
-                }
+                serviceScope.launch { WifiP2pSyncManager.flushNow(applicationContext) }
+                serviceScope.launch { GameLockoutCoordinator.tickEnforcement(applicationContext) }
             }
         }
+        wake()
         return START_STICKY
     }
 
     private fun startLoop() {
         if (tickJob?.isActive != true) {
-            wasAccessibilityEnabled = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isServiceEnabled(applicationContext)
+            wasAccessibilityEnabled = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isWorking(applicationContext)
             tickJob = serviceScope.launch {
                 while (isActive) {
-                    val a11yNow = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isServiceEnabled(applicationContext)
-                    if (wasAccessibilityEnabled && !a11yNow &&
+                    val a11yNow = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isWorking(applicationContext)
+                    val turnedOnAgain = AccessibilityKeeper.restoreIfStopped(applicationContext)
+                    if (wasAccessibilityEnabled && !a11yNow && !turnedOnAgain &&
                         (com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext) ==
                             com.omnimonitor.app.feature.lockout.DeviceRole.CHILD_MANAGED ||
+                            SelfProtection.mustBlock(applicationContext) ||
                             GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty())
                     ) {
                         com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
@@ -150,11 +168,15 @@ class GuardMonitorService : Service() {
                     }
                     wasAccessibilityEnabled = a11yNow
                     runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
-                    if (screenInteractive) {
-                        delay(1_500L)
+                    runCatching { WindDownReminder.check(applicationContext) }
+                    runCatching { DailyWrapUpNotifier.check(applicationContext) }
+                    val pauseMs = if (screenInteractive) {
+                        GameLockoutCoordinator.nextTickDelayMs(applicationContext, UrlBarGamingWatcherService.instance != null)
+                    } else 30_000L
+                    if (pauseMs <= GameLockoutCoordinator.FAST_TICK_MS) {
+                        delay(pauseMs)
                     } else {
-                        if (wakeSignal.isCompleted) wakeSignal = CompletableDeferred()
-                        withTimeoutOrNull(30_000L) { wakeSignal.await() }
+                        withTimeoutOrNull(pauseMs) { wakeSignal.receive() }
                     }
                 }
             }
@@ -163,12 +185,7 @@ class GuardMonitorService : Service() {
             relayJob = serviceScope.launch {
                 while (isActive) {
                     if (com.omnimonitor.app.feature.lockout.RemoteRelayClient.isEnabled(applicationContext)) {
-                        runCatching {
-                            val tokens = com.omnimonitor.app.feature.lockout.RemoteRelayClient.pollTokens(applicationContext)
-                            tokens.forEach { tok ->
-                                GameLockoutCoordinator.applySignedParentCommand(applicationContext, tok)
-                            }
-                        }
+                        runCatching { com.omnimonitor.app.feature.lockout.FamilyInbox.syncWithRelay(applicationContext) }
                         delay(15_000L)
                     } else {
                         delay(60_000L)
@@ -225,6 +242,13 @@ class GuardMonitorService : Service() {
         const val ACTION_END_ADULT_SESSION = "com.omniguard.app.ACTION_END_ADULT_SESSION"
         private const val CHANNEL_ID = "omniguard_monitor"
         private const val NOTIF_ID = 4101
+        private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+
+        /** Ends the pause between two ticks early, for example because another app was opened. */
+        fun wake() {
+            wakeSignal.trySend(Unit)
+        }
+
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
     }
