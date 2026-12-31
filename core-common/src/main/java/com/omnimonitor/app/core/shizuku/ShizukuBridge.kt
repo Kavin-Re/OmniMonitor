@@ -61,26 +61,9 @@ object ShizukuBridge {
         }
     }
 
+    /** The lines the command printed, or null when it did not run to its end. */
     fun runCommand(cmd: Array<String>): List<String>? {
-        var process: Process? = null
-        return try {
-            if (!Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                return null
-            }
-            val method = Shizuku::class.java.getDeclaredMethod(
-                "newProcess",
-                Array<String>::class.java,
-                Array<String>::class.java,
-                String::class.java
-            )
-            method.isAccessible = true
-            process = method.invoke(null, cmd, null, null) as Process
-            val result = BoundedProcess.await(process!!)
-            if (result.timedOut) null else result.stdout.lines().dropLastWhile { it.isEmpty() }
-        } catch (_: Exception) {
-            null
-        } finally {
-            runCatching { process?.destroy() }
-        }
+        val result = PrivilegedRunner.shizuku(*cmd)
+        return if (result.exitCode < 0) null else result.stdout.lines().dropLastWhile { it.isEmpty() }
     }
 }

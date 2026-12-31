@@ -1,7 +1,8 @@
 package com.omniguard.app
 
 import android.content.Context
-import com.omnimonitor.app.core.shizuku.BoundedProcess
+import com.omnimonitor.app.core.shizuku.PrivilegedResult
+import com.omnimonitor.app.core.shizuku.PrivilegedRunner
 import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import com.omnimonitor.app.core.shizuku.ShizukuShellExecutor
 import java.io.File
@@ -43,16 +44,9 @@ object RootShellExecutor : ShellCommandExecutor {
     }
 
     override fun run(command: String): Pair<Int, String> {
-        var process: Process? = null
-        return runCatching {
-            process = ProcessBuilder("su", "-c", command).start()
-            val result = BoundedProcess.await(process!!)
-            if (result.timedOut) -1 to "Root command timed out" else result.exitCode to result.combined
-        }.getOrElse {
-            -1 to (it.message ?: "Root execution failed")
-        }.also {
-            runCatching { process?.destroy() }
-        }
+        val result = PrivilegedRunner.root(command)
+        if (result.status == PrivilegedResult.Status.TIMED_OUT) return -1 to "Root command timed out"
+        return result.exitCode to result.combined
     }
 
     /**
@@ -61,22 +55,27 @@ object RootShellExecutor : ShellCommandExecutor {
      */
     fun bootstrapSharedPhonePermissions(context: Context): String {
         if (!isRootAvailable()) return "Root (su) not available."
-        val pkg = context.packageName
-        run("appops set $pkg GET_USAGE_STATS allow")
-        run("appops set $pkg SYSTEM_ALERT_WINDOW allow")
-        val a11yComp = "$pkg/com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService"
-        val safeCompRegex = Regex("^[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+$")
-        val (_, currentRaw) = run("settings get secure enabled_accessibility_services")
-        val safeExisting = currentRaw.trim()
-            .takeIf { it != "null" && it.isNotBlank() }
-            ?.split(":")
-            ?.map { it.trim() }
-            ?.filter { safeCompRegex.matches(it) }
-            ?: emptyList()
-        val updatedList = (safeExisting + a11yComp).distinct()
-        val updated = updatedList.joinToString(":")
-        run("settings put secure enabled_accessibility_services '$updated'")
-        run("settings put secure accessibility_enabled 1")
+        return bootstrapSharedPhonePermissions(context.packageName, PrivilegedRunner::root)
+    }
+
+    /** Stops at the first command that fails. The list of services is written only after it was read in full. */
+    internal fun bootstrapSharedPhonePermissions(pkg: String, run: (String) -> PrivilegedResult): String {
+        if (!run("appops set $pkg GET_USAGE_STATS allow").ok) return "Root could not grant Usage Access. Setup stopped."
+        if (!run("appops set $pkg SYSTEM_ALERT_WINDOW allow").ok) return "Root could not grant the overlay. Setup stopped."
+        val watcher = "$pkg/com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService"
+        val component = Regex("^[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+$")
+        val read = run("settings get secure enabled_accessibility_services")
+        val existing = read.stdout.trim().takeIf { it != "null" }.orEmpty()
+            .split(":").map { it.trim() }.filter { it.isNotEmpty() }
+        if (!read.ok || !existing.all { component.matches(it) }) {
+            return "Root could not read the accessibility services. They were left unchanged."
+        }
+        val updated = (existing + watcher).distinct().joinToString(":")
+        if (!run("settings put secure enabled_accessibility_services '$updated'").ok ||
+            !run("settings put secure accessibility_enabled 1").ok
+        ) {
+            return "Root could not turn on the Accessibility watcher."
+        }
         return "Root permissions & Accessibility watcher enabled."
     }
 }

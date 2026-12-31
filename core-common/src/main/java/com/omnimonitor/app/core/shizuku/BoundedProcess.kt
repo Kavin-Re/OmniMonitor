@@ -3,9 +3,7 @@ package com.omnimonitor.app.core.shizuku
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
-data class ProcessResult(val exitCode: Int, val stdout: String, val stderr: String, val timedOut: Boolean) {
-    val combined: String get() = (stdout + if (stderr.isNotEmpty()) "\n$stderr" else "").trim()
-}
+data class ProcessResult(val exitCode: Int, val stdout: String, val stderr: String, val timedOut: Boolean)
 
 /**
  * Runs a started process to its end without the two classic hangs: a child blocked on a full output pipe, and a
@@ -13,13 +11,13 @@ data class ProcessResult(val exitCode: Int, val stdout: String, val stderr: Stri
  */
 object BoundedProcess {
     const val DEFAULT_TIMEOUT_MS = 8_000L
-    private const val MAX_CHARS = 4 * 1024 * 1024
+    const val MAX_CHARS = 4 * 1024 * 1024
 
-    fun await(process: Process, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ProcessResult {
+    fun await(process: Process, timeoutMs: Long = DEFAULT_TIMEOUT_MS, maxChars: Int = MAX_CHARS): ProcessResult {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         runCatching { process.outputStream.close() }
-        val out = Drain(process.inputStream)
-        val err = Drain(process.errorStream)
+        val out = Drain(process.inputStream, maxChars)
+        val err = Drain(process.errorStream, maxChars)
         val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
         if (!finished) runCatching { process.destroyForcibly() }
         // A grandchild can keep the pipe open after the process ends, so the join is bounded too.
@@ -31,7 +29,7 @@ object BoundedProcess {
         return ProcessResult(exit, outText, errText, timedOut = !finished)
     }
 
-    private class Drain(private val stream: InputStream) {
+    private class Drain(private val stream: InputStream, private val maxChars: Int) {
         private val text = StringBuilder()
         private val thread = Thread {
             runCatching {
@@ -41,7 +39,7 @@ object BoundedProcess {
                     val n = reader.read(buffer)
                     if (n < 0) break
                     // Keep reading past the cap so the child never blocks; only the text is dropped.
-                    synchronized(text) { if (text.length < MAX_CHARS) text.append(buffer, 0, n) }
+                    synchronized(text) { text.append(buffer, 0, minOf(n, maxChars - text.length)) }
                 }
             }
         }.apply { isDaemon = true; start() }
