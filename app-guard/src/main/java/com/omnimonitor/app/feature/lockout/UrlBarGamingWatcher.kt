@@ -607,7 +607,9 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private fun scanNodeForUrl(pkg: String, node: AccessibilityNodeInfo, depth: Int = 0): Boolean {
         if (depth > 18) return false
         val viewId = node.viewIdResourceName.orEmpty().lowercase()
-        if (ADDRESS_BAR_IDS.any { it in viewId }) {
+        if (ADDRESS_BAR_IDS.any { it in viewId } &&
+            (!node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())
+        ) {
             if (!node.isFocused) onAddressText(pkg, node.text, node.contentDescription)
             return true
         }
