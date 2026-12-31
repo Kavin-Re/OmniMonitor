@@ -2,16 +2,8 @@ package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
-import java.security.KeyStore
 import java.security.MessageDigest
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.Mac
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 enum class DeviceRole {
@@ -123,27 +115,41 @@ object ParentCommandEngine {
             .edit().putString("pair_id", sanitizeRuleId(pairId)).apply()
     }
 
-    fun getPairedSecretBase32(context: Context): String? {
+    fun getPairedSecretBase32(context: Context): String? = readSecret(context, "paired_secret_b32")
+
+    fun setPairedSecretBase32(context: Context, secretBase32: String) = storeSecret(context, "paired_secret_b32", secretBase32)
+
+    /** Secrets written before they were wrapped are plain text. The first read wraps them. */
+    private fun readSecret(context: Context, key: String): String? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val wrapped = prefs.getString("paired_secret_b32_enc", null)
-        if (wrapped != null) {
-            decryptFromKeystore(wrapped)?.let { return it }
-        }
-        return prefs.getString("paired_secret_b32", null)
+        prefs.getString("${key}_enc", null)?.let(::unwrap)?.let { return it }
+        val plain = prefs.getString(key, null)?.takeIf { it.isNotBlank() } ?: return null
+        storeSecret(context, key, plain)
+        return plain
     }
 
-    fun setPairedSecretBase32(context: Context, secretBase32: String) {
+    /** Falls back to plain text on phones whose Keystore does not work, so that pairing still works there. */
+    private fun storeSecret(context: Context, key: String, secretBase32: String) {
         val cleaned = secretBase32.trim().uppercase()
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        val encrypted = encryptWithKeystore(cleaned)
-        if (encrypted != null) {
-            prefs.putString("paired_secret_b32_enc", encrypted)
-            prefs.remove("paired_secret_b32")
+        val wrapped = wrap(cleaned)
+        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (wrapped != null) {
+            edit.putString("${key}_enc", wrapped).remove(key)
         } else {
-            prefs.putString("paired_secret_b32", cleaned)
+            edit.putString(key, cleaned).remove("${key}_enc")
         }
-        prefs.apply()
+        edit.apply()
     }
+
+    private fun wrap(plain: String): String? = runCatching {
+        val (encrypted, iv) = TotpEngine.wrapSecretWithKeystore(plain.toByteArray(Charsets.UTF_8), KEY_ALIAS)
+        "$iv:$encrypted"
+    }.getOrNull()
+
+    private fun unwrap(packed: String): String? = runCatching {
+        val (iv, encrypted) = packed.split(":", limit = 2)
+        String(TotpEngine.unwrapSecretWithKeystore(encrypted, iv, KEY_ALIAS), Charsets.UTF_8)
+    }.getOrNull()
 
     fun nextParentSequence(context: Context): Long {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -210,17 +216,18 @@ object ParentCommandEngine {
     }
 
     fun setPeerSecretBase32(context: Context, peerId: String, secretBase32: String?) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (secretBase32.isNullOrBlank()) {
-            prefs.edit().remove("peer_secret_$peerId").apply()
-        } else {
-            prefs.edit().putString("peer_secret_$peerId", secretBase32.trim().uppercase()).apply()
-        }
+        if (secretBase32.isNullOrBlank()) removePeerSecret(context, peerId)
+        else storeSecret(context, "peer_secret_$peerId", secretBase32)
     }
 
-    fun getPeerSecretBase32(context: Context, peerId: String): String? {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getString("peer_secret_$peerId", null) ?: getPairedSecretBase32(context)
+    fun getPeerSecretBase32(context: Context, peerId: String): String? =
+        readSecret(context, "peer_secret_$peerId") ?: getPairedSecretBase32(context)
+
+    private fun removePeerSecret(context: Context, peerId: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("peer_secret_$peerId")
+            .remove("peer_secret_${peerId}_enc")
+            .apply()
     }
 
     fun nextParentSequenceForPeer(context: Context, peerId: String): Long {
@@ -232,10 +239,8 @@ object ParentCommandEngine {
     }
 
     fun removePeerSecrets(context: Context, peerId: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove("peer_secret_$peerId")
-            .remove("peer_seq_$peerId")
-            .apply()
+        removePeerSecret(context, peerId)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("peer_seq_$peerId").apply()
     }
 
     /** A lasting setting may wait a day for the other phone. A pass or a lock is about right now. */
@@ -476,11 +481,8 @@ object ParentCommandEngine {
             .apply()
     }
 
-    fun getPairedSecretForPeer(context: Context, peerId: String): String? {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val perPeer = if (peerId.isNotBlank()) prefs.getString("peer_secret_$peerId", null)?.takeIf { it.isNotBlank() } else null
-        return perPeer ?: getPairedSecretBase32(context)
-    }
+    fun getPairedSecretForPeer(context: Context, peerId: String): String? =
+        if (peerId.isBlank()) getPairedSecretBase32(context) else getPeerSecretBase32(context, peerId)
 
     fun getLastChildStatusSummary(context: Context): String? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -700,42 +702,6 @@ object ParentCommandEngine {
             .digest(input.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }
-
-    private fun getOrCreateKeystoreKey(): SecretKey? = runCatching {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
-            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-            gen.init(
-                KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build()
-            )
-            gen.generateKey()
-        }
-    }.getOrNull()
-
-    private fun encryptWithKeystore(plain: String): String? = runCatching {
-        val key = getOrCreateKeystoreKey() ?: return null
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-        val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
-        "$ivB64:$ctB64"
-    }.getOrNull()
-
-    private fun decryptFromKeystore(packed: String): String? = runCatching {
-        val (ivB64, ctB64) = packed.split(":", limit = 2)
-        val key = getOrCreateKeystoreKey() ?: return null
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)))
-        String(cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP)), Charsets.UTF_8)
-    }.getOrNull()
 
     private fun hmacSha256Hex(secret: ByteArray, payload: String): String {
         val mac = Mac.getInstance("HmacSHA256")

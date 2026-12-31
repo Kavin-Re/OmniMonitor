@@ -212,12 +212,14 @@ object TotpEngine {
         return Base64.encodeToString(encrypted, Base64.NO_WRAP) to Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
     }
 
-    fun unwrapSecretWithKeystore(config: TotpConfigEntity): ByteArray {
-        val key = getOrCreateKeystoreAesKey(config.keystoreAlias)
+    fun unwrapSecretWithKeystore(config: TotpConfigEntity): ByteArray =
+        unwrapSecretWithKeystore(config.encryptedSecretBase64, config.ivBase64, config.keystoreAlias)
+
+    fun unwrapSecretWithKeystore(encryptedBase64: String, ivBase64: String, alias: String): ByteArray {
+        val key = getOrCreateKeystoreAesKey(alias)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        val iv = Base64.decode(config.ivBase64, Base64.NO_WRAP)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        return cipher.doFinal(Base64.decode(config.encryptedSecretBase64, Base64.NO_WRAP))
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.decode(ivBase64, Base64.NO_WRAP)))
+        return cipher.doFinal(Base64.decode(encryptedBase64, Base64.NO_WRAP))
     }
 
     private fun getOrCreateKeystoreAesKey(alias: String): SecretKey {
