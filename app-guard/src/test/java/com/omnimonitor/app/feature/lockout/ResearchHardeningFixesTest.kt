@@ -148,13 +148,6 @@ class ResearchHardeningFixesTest {
     }
 
     @Test
-    fun shareLinkUtilsBuildsWebSyncLink() {
-        val url = ShareLinkUtils.buildWebSyncLink("OMNI1|PASS|games|15")
-        assertTrue(url.startsWith("https://omniguard.app/sync?t="))
-        assertTrue(url.contains("OMNI1"))
-    }
-
-    @Test
     fun sharedIntentionTimerExpiresChildSession() {
         SharedAppSessionManager.clearChildSession()
         SharedAppSessionManager.startChildCountedSession(

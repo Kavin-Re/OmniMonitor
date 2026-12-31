@@ -1497,11 +1497,10 @@ fun LockoutRoute(
                                             scope.launch {
                                                 val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, ruleUsage.values.mapNotNull { it.today }, events)
                                                 val outFile = withContext(Dispatchers.IO) {
-                                                    java.io.File(context.filesDir, "omnimonitor_digest_${System.currentTimeMillis()}.csv").apply {
-                                                        writeText(csv)
-                                                    }
+                                                    ShareLinkUtils.shareCsv(
+                                                        context, "OmniMonitor Digest", "omnimonitor_digest_${System.currentTimeMillis()}.csv", csv
+                                                    )
                                                 }
-                                                ShareLinkUtils.shareTokenLink(context, "OmniMonitor Digest (${outFile.name})", csv.take(2000))
                                                 statusMessage = "Saved Digest CSV (${csv.lines().size - 1} rows) to ${outFile.name}."
                                             }
                                         }
