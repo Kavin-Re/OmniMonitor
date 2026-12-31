@@ -42,7 +42,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -193,10 +192,10 @@ class LockedAppActivity : ComponentActivity() {
                 // Locks that come from no rule, such as protected settings pages, carry no rule id.
                 val explained = intentState?.hasExtra(EXTRA_RULE_ID) == true && !isMindfulPause &&
                     (!isSharedChooser || sharedZeroBudget)
-                val explanation by produceState<Pair<LockExplanation, String>?>(null, intentState) {
-                    value = null
+                var explanation by remember(intentState) { mutableStateOf<Pair<LockExplanation, String>?>(null) }
+                LaunchedEffect(intentState) {
                     if (explained) {
-                        value = withContext(Dispatchers.IO) {
+                        explanation = withContext(Dispatchers.IO) {
                             val nowUtc = TrustedTimeClock.now(context = applicationContext).trustedUtcMs
                             LockExplanation.load(applicationContext, ruleId, nowUtc)?.let { it to it.opensAgain(nowUtc) }
                         }
