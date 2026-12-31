@@ -51,6 +51,7 @@ internal sealed interface TunnelPlan {
         fun of(config: FirewallConfig, ownPackage: String, isInstalled: (String) -> Boolean): TunnelPlan {
             val blocked = config.blockedPackages.filter { it != ownPackage && isInstalled(it) }.toSet()
             return when {
+                !config.enabled -> Off // Switched off while this start was still waiting.
                 blocked.isNotEmpty() -> BlockApps(blocked)
                 config.dnsSinkholeMode -> DnsOnly
                 else -> Off

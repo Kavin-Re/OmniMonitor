@@ -2,6 +2,21 @@ package com.omnimonitor.app.telemetry.firewall
 
 import java.nio.ByteBuffer
 
+/** What happens to a packet from the tunnel. */
+internal enum class DnsVerdict {
+    REFUSE, FORWARD, DROP;
+
+    companion object {
+        /** [dropAll] is set while apps are blocked. The tunnel then carries only their traffic, and nothing leaves it. */
+        fun of(log: FirewallPacketLog, blockTrackers: Boolean, dropAll: Boolean): DnsVerdict = when {
+            log.protocol != "UDP" || log.destPort != 53 -> DROP
+            log.isGamingDomainMatch || (log.isTrackerMatch && blockTrackers) -> REFUSE
+            dropAll -> DROP
+            else -> FORWARD
+        }
+    }
+}
+
 /** Reads the packets that arrive on the tunnel, and wraps DNS answers into packets for the way back. */
 internal object DnsPackets {
     /** [isBlocked] decides about the queried name. */

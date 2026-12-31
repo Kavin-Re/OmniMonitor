@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,8 +37,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class FirewallPacketLog(
@@ -67,12 +66,8 @@ data class FirewallState(
  * for blocked names itself and passes the others on.
  */
 class LocalFirewallVpnService : VpnService() {
-    private var tunInterface: ParcelFileDescriptor? = null
-    private var wakePipeRead: FileDescriptor? = null
-    private var wakePipeWrite: FileDescriptor? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val tunnelLock = Mutex()
-    private var readerJob: Job? = null
+    private val reader = TunnelReader(scope)
     private var watchJob: Job? = null
     private val forwarder = DnsForwarder(
         scope = scope,
@@ -143,8 +138,7 @@ class LocalFirewallVpnService : VpnService() {
         }
     }
 
-    private suspend fun rebuildTunnel() = tunnelLock.withLock {
-        closeTunnel()
+    private suspend fun rebuildTunnel() = reader.replace {
         val plan = TunnelPlan.of(config(this), packageName, ::isInstalled)
         val tun = when (plan) {
             TunnelPlan.Off -> null
@@ -161,14 +155,10 @@ class LocalFirewallVpnService : VpnService() {
             // Nothing to do, or the VPN permission went to another app.
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
-            return@withLock
+            null
+        } else {
+            VpnSession(tun, dropAll = plan is TunnelPlan.BlockApps)
         }
-        tunInterface = tun
-        val pipe = runCatching { Os.pipe() }.getOrNull()
-        wakePipeRead = pipe?.getOrNull(0)
-        wakePipeWrite = pipe?.getOrNull(1)
-        val wake = wakePipeRead
-        readerJob = scope.launch { readPackets(tun, wake, dropAll = plan is TunnelPlan.BlockApps) }
     }
 
     private fun newBuilder(plan: TunnelPlan): Builder? {
@@ -199,74 +189,86 @@ class LocalFirewallVpnService : VpnService() {
         false
     }
 
-    /** Wakes the reader and waits for it, so it can never read from a descriptor number that was used again. */
-    private suspend fun closeTunnel() {
-        val reader = readerJob
-        readerJob = null
-        reader?.cancel()
-        wakePipeWrite?.let { w -> runCatching { Os.write(w, byteArrayOf(1), 0, 1) } }
-        if (reader != null) withTimeoutOrNull(1_000L) { reader.join() }
-        wakePipeWrite?.let { runCatching { Os.close(it) } }
-        wakePipeRead?.let { runCatching { Os.close(it) } }
-        wakePipeWrite = null
-        wakePipeRead = null
-        runCatching { tunInterface?.close() }
-        tunInterface = null
-        forwarder.clearCache()
-    }
-
     private fun stopFirewall() {
-        runBlocking { withTimeoutOrNull(2_000L) { tunnelLock.withLock { closeTunnel() } } }
+        runBlocking { withTimeoutOrNull(2_000L) { reader.stop() } }
         _state.update { it.copy(isActive = false) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    private suspend fun readPackets(tun: ParcelFileDescriptor, wakeRead: FileDescriptor?, dropAll: Boolean) {
-        val job = kotlinx.coroutines.currentCoroutineContext()
-        val input = FileInputStream(tun.fileDescriptor)
-        val output = FileOutputStream(tun.fileDescriptor)
-        val buffer = ByteArray(32767)
-        fun send(packet: ByteArray) {
-            // An answer can arrive after the tunnel was replaced. The write then fails, which is fine.
-            if (tunInterface === tun) synchronized(output) { runCatching { output.write(packet) } }
+    private inner class VpnSession(private val tun: ParcelFileDescriptor, private val dropAll: Boolean) : TunnelSession {
+        private val pipe = runCatching { Os.pipe() }.getOrNull()
+        private val wakeRead: FileDescriptor? = pipe?.getOrNull(0)
+        private val wakeWrite: FileDescriptor? = pipe?.getOrNull(1)
+        private val output = FileOutputStream(tun.fileDescriptor)
+        private var closed = false
+
+        override fun wake() {
+            wakeWrite?.let { w -> runCatching { Os.write(w, byteArrayOf(1), 0, 1) } }
         }
-        while (job.isActive) {
-            if (wakeRead != null) {
-                val pfdTun = StructPollfd().apply {
-                    fd = tun.fileDescriptor
-                    events = OsConstants.POLLIN.toShort()
+
+        override fun close() {
+            synchronized(output) {
+                closed = true
+                runCatching { tun.close() }
+            }
+            wakeWrite?.let { runCatching { Os.close(it) } }
+            wakeRead?.let { runCatching { Os.close(it) } }
+            forwarder.clearCache()
+        }
+
+        /** An answer can arrive after the tunnel was replaced. It is dropped then. */
+        private fun send(packet: ByteArray) {
+            synchronized(output) { if (!closed) runCatching { output.write(packet) } }
+        }
+
+        override suspend fun read() {
+            val job = currentCoroutineContext()
+            val input = FileInputStream(tun.fileDescriptor)
+            val buffer = ByteArray(32767)
+            while (job.isActive) {
+                if (wakeRead != null) {
+                    val pfdTun = StructPollfd().apply {
+                        fd = tun.fileDescriptor
+                        events = OsConstants.POLLIN.toShort()
+                    }
+                    val pfdWake = StructPollfd().apply {
+                        fd = wakeRead
+                        events = OsConstants.POLLIN.toShort()
+                    }
+                    val ready = runCatching { Os.poll(arrayOf(pfdTun, pfdWake), -1) }.getOrDefault(-1)
+                    if (ready <= 0 || (pfdWake.revents.toInt() and (OsConstants.POLLIN or OsConstants.POLLHUP)) != 0) {
+                        break
+                    }
                 }
-                val pfdWake = StructPollfd().apply {
-                    fd = wakeRead
-                    events = OsConstants.POLLIN.toShort()
-                }
-                val ready = runCatching { Os.poll(arrayOf(pfdTun, pfdWake), -1) }.getOrDefault(-1)
-                if (ready <= 0 || (pfdWake.revents.toInt() and (OsConstants.POLLIN or OsConstants.POLLHUP)) != 0) {
+                val len = try {
+                    input.read(buffer)
+                } catch (_: Exception) {
                     break
                 }
+                if (len > 0) handle(buffer, len)
             }
-            val len = try {
-                input.read(buffer)
-            } catch (_: Exception) {
-                break
-            }
-            if (len <= 0) continue
-            val log = DnsPackets.parse(buffer, len, ::isBlockedName) ?: continue
-            val tracker = log.isTrackerMatch && config(this).blockTrackers
-            if (log.protocol == "UDP" && log.destPort == 53) {
-                if (log.isGamingDomainMatch || tracker) {
+        }
+
+        private fun handle(buffer: ByteArray, len: Int) {
+            val log = DnsPackets.parse(buffer, len, ::isBlockedName) ?: return
+            val blockTrackers = config(this@LocalFirewallVpnService).blockTrackers
+            when (DnsVerdict.of(log, blockTrackers, dropAll)) {
+                DnsVerdict.REFUSE -> {
                     DnsPackets.nxdomain(buffer, len)?.let(::send)
                     log.dnsQuery?.let { name -> if (log.isGamingDomainMatch) DnsDomainRuleRegistry.onNameBlocked?.invoke(name) }
-                } else if (!dropAll) {
+                }
+                DnsVerdict.FORWARD -> {
                     val request = buffer.copyOf(len)
                     DnsPackets.dnsPayload(request, len)?.let { query ->
                         forwarder.forward(query) { answer -> send(DnsPackets.answer(request, answer)) }
                     }
                 }
+                DnsVerdict.DROP -> Unit
             }
             _state.update { s ->
-                s.copy(recentLogs = (listOf(log.copy(isTrackerMatch = tracker)) + s.recentLogs).take(100))
+                val shown = log.copy(isTrackerMatch = log.isTrackerMatch && blockTrackers)
+                s.copy(recentLogs = (listOf(shown) + s.recentLogs).take(100))
             }
         }
     }
