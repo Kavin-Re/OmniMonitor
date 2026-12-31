@@ -1041,3 +1041,11 @@ PENDING DEVICE VERIFY:
 - **UX Fix:** Pinned the `Game Lockout & Focus` header and `SegmentedPillTabs` (`Overview | Apps | Rules | Guard`) above the `LazyColumn` in `LockoutScreen.kt` so tabs stay reachable while scrolled.
 - **Magisk/KernelSU Priv-App Build:** Added `magisk-omniguard/*.zip` and `magisk-omniguard/system/priv-app/` to `.gitignore`, and built `magisk-omniguard/omniguard-magisk.zip` (18 MB) via `magisk-omniguard/build_magisk_zip.sh sharedPhone`.
 - **Verification:** `./gradlew :app-guard:testSharedPhoneDebugUnitTest :app-guard:testFamilyDebugUnitTest :app-guard:lintSharedPhoneDebug :app-guard:assembleFamilyDebug --no-daemon` (`BUILD SUCCESSFUL`, 120 actionable tasks). `adb devices -l` currently shows no attached devices (`PENDING DEVICE VERIFY` for `ZA222KLZL3` / `RZ8T30YGA8Z` on the pinned-tab build & Magisk zip).
+
+### 149. `:app-guard` Self-Protection With and Without Device Owner
+- **Page guard (`SelfProtectionPolicy`, `UrlBarGamingWatcherService`):** With protection on, OmniGuard's own uninstall dialog, App info, device admin, accessibility and special access pages, the accessibility shortcut chooser, Developer options and the safe mode dialog open only after the owner's PIN or code. Labels are read from the system apps in the phone's language. Other apps' pages and OmniGuard updates stay open, so P2-18 still holds for adults.
+- **Owner check (`OwnerPageScreen`, `OwnerWindow`):** A right code opens the page for 2 minutes or until the owner leaves, and grants no app time.
+- **Device admin (`OmniDeviceAdminReceiver`, `SelfProtectionCard`):** The app can ask for device admin now. A deactivation without the owner is interrupted inside the two seconds that Settings waits.
+- **Device Owner (`DeviceOwnerEnforcer`, `DeviceOwnerPreflight`):** Hardening starts by itself after `dpm set-device-owner`. Each rule is applied on its own. Giving up Device Owner first unsuspends every app, because Android does not. `sharedPhone` never blocks the factory reset or USB debugging.
+- **Lockout safety (`SelfProtection.reconcile`):** Protection ends when no PIN or code is left.
+- **Not covered without Device Owner:** ADB, safe mode started with the hardware keys, and a factory reset from recovery. `PENDING DEVICE VERIFY` on the Moto G34.
