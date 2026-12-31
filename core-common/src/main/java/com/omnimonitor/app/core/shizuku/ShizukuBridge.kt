@@ -3,7 +3,6 @@ package com.omnimonitor.app.core.shizuku
 import android.content.Context
 import android.content.pm.PackageManager
 import rikka.shizuku.Shizuku
-import java.util.concurrent.TimeUnit
 
 data class ShizukuStatus(
     val isInstalled: Boolean = false,
@@ -76,12 +75,8 @@ object ShizukuBridge {
             )
             method.isAccessible = true
             process = method.invoke(null, cmd, null, null) as Process
-            val proc = process!!
-            if (!proc.waitFor(8, TimeUnit.SECONDS)) {
-                proc.destroyForcibly()
-                return null
-            }
-            proc.inputStream.bufferedReader().use { it.readLines() }
+            val result = BoundedProcess.await(process!!)
+            if (result.timedOut) null else result.stdout.lines().dropLastWhile { it.isEmpty() }
         } catch (_: Exception) {
             null
         } finally {

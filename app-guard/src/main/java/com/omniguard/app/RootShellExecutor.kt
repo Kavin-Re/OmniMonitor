@@ -1,10 +1,10 @@
 package com.omniguard.app
 
 import android.content.Context
+import com.omnimonitor.app.core.shizuku.BoundedProcess
 import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import com.omnimonitor.app.core.shizuku.ShizukuShellExecutor
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /**
  * Root (`su -c`) executor for :app-guard on rooted devices (Magisk / KernelSU).
@@ -46,15 +46,8 @@ object RootShellExecutor : ShellCommandExecutor {
         var process: Process? = null
         return runCatching {
             process = ProcessBuilder("su", "-c", command).start()
-            val proc = process!!
-            val finished = proc.waitFor(8, TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                return -1 to "Root command timed out"
-            }
-            val out = proc.inputStream.bufferedReader().use { it.readText() }
-            val err = proc.errorStream.bufferedReader().use { it.readText() }
-            proc.exitValue() to (out + err).trim()
+            val result = BoundedProcess.await(process!!)
+            if (result.timedOut) -1 to "Root command timed out" else result.exitCode to result.combined
         }.getOrElse {
             -1 to (it.message ?: "Root execution failed")
         }.also {
