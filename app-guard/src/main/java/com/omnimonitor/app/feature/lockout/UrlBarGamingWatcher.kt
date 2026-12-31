@@ -220,6 +220,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
     private var lastTamperLogMs: Long = 0L
+    private val windowClassByPackage = mutableMapOf<String, String>()
+    private val destructiveTermsCache = mutableMapOf<String, Set<String>>()
     private var lastInterceptedPkg: String? = null
     private var lastInterceptedAtMs: Long = 0L
     private var lastShortsBackAtMs: Long = 0L
@@ -275,24 +277,37 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             ParentCommandEngine.getRole(applicationContext),
             DeviceOwnerEnforcer.isDeviceOwner(applicationContext)
         )
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg in watchedSystemPkgs) {
+            // Content-changed events carry the class of a view, so only window changes update this.
+            windowClassByPackage[pkg] = event.className?.toString().orEmpty()
+        }
         val watchedVisible = (UrlBarGamingWatcher.interactiveWindowPackages + pkg).filter { it in watchedSystemPkgs }
         if (watchedVisible.isNotEmpty() &&
             (isChildDevice || GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty())
         ) {
             val sb = StringBuilder(event.text.joinToString(" "))
-            rootInActiveWindow?.let { collectWindowText(it, sb, depth = 0, limit = 60) }
+            val viewIds = mutableSetOf<String>()
+            rootInActiveWindow?.let { collectWindowText(it, sb, viewIds, depth = 0, limit = 60) }
             runCatching {
                 windows?.forEach { win ->
                     win?.root?.let { winRoot ->
                         val winPkg = winRoot.packageName?.toString()
                         if (winPkg == null || winPkg in watchedVisible) {
-                            collectWindowText(winRoot, sb, depth = 0, limit = 60)
+                            collectWindowText(winRoot, sb, viewIds, depth = 0, limit = 60)
                         }
                     }
                 }
             }
             val text = sb.toString()
-            val matchedPkg = watchedVisible.firstOrNull { ChildModePolicy.isSensitiveSettingsPage(it, text) }
+            val matchedPkg = watchedVisible.firstOrNull {
+                ChildModePolicy.isSensitiveSettingsPage(
+                    packageName = it,
+                    windowText = text,
+                    activityClass = windowClassByPackage[it],
+                    viewIds = viewIds,
+                    localizedDestructiveTerms = localizedDestructiveTerms(it)
+                )
+            }
             if (matchedPkg != null) {
                 val now = System.currentTimeMillis()
                 if (now - lastTamperLogMs > 60_000L) {
@@ -349,6 +364,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                     android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, pkg)
+                GameLockoutCoordinator.lockedRuleByPackage[pkg]?.let { putExtra(LockedAppActivity.EXTRA_RULE_ID, it) }
                 putExtra(LockedAppActivity.EXTRA_REASON, "Blocked instantly (Accessibility Guard)")
             }
             runCatching { startActivity(intent) }
@@ -401,14 +417,36 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         }
     }
 
-    private fun collectWindowText(node: AccessibilityNodeInfo, out: StringBuilder, depth: Int, limit: Int) {
-        if (depth > 10 || out.length > 2500) return
+    /** Labels such as "Force stop" in the phone's current language, read from the Settings app itself. */
+    private fun localizedDestructiveTerms(settingsPackage: String): Set<String> {
+        val locale = resources.configuration.locales.toLanguageTags()
+        val key = "$settingsPackage|$locale"
+        return destructiveTermsCache.getOrPut(key) {
+            runCatching {
+                val res = packageManager.getResourcesForApplication(settingsPackage)
+                ChildModePolicy.DESTRUCTIVE_STRING_RESOURCES.mapNotNull { name ->
+                    val id = res.getIdentifier(name, "string", settingsPackage)
+                    if (id == 0) null else runCatching { res.getString(id) }.getOrNull()?.takeIf { it.isNotBlank() }
+                }.toSet()
+            }.getOrDefault(emptySet())
+        }
+    }
+
+    private fun collectWindowText(
+        node: AccessibilityNodeInfo,
+        out: StringBuilder,
+        viewIds: MutableSet<String>,
+        depth: Int,
+        limit: Int
+    ) {
+        if (depth > 14 || out.length > 2500) return
+        node.viewIdResourceName?.let { viewIds += it }
         node.text?.let { if (it.isNotBlank()) out.append(' ').append(it) }
         node.contentDescription?.let { if (it.isNotBlank()) out.append(' ').append(it) }
         val count = node.childCount.coerceAtMost(limit)
         for (i in 0 until count) {
             val child = node.getChild(i) ?: continue
-            collectWindowText(child, out, depth + 1, limit)
+            collectWindowText(child, out, viewIds, depth + 1, limit)
             @Suppress("DEPRECATION")
             child.recycle()
         }
