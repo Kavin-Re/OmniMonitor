@@ -50,3 +50,5 @@ jobs:
             sed -n '/^rikka.shizuku.Shizuku -> rikka.shizuku.Shizuku:/,/^[^ #]/p' \
               app-guard/build/outputs/mapping/$variant/mapping.txt | grep -q ' newProcess(.* -> newProcess$'
           done
+          sed -n '/^rikka.shizuku.Shizuku -> rikka.shizuku.Shizuku:/,/^[^ #]/p' \
+            app-sentinel/build/outputs/mapping/release/mapping.txt | grep -q ' newProcess(.* -> newProcess$'
