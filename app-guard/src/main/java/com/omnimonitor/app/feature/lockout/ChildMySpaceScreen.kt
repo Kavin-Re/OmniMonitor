@@ -740,11 +740,17 @@ fun ChildMySpaceScreen(
                                 val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
                                 statusQrToken = ParentCommandEngine.signRestrictedApps(
                                     TotpEngine.decodeBase32(b32),
-                                    ParentCommandEngine.getPairId(context),
+                                    ChildPhone.senderId(ParentCommandEngine.getPairId(context), ParentCommandEngine.getDeviceTag(context)),
                                     restrictedLabels,
                                     TrustedTimeClock.now().trustedUtcMs
                                 ).toTokenString()
                             }) { Text("Share Restricted Apps QR") }
+                            Text(
+                                "Next to other children's phones, the Primary Phone lists this one as " +
+                                    "${ChildPhone.labelOf(remember { ParentCommandEngine.getDeviceTag(context) })}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             if (statusQrToken != null) {
                                 QrCodeCard(
                                     payload = statusQrToken!!,

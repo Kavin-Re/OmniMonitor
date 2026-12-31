@@ -159,30 +159,23 @@ object QrPairingAndCommandHandler {
                 ?: return QrFamilyOutcome.Rejected("Pair devices first.")
             val stat = ParentCommandEngine.verifyChildStatus(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid status receipt.")
-            if (stat.issuedAtUtc <= ParentCommandEngine.getLastChildStatusUtc(context)) {
+            if (!ChildReports.acceptStatus(context, stat)) {
                 return QrFamilyOutcome.Rejected("Status receipt already processed (replay rejected).")
             }
-            ParentCommandEngine.saveLastChildStatus(context, stat)
             runCatching {
                 val meshDao = com.omnimonitor.app.core.database.AppDatabase.getInstance(context).meshDao()
-                val pairId = ParentCommandEngine.getPairId(context)
-                val lockLabel = if (stat.isLocked) "LOCKED" else "OPEN"
-                val statusText = "${stat.usedMinutes}m / ${stat.budgetMinutes}m ($lockLabel)"
-                val cycleKey = java.time.LocalDate.now().toString()
-                if (meshDao.getPeer(pairId) != null) {
-                    meshDao.updatePeerSync(pairId, nowUtcMs, cycleKey, statusText)
+                val row = ChildReports.peerRow(
+                    // The pairing of now, as before, also when the report was signed for an earlier one.
+                    phone = ChildPhone.of(stat.pairId).copy(pairId = ParentCommandEngine.getPairId(context)),
+                    status = stat,
+                    fingerprint = ParentCommandEngine.getPeerCertFingerprint(context) ?: "",
+                    nowUtc = nowUtcMs,
+                    cycleKey = java.time.LocalDate.now().toString()
+                )
+                if (meshDao.getPeer(row.peerId) != null) {
+                    meshDao.updatePeerSync(row.peerId, row.lastSeenUtc, row.lastSyncedCycleKey, row.status)
                 } else {
-                    meshDao.upsertPeer(
-                        com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity(
-                            peerId = pairId,
-                            displayName = "Paired Phone (${pairId.take(6)})",
-                            role = DeviceRole.CHILD_MANAGED.name,
-                            fingerprint = ParentCommandEngine.getPeerCertFingerprint(context) ?: "",
-                            lastSeenUtc = nowUtcMs,
-                            lastSyncedCycleKey = cycleKey,
-                            status = statusText
-                        )
-                    )
+                    meshDao.upsertPeer(row)
                 }
             }
             return QrFamilyOutcome.CommandApplied("Paired usage updated: ${stat.usedMinutes}m / ${stat.budgetMinutes}m.")
@@ -216,11 +209,9 @@ object QrPairingAndCommandHandler {
                 ?: return QrFamilyOutcome.Rejected("Pair devices first.")
             val apps = ParentCommandEngine.verifyRestrictedApps(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid restricted apps snapshot.")
-            if (apps.issuedAtUtc <= ParentCommandEngine.getLastRestrictedAppsUtc(context)) {
+            if (!ChildReports.acceptApps(context, apps)) {
                 return QrFamilyOutcome.Rejected("Apps snapshot already processed (replay rejected).")
             }
-            ParentCommandEngine.saveLastRestrictedAppsUtc(context, apps.issuedAtUtc)
-            ParentCommandEngine.saveLastRestrictedApps(context, apps.appsCsv)
             return QrFamilyOutcome.CommandApplied("Synced restricted apps list.")
         }
 

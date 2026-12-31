@@ -616,6 +616,9 @@ fun LockoutRoute(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            WebGameBlocking.inAppPagesNote(firewall)?.let { note ->
+                                Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (!liveUsageGranted) {
                                     OutlinedButton(onClick = {
@@ -824,7 +827,12 @@ fun LockoutRoute(
                                     }
                                 }
                             ) {
-                                Text("Block Web Games in Browsers")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Block Web Games in Browsers")
+                                    WebGameBlocking.inAppPagesNote(firewall)?.let { note ->
+                                        Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
                             }
                             SwitchRow(
                                 checked = vpnDnsSinkholeActive,
@@ -860,7 +868,7 @@ fun LockoutRoute(
                                         } else if (firewall.dnsSinkholePaused) {
                                             "Paused while apps are blocked from the internet."
                                         } else {
-                                            "Blocks web games & YouTube embeds inside Telegram/WhatsApp/Discord."
+                                            "Needed for pages that open inside apps such as Telegram or Discord. Blocks web games and YouTube there."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1894,27 +1902,32 @@ fun LockoutRoute(
                     }
 
                     item {
-                        val pairedStat = ParentCommandEngine.getLastChildStatusSummary(context)
-                        val pairedAgeMin = ParentCommandEngine.getLastChildStatusAgeMinutes(context, TrustedTimeClock.now().trustedUtcMs)
-                        val pairedApps = ParentCommandEngine.getLastRestrictedApps(context)
+                        val reports = ChildReports.all(context)
+                        val otherApps = ChildReports.appsWithoutStatus(context)
+                        val nowUtc = TrustedTimeClock.now().trustedUtcMs
                         GroupedSection(title = "Paired Phone • Restricted Apps & Usage") {
-                            if (pairedAgeMin != null) {
+                            reports.forEach { report ->
+                                if (reports.size > 1) Text(report.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                val age = report.ageMinutes(nowUtc)
                                 StatusPill(
-                                    text = if (pairedAgeMin >= 30L) {
-                                        "Sync paused (${pairedAgeMin}m ago) — battery saver, offline, or guard stopped"
+                                    text = if (age >= 30L) {
+                                        "Sync paused (${age}m ago) — battery saver, offline, or guard stopped"
                                     } else {
-                                        "Guard active (${pairedAgeMin}m ago)"
+                                        "Guard active (${age}m ago)"
                                     },
-                                    tone = if (pairedAgeMin >= 30L) StatusTone.WARNING else StatusTone.GOOD
+                                    tone = if (age >= 30L) StatusTone.WARNING else StatusTone.GOOD
                                 )
+                                Text(report.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                RestrictedAppsLine(report.restrictedApps)
                             }
+                            if (otherApps.isNotEmpty() || reports.isEmpty()) RestrictedAppsLine(otherApps)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = pairedStat ?: "Sync over Wi-Fi or scan Status QR from paired phone",
+                                    text = if (reports.isEmpty()) "Sync over Wi-Fi or scan Status QR from paired phone" else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f)
@@ -1924,19 +1937,6 @@ fun LockoutRoute(
                                         showQrScanner = true
                                     }
                                 }) { Text("Scan Status") }
-                            }
-                            if (pairedApps.isEmpty()) {
-                                Text(
-                                    text = "No restricted apps synced yet.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                Text(
-                                    text = "Restricted (${pairedApps.size}): ${pairedApps.joinToString(", ")}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium
-                                )
                             }
                         }
                     }
@@ -2292,5 +2292,14 @@ fun LockoutScreen(
     Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
         Text("Game Lockout & Focus", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Button(onClick = onReleaseAllLocks) { Text("Release All OmniMonitor Locks") }
+    }
+}
+
+@Composable
+private fun RestrictedAppsLine(apps: List<String>) {
+    if (apps.isEmpty()) {
+        Text("No restricted apps synced yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else {
+        Text("Restricted (${apps.size}): ${apps.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
     }
 }

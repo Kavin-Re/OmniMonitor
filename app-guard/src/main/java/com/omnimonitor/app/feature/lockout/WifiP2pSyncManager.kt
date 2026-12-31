@@ -450,6 +450,7 @@ class WifiP2pSyncManager(private val context: Context) {
 
     private fun enqueueLocalStatusAndApps(pairId: String) {
         runCatching {
+            val sender = ChildPhone.senderId(pairId, ParentCommandEngine.getDeviceTag(context))
             val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return
             val secretBytes = TotpEngine.decodeBase32(b32)
             if (secretBytes.isEmpty()) return
@@ -461,7 +462,7 @@ class WifiP2pSyncManager(private val context: Context) {
                 val usedMin = ((dao.getPoolUsage(rule.ruleId, cycleKey)?.usedMs ?: 0L) / 60_000L).toInt()
                 val budgetMin = (rule.dailyBudgetMs / 60_000L).toInt()
                 val locked = usedMin >= budgetMin && rule.enabled
-                val statTok = ParentCommandEngine.signChildStatus(secretBytes, pairId, usedMin, budgetMin, locked, nowUtc).toTokenString()
+                val statTok = ParentCommandEngine.signChildStatus(secretBytes, sender, usedMin, budgetMin, locked, nowUtc).toTokenString()
                 FamilyOutbox.enqueue(context, statTok, nowUtc)
 
                 val pm = context.packageManager
@@ -469,7 +470,7 @@ class WifiP2pSyncManager(private val context: Context) {
                     runCatching { pm.getApplicationLabel(pm.getApplicationInfo(m.packageName, 0)).toString() }
                         .getOrDefault(m.packageName)
                 }
-                val appsTok = ParentCommandEngine.signRestrictedApps(secretBytes, pairId, labels, nowUtc).toTokenString()
+                val appsTok = ParentCommandEngine.signRestrictedApps(secretBytes, sender, labels, nowUtc).toTokenString()
                 FamilyOutbox.enqueue(context, appsTok, nowUtc)
             }
         }
@@ -522,13 +523,16 @@ class WifiP2pSyncManager(private val context: Context) {
         @androidx.annotation.VisibleForTesting
         internal var flushSession: suspend (Context) -> Unit = { app ->
             val wifi = WifiP2pSyncManager(app)
-            runCatching { BleP2pSyncManager(app).startSyncSession(lowLatency = true) }
+            val ble = BleP2pSyncManager(app)
+            runCatching { ble.startSyncSession(lowLatency = true) }
             try {
                 wifi.startSyncSession(onState = { _, _ -> })
                 kotlinx.coroutines.delay(FLUSH_MS)
             } finally {
                 wifi.stopDiscovery()
             }
+            // A second Bluetooth session would cut off a long message. SyncDeadline ends this one in any case.
+            kotlinx.coroutines.withTimeoutOrNull(SyncDeadline.LONGEST_MS) { while (ble.isRunning) kotlinx.coroutines.delay(500L) }
         }
 
         /** Syncs over Wi-Fi and Bluetooth now. A request during a sync leads to one more round, not to a second sync beside it. */

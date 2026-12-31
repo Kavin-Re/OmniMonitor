@@ -111,6 +111,14 @@ object ParentCommandEngine {
         }
     }
 
+    /** Tells this phone apart from other children of the same pairing. Random, so it says nothing about the phone. */
+    @Synchronized
+    fun getDeviceTag(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getString("device_tag", null) ?: java.util.UUID.randomUUID().toString().take(8)
+            .also { prefs.edit().putString("device_tag", it).apply() }
+    }
+
     fun setPairId(context: Context, pairId: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString("pair_id", sanitizeRuleId(pairId)).apply()
@@ -467,58 +475,8 @@ object ParentCommandEngine {
         return SignedRestrictedApps(pairId, csv, issued, sigHex)
     }
 
-    fun saveLastChildStatus(context: Context, status: SignedChildStatus) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt("last_stat_used", status.usedMinutes)
-            .putInt("last_stat_budget", status.budgetMinutes)
-            .putBoolean("last_stat_locked", status.isLocked)
-            .putLong("last_stat_utc", status.issuedAtUtc)
-            .apply()
-    }
-
-    fun getLastChildStatusUtc(context: Context): Long =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_stat_utc", 0L)
-
-    fun getLastRestrictedAppsUtc(context: Context): Long =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_apps_utc", 0L)
-
-    fun saveLastRestrictedAppsUtc(context: Context, issuedAtUtc: Long) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putLong("last_apps_utc", issuedAtUtc)
-            .apply()
-    }
-
     fun getPairedSecretForPeer(context: Context, peerId: String): String? =
-        if (peerId.isBlank()) getPairedSecretBase32(context) else getPeerSecretBase32(context, peerId)
-
-    fun getLastChildStatusSummary(context: Context): String? {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val ts = prefs.getLong("last_stat_utc", 0L)
-        if (ts <= 0L) return null
-        val used = prefs.getInt("last_stat_used", 0)
-        val budget = prefs.getInt("last_stat_budget", 60)
-        val locked = prefs.getBoolean("last_stat_locked", false)
-        return "${used}m / ${budget}m used • ${if (locked) "Resting" else "Active"}"
-    }
-
-    fun getLastChildStatusAgeMinutes(context: Context, nowUtcMs: Long): Long? {
-        val ts = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_stat_utc", 0L)
-        if (ts <= 0L) return null
-        return ((nowUtcMs - ts) / 60_000L).coerceAtLeast(0L)
-    }
-
-    fun saveLastRestrictedApps(context: Context, appsCsv: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("last_restricted_apps_csv", appsCsv)
-            .apply()
-    }
-
-    fun getLastRestrictedApps(context: Context): List<String> {
-        val csv = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString("last_restricted_apps_csv", null) ?: return emptyList()
-        if (csv == "None" || csv.isBlank()) return emptyList()
-        return csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-    }
+        if (peerId.isBlank()) getPairedSecretBase32(context) else getPeerSecretBase32(context, ChildPhone.of(peerId).pairId)
 
     fun savePendingChildRequest(context: Context, req: SignedChildRequest) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()

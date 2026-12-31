@@ -60,7 +60,7 @@ class MonitoringLoopTest {
         phone.add("game", Event.ACTIVITY_RESUMED, t0 - 3 * 60 * minute)
         assertEquals("game", phone.look(t0, 1_000_000).latest)
         assertEquals("game", phone.look(t0 + 1_500, 1_001_500).latest)
-        assertEquals(ForegroundEventCursor.LOOK_BACK_MS, phone.ranges[0])
+        assertEquals(ForegroundEventCursor.FIRST_LOOK_BACK_MS, phone.ranges[0])
         assertTrue(phone.ranges[1] <= 4_000)
     }
 

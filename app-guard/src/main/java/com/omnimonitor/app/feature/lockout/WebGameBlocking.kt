@@ -5,6 +5,7 @@ import android.os.SystemClock
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.LockEventEntity
 import com.omnimonitor.app.core.dns.DnsDomainRuleRegistry
+import com.omnimonitor.app.telemetry.firewall.FirewallState
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +40,14 @@ object WebGameBlocking {
     fun setSinkholeEnabled(context: Context, enabled: Boolean) {
         LocalFirewallVpnService.setDnsSinkholeMode(context, enabled)
         if (enabled) setEnabled(context, true)
+    }
+
+    /** Browsers are read on screen. A page inside another app has no address bar, so only the sinkhole can stop it. */
+    fun inAppPagesNote(firewall: FirewallState): String? = when {
+        !firewall.gamingDomainPackEnabled -> null
+        firewall.isActive && firewall.dnsSinkholeMode && !firewall.dnsSinkholePaused && !firewall.bypassedByPrivateDns -> null
+        else -> "Covers browsers only. Pages that open inside other apps (Telegram, Discord, Reddit) also need the " +
+            "Local DNS Sinkhole, which is not filtering now."
     }
 
     internal fun shouldBlock(domain: String): Boolean =
