@@ -455,7 +455,7 @@ fun ChildMySpaceScreen(
                                                     )
                                                 }
                                                 Text(
-                                                    text = day.cycleKey.takeLast(2),
+                                                    text = day.cycleKey.take(10).takeLast(2),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )

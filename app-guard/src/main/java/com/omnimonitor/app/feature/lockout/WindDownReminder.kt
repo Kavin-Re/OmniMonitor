@@ -28,7 +28,7 @@ object WindDownReminder {
         if (!ChildModePolicy.isChildRestricted(ParentCommandEngine.getRole(context), DeviceOwnerEnforcer.isDeviceOwner(context))) return
         OmniNotificationRouter.post(
             context = context,
-            tier = NotificationTier.P1_ACTION_REQUIRED,
+            tier = NotificationTier.P2_HEADS_UP,
             dedupKey = "wind_down",
             cooldownMs = 60 * 60_000L,
             title = "Time to wind down",

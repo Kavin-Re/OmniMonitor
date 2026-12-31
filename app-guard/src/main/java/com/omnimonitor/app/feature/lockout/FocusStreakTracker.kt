@@ -28,16 +28,17 @@ object FocusStreakTracker {
         dailyBudgetMs: Long,
         currentCycleKey: String? = java.time.LocalDate.now().toString()
     ): FocusStreakSummary {
+        // A cycle key starts with its date, followed by the reset hour and time zone.
         // Exclude today's still-in-progress cycle so an incomplete morning isn't counted as a full streak day.
         val completed = dailyUsagesDesc
-            .filter { currentCycleKey == null || it.cycleKey < currentCycleKey }
+            .filter { currentCycleKey == null || it.cycleKey.take(10) < currentCycleKey.take(10) }
             .sortedByDescending { it.cycleKey }
         if (completed.isEmpty()) return FocusStreakSummary(0, 0L)
         var streak = 0
         var savedMs = 0L
         var prevDate: java.time.LocalDate? = null
         for (u in completed) {
-            val date = runCatching { java.time.LocalDate.parse(u.cycleKey) }.getOrNull()
+            val date = runCatching { java.time.LocalDate.parse(u.cycleKey.take(10)) }.getOrNull()
             if (prevDate != null && date != null) {
                 val gapDays = java.time.temporal.ChronoUnit.DAYS.between(date, prevDate)
                 if (gapDays > 1L) {
