@@ -58,10 +58,50 @@ object AppLockGuard {
     fun canAuthenticateStrong(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         val bm = context.getSystemService(Context.BIOMETRIC_SERVICE) as? BiometricManager ?: return false
-        return bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+        return isBiometricReady { bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) }
     }
 
+    /**
+     * The framework call throws SecurityException when USE_BIOMETRIC is missing, and some OEM builds throw
+     * from their biometric service. The lock screen calls this while composing, so it must never throw.
+     */
+    internal fun isBiometricReady(canAuthenticate: () -> Int): Boolean =
+        runCatching(canAuthenticate).getOrNull() == BiometricManager.BIOMETRIC_SUCCESS
+
     private const val OWNER_BIO_KEY_ALIAS = "omni_owner_biometric_v1"
+
+    /**
+     * Deletes the owner biometric key if a new fingerprint enrolment invalidated it, so the next prompt can
+     * create a fresh one. Call this only after a PIN, TOTP or recovery code was accepted: that proof is what
+     * makes it safe to trust the fingerprints enrolled now.
+     */
+    fun resetOwnerBiometricKeyIfInvalidated(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return runCatching {
+            val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            deleteKeyIfInvalidated(
+                probe = {
+                    (ks.getKey(OWNER_BIO_KEY_ALIAS, null) as? javax.crypto.SecretKey)?.let { key ->
+                        javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                            .init(javax.crypto.Cipher.ENCRYPT_MODE, key)
+                    }
+                },
+                delete = { ks.deleteEntry(OWNER_BIO_KEY_ALIAS) }
+            )
+        }.getOrDefault(false)
+    }
+
+    internal fun deleteKeyIfInvalidated(probe: () -> Unit, delete: () -> Unit): Boolean = try {
+        probe()
+        false
+    } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+        delete()
+        true
+    } catch (_: java.security.UnrecoverableKeyException) {
+        // Some keystores report an invalidated key while loading it instead of on first use.
+        delete()
+        true
+    }
 
     private fun buildOwnerCryptoObject(): BiometricPrompt.CryptoObject? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null

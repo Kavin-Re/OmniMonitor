@@ -22,6 +22,21 @@ object TotpVerificationService {
         nowUtcMs: Long,
         elapsedRealtimeMs: Long
     ): TotpChallengeOutcome {
+        val outcome = checkPinOrTotp(context, dao, candidate, nowUtcMs, elapsedRealtimeMs)
+        if (outcome.authorized) {
+            // The owner just proved who they are, so a key invalidated by a new fingerprint may be replaced.
+            com.omnimonitor.app.core.security.AppLockGuard.resetOwnerBiometricKeyIfInvalidated()
+        }
+        return outcome
+    }
+
+    private suspend fun checkPinOrTotp(
+        context: android.content.Context,
+        dao: LockDao,
+        candidate: String,
+        nowUtcMs: Long,
+        elapsedRealtimeMs: Long
+    ): TotpChallengeOutcome {
         if (ParentCommandEngine.hasLocalParentPin(context)) {
             val pinRes = ParentCommandEngine.verifyLocalParentPinWithGuard(context, candidate, nowUtcMs)
             if (pinRes.authorized) {
