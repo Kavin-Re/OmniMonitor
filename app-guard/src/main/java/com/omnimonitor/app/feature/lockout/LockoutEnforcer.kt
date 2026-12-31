@@ -98,8 +98,7 @@ object LockoutEnforcer {
         nowUtc: Long
     ): Boolean {
         val failed = DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(packageName), true)
-        // Protected packages are skipped by the enforcer, so an empty failure list alone does not mean "suspended".
-        if (failed.isNotEmpty() || ProtectedPackageGuard.checkPackage(context, packageName).isProtected) return false
+        if (failed.isNotEmpty()) return false
         val alreadyJournaled = dao.getActiveSuspensions()
             .any { it.packageName == packageName && it.userSerial == userSerial }
         if (!alreadyJournaled) {

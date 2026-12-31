@@ -1358,7 +1358,7 @@ fun LockoutRoute(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Grayscale Wind-Down")
                                     Text(
-                                        "Desaturates display via Device Owner or Root/Shizuku.",
+                                        "Turns the display grey. Needs root or Shizuku.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1368,10 +1368,10 @@ fun LockoutRoute(
                                     onCheckedChange = { on ->
                                         gate.require("Change grayscale") {
                                             scope.launch(Dispatchers.IO) {
-                                                val ok = DeviceOwnerEnforcer.setGrayscaleWindDown(context, on)
+                                                val ok = DeviceOwnerEnforcer.setGrayscaleWindDown(on)
                                                 withContext(Dispatchers.Main) {
                                                     grayscaleWindDown = if (ok) on else grayscaleWindDown
-                                                    statusMessage = if (ok) "Grayscale Wind-Down ${if (on) "ON" else "OFF"}." else "Requires Device Owner, Root, or Shizuku."
+                                                    statusMessage = if (ok) "Grayscale Wind-Down ${if (on) "ON" else "OFF"}." else "Requires root or Shizuku."
                                                 }
                                             }
                                         }

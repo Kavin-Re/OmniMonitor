@@ -113,6 +113,7 @@ object DeviceOwnerEnforcer {
         }.getOrDefault(false)
     }
 
+    /** Returns the packages that were not changed, including protected ones that are never suspended. */
     fun suspendPackagesNative(context: Context, packages: List<String>, suspended: Boolean): List<String> {
         if (!isDeviceOwner(context) || packages.isEmpty()) return packages
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return packages
@@ -121,8 +122,9 @@ object DeviceOwnerEnforcer {
         val safePkgs = if (suspended) {
             packages.filter { !ProtectedPackageGuard.checkPackage(context, it).isProtected }
         } else packages
-        if (safePkgs.isEmpty()) return emptyList()
-        return runCatching {
+        val skipped = packages - safePkgs.toSet()
+        if (safePkgs.isEmpty()) return skipped
+        return skipped + runCatching {
             dpm.setPackagesSuspended(admin, safePkgs.toTypedArray(), suspended).toList()
         }.getOrDefault(safePkgs)
     }
@@ -155,36 +157,13 @@ object DeviceOwnerEnforcer {
         }.getOrDefault(false)
     }
 
-    /**
-     * F-06: Enables or disables Android grayscale Wind-Down (`accessibility_display_daltonizer_enabled`).
-     */
+    /** Needs root or Shizuku. Device Owner may not change this setting. */
     fun setGrayscaleWindDown(
-        context: Context,
         enabled: Boolean,
-        executor: com.omnimonitor.app.core.shizuku.ShellCommandExecutor? = com.omniguard.app.PrivilegedShellExecutor
+        executor: com.omnimonitor.app.core.shizuku.ShellCommandExecutor = com.omniguard.app.PrivilegedShellExecutor
     ): Boolean {
-        val enabledVal = if (enabled) "1" else "0"
-        if (isDeviceOwner(context)) {
-            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
-            if (dpm != null) {
-                val admin = ComponentName(context, OmniDeviceAdminReceiver::class.java)
-                val ok = runCatching {
-                    dpm.setSecureSetting(admin, "accessibility_display_daltonizer_enabled", enabledVal)
-                    if (enabled) {
-                        dpm.setSecureSetting(admin, "accessibility_display_daltonizer", "0")
-                    }
-                    true
-                }.getOrDefault(false)
-                if (ok) return true
-            }
-        }
-        if (executor != null) {
-            val (c1, _) = executor.run("settings put secure accessibility_display_daltonizer_enabled $enabledVal")
-            if (enabled) {
-                executor.run("settings put secure accessibility_display_daltonizer 0")
-            }
-            return c1 == 0
-        }
-        return false
+        val (exit, _) = executor.run("settings put secure accessibility_display_daltonizer_enabled ${if (enabled) 1 else 0}")
+        if (exit == 0 && enabled) executor.run("settings put secure accessibility_display_daltonizer 0")
+        return exit == 0
     }
 }
