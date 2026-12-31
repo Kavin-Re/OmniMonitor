@@ -102,20 +102,7 @@ object SharedAppSessionManager {
     }
 
     fun matchesSharedWebDomain(hostOrUrl: String): String? {
-        val rawHost = hostOrUrl.trim()
-            .lowercase()
-            .removePrefix("https://")
-            .removePrefix("http://")
-            .substringBefore(" ")
-            .substringBefore("/")
-            .substringBefore("?")
-            .substringBefore(":")
-        if (rawHost.isBlank()) return null
-        val cleaned = if (rawHost.endsWith(".translate.goog")) {
-            rawHost.removeSuffix(".translate.goog").replace('-', '.')
-        } else {
-            rawHost
-        }
+        val cleaned = WebAddress.hostOf(hostOrUrl) ?: return null
         return SHARED_WEB_DOMAINS.firstOrNull { cleaned == it }
             ?: SHARED_WEB_DOMAINS.firstOrNull { cleaned.endsWith(".$it") }
     }

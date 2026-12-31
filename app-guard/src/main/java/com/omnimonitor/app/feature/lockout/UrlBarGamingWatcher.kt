@@ -60,10 +60,7 @@ object UrlBarGamingWatcher {
         }.getOrDefault(installedBrowsers)
     }
 
-    fun looksLikeAddress(text: CharSequence?): Boolean =
-        text != null && text.length in 4..2_000 && DOMAIN_OR_URL_REGEX.matches(text.trim())
-
-    private val DOMAIN_OR_URL_REGEX = Regex("^(https?://)?[a-z0-9-]+(\\.[a-z]{2,})+(/.*)?$", RegexOption.IGNORE_CASE)
+    fun looksLikeAddress(text: CharSequence?): Boolean = WebAddress.looksLikeAddress(text)
 
     private val _lastMatch = MutableStateFlow<UrlMatchObservation?>(null)
     val lastMatch: StateFlow<UrlMatchObservation?> = _lastMatch.asStateFlow()
@@ -87,6 +84,9 @@ object UrlBarGamingWatcher {
             .edit().putBoolean("block_youtube_shorts", enabled).apply()
     }
 
+    fun isLimitedPage(address: String): Boolean =
+        GamingDomainPack.matchesGamingDomain(address) != null || SharedAppSessionManager.matchesSharedWebDomain(address) != null
+
     fun inspectUrlText(
         browserPackage: String,
         text: CharSequence?,
@@ -99,8 +99,7 @@ object UrlBarGamingWatcher {
         if (matched == null) {
             val prev = _lastMatch.value
             if (prev?.browserPackage == browserPackage) {
-                val trimmed = text.toString().trim()
-                val looksLikeNavigatedUrl = !trimmed.contains(' ') && DOMAIN_OR_URL_REGEX.matches(trimmed)
+                val looksLikeNavigatedUrl = WebAddress.leadingAddress(text) != null
                 val graceExpired = elapsedMs - prev.observedAtElapsedMs > 15_000L
                 if (looksLikeNavigatedUrl || graceExpired) {
                     _lastMatch.value = null
@@ -115,6 +114,41 @@ object UrlBarGamingWatcher {
             observedAtElapsedMs = elapsedMs
         ).also { _lastMatch.value = it }
     }
+
+    /** The browser shows an empty address bar, so the page seen before is gone. */
+    fun onAddressCleared(browserPackage: String) {
+        if (_lastMatch.value?.browserPackage == browserPackage) _lastMatch.value = null
+    }
+
+    private val _isRunning = MutableStateFlow(false)
+
+    /** True while Android really runs the service, not merely while its switch is on. */
+    val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+    internal fun onServiceStarted() {
+        _isRunning.value = true
+    }
+
+    /**
+     * The switch in Settings stays on after a crash, or after a maker's battery manager ended the service. The service
+     * lives in this process, so a switch that is on without it means that nothing is watched. Android gets
+     * [BIND_GRACE_MS] to start it after the process began.
+     */
+    fun isWorking(context: android.content.Context, processAgeMs: Long = processAgeMs()): Boolean =
+        _isRunning.value || (processAgeMs < BIND_GRACE_MS && isServiceEnabled(context))
+
+    private const val BIND_GRACE_MS = 30_000L
+
+    private fun processAgeMs(): Long =
+        android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()
+
+    /** Without the service nothing updates these any more, so an app or page seen last would stay "open" forever. */
+    fun onServiceStopped() {
+        _isRunning.value = false
+        interactiveWindowPackages = emptySet()
+        _lastMatch.value = null
+    }
+
     fun shouldInterceptPackage(
         pkg: String,
         lockedPackages: Set<String>,
@@ -146,9 +180,6 @@ object UrlBarGamingWatcher {
 
 class UrlBarGamingWatcherService : AccessibilityService() {
     companion object {
-        private val ADDRESS_BAR_IDS =
-            listOf("url_bar", "url_field", "address", "omnibox", "location_bar", "search_box", "toolbar_title")
-
         /** Everything [ChildModePolicy] and [SelfProtectionPolicy] judge. */
         private val WATCHED_SYSTEM_PACKAGES = SelfProtectionPolicy.WATCHED +
             setOf("com.samsung.android.securefolder", "com.miui.apppredict")
@@ -277,6 +308,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstance = this
+        UrlBarGamingWatcher.onServiceStarted()
         AccessibilityKeeper.onServiceStarted(applicationContext)
         UrlBarGamingWatcher.loadShortsBlockingPref(applicationContext)
         startWatchdog()
@@ -298,14 +330,21 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         AccessibilityKeeper.onServiceStopped(applicationContext)
+        markStopped()
         // The monitor notices the change at its next tick, which this brings forward.
         com.omniguard.app.GuardMonitorService.wake()
         return super.onUnbind(intent)
     }
 
+    private fun markStopped() {
+        // Android may already have started a new one.
+        if (activeInstance !== this) return
+        activeInstance = null
+        UrlBarGamingWatcher.onServiceStopped()
+    }
+
     override fun onDestroy() {
-        if (activeInstance === this) activeInstance = null
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).run { }
+        markStopped()
         serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         super.onDestroy()
     }
@@ -335,11 +374,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             return
         }
 
-        runCatching {
-            UrlBarGamingWatcher.interactiveWindowPackages = windows
-                .mapNotNull { it.root?.packageName?.toString() }
-                .toSet()
-        }
+        val roots = refreshVisiblePackages()
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg in WATCHED_SYSTEM_PACKAGES) {
             // Content-changed events carry the class of a view, so only window changes update this.
@@ -400,30 +435,34 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             }
         }
 
-        val activeBrowser = if (UrlBarGamingWatcher.isBrowser(pkg)) {
-            pkg
-        } else {
-            UrlBarGamingWatcher.interactiveWindowPackages.firstOrNull(UrlBarGamingWatcher::isBrowser)
-        }
-        if (activeBrowser != null) {
-            rootInActiveWindow?.let { root ->
-                // A browser we do not know may name its address bar differently, so look for the address itself.
-                if (!scanNodeForUrl(activeBrowser, root, depth = 0) && activeBrowser !in UrlBarGamingWatcher.BROWSER_PACKAGES) {
-                    findAddressText(root, depth = 0)?.let { onAddressText(activeBrowser, it) }
-                }
-            }
-            if (activeBrowser != pkg) {
-                runCatching {
-                    windows?.forEach { win ->
-                        val winRoot = win?.root ?: return@forEach
-                        if (winRoot.packageName?.toString() == activeBrowser) {
-                            scanNodeForUrl(activeBrowser, winRoot, depth = 0)
-                        }
-                    }
-                }
-            }
+        readBrowsers(roots.ifEmpty { listOfNotNull(rootInActiveWindow) })
+    }
+
+    /**
+     * Asks Android which windows are on screen now, and returns their roots. Events alone are not enough: going Home
+     * from an app sends one from the launcher, which this service does not always look at.
+     */
+    internal fun refreshVisiblePackages(): List<AccessibilityNodeInfo> = runCatching {
+        val roots = windows.mapNotNull { it.root }
+        UrlBarGamingWatcher.interactiveWindowPackages = roots.mapNotNullTo(mutableSetOf()) { it.packageName?.toString() }
+        roots
+    }.getOrDefault(emptyList())
+
+    /** Only the browser's own windows count: in split screen the app beside it may show an address too. */
+    private fun readBrowsers(roots: List<AccessibilityNodeInfo>) {
+        val byBrowser = roots.groupBy { it.packageName?.toString().orEmpty() }.filterKeys(UrlBarGamingWatcher::isBrowser)
+        for ((browser, windows) in byBrowser) {
+            val readings = windows.map { BrowserAddressReader.read(browser, it) }
+            val shown = readings.filterIsInstance<AddressReading.Shown>().map { it.text }
+            // One browser can have two windows. A blocked page in either of them counts.
+            val text = shown.firstOrNull { isShorts(it) || UrlBarGamingWatcher.isLimitedPage(it) } ?: shown.firstOrNull()
+            if (text != null) onAddressText(browser, text)
+            else if (AddressReading.Empty in readings) UrlBarGamingWatcher.onAddressCleared(browser)
         }
     }
+
+    private fun isShorts(address: String) =
+        UrlBarGamingWatcher.blockYoutubeShortsEnabled && address.contains("youtube.com/shorts", ignoreCase = true)
 
     /** Closes a system page that could weaken the guard. Returns true when one was closed. */
     private fun guardSystemPages(event: AccessibilityEvent, pkg: String): Boolean {
@@ -603,43 +642,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         }
     }
 
-    /** Returns true when the address bar was found, whatever it shows. */
-    private fun scanNodeForUrl(pkg: String, node: AccessibilityNodeInfo, depth: Int = 0): Boolean {
-        if (depth > 18) return false
-        val viewId = node.viewIdResourceName.orEmpty().lowercase()
-        if (ADDRESS_BAR_IDS.any { it in viewId } &&
-            (!node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())
-        ) {
-            if (!node.isFocused) onAddressText(pkg, node.text, node.contentDescription)
-            return true
-        }
-        var found = false
-        val count = node.childCount.coerceAtMost(40)
-        for (i in 0 until count) {
-            val child = node.getChild(i) ?: continue
-            if (scanNodeForUrl(pkg, child, depth + 1)) found = true
-            @Suppress("DEPRECATION")
-            child.recycle()
-        }
-        return found
-    }
-
-    /** The first text outside the web page itself that is a web address. */
-    private fun findAddressText(node: AccessibilityNodeInfo, depth: Int): CharSequence? {
-        if (depth > 18 || node.className?.contains("WebView") == true) return null
-        if (!node.isFocused) {
-            listOf(node.text, node.contentDescription).firstOrNull(UrlBarGamingWatcher::looksLikeAddress)?.let { return it }
-        }
-        for (i in 0 until node.childCount.coerceAtMost(40)) {
-            val child = node.getChild(i) ?: continue
-            findAddressText(child, depth + 1)?.let { return it }
-        }
-        return null
-    }
-
-    private fun onAddressText(pkg: String, text: CharSequence?, description: CharSequence? = null) {
-        val address = (text ?: description)?.toString()
-        if (UrlBarGamingWatcher.blockYoutubeShortsEnabled && address?.contains("youtube.com/shorts/", ignoreCase = true) == true) {
+    private fun onAddressText(pkg: String, address: String) {
+        if (isShorts(address)) {
             val nowMs = android.os.SystemClock.elapsedRealtime()
             if (nowMs - lastShortsBackAtMs >= 1200L) {
                 lastShortsBackAtMs = nowMs
@@ -647,10 +651,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             }
             return
         }
-        val matched = UrlBarGamingWatcher.inspectUrlText(pkg, text) ?: UrlBarGamingWatcher.inspectUrlText(pkg, description)
-        if (matched != null) {
-            tickGate.request()
-        }
+        if (UrlBarGamingWatcher.inspectUrlText(pkg, address) != null) tickGate.request()
     }
 
     override fun onInterrupt() {}
