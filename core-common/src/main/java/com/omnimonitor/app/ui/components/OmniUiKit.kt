@@ -457,7 +457,7 @@ fun ProLineChart(
         }
         Canvas(
             modifier = modifier
-                .semantics { contentDescription = summary }
+                .chartSemantics(summary, points.size, selectedIndex, { "${points[it].label}: ${"%.1f".format(points[it].value)} $unit".trim() }) { selectedIndex = it }
                 .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
                 .pointerInput(points) {

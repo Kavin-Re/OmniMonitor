@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -123,6 +124,24 @@ class OmniUiAccessibilityTest {
         compose.onNodeWithContentDescription("Battery: minimum 20.0 %, maximum 80.0 %, latest 20.0 %.").assertExists()
         compose.onNodeWithContentDescription("Line chart: minimum 5.0 MB, maximum 7.0 MB, latest 7.0 MB.").assertExists()
         assertEquals("CPU: no samples yet.", chartSummary("CPU", listOf(Float.NaN)))
+    }
+
+    @Test
+    fun aScreenReaderCanStepThroughTheChartPoints() {
+        val points = listOf(ChartPoint("Mon", 10f), ChartPoint("Tue", 20f), ChartPoint("Wed", 30f))
+        compose.setContent {
+            Column {
+                ScrubbableLineChart("Battery", points, "%")
+                ProLineChart(points.map { ProChartPoint(it.value, it.label) }, "MB")
+            }
+        }
+        for ((name, unit) in listOf("Battery" to "%", "Line chart" to " MB")) {
+            val chart = compose.onNodeWithContentDescription("$name: minimum", substring = true)
+            fun state(value: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, value)
+            chart.assert(state("Wed: 30.0$unit"))
+            chart.performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
+            chart.assert(state("Tue: 20.0$unit"))
+        }
     }
 
     @Test
