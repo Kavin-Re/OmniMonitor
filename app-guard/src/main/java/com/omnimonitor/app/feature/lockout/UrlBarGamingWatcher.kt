@@ -227,6 +227,16 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private val serviceScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
+    private val tickGate = TickGate(serviceScope) {
+        // A resting monitor loop also has to return to its fast pace, so wake it instead of ticking beside it.
+        val monitorRests = com.omniguard.app.GuardMonitorService.isRunning.value &&
+            GameLockoutCoordinator.nextTickDelayMs(applicationContext, wokenByWindows = true) == GameLockoutCoordinator.SLOW_TICK_MS
+        if (monitorRests) {
+            com.omniguard.app.GuardMonitorService.wake()
+        } else {
+            runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
+        }
+    }
     private var lastTamperLogMs: Long = 0L
     private val windowClassByPackage = mutableMapOf<String, String>()
     private val windowTitleByPackage = mutableMapOf<String, String>()
@@ -267,7 +277,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == applicationContext.packageName) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) com.omniguard.app.GuardMonitorService.wake()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) tickGate.request()
 
         val watchedSystemPkgs = setOf(
             "com.android.settings",
@@ -529,7 +539,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         }
         val matched = UrlBarGamingWatcher.inspectUrlText(pkg, text) ?: UrlBarGamingWatcher.inspectUrlText(pkg, description)
         if (matched != null) {
-            serviceScope.launch { runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) } }
+            tickGate.request()
         }
     }
 
