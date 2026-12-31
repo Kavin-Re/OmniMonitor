@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -39,10 +41,12 @@ fun MetricLineChart(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else {
+            val summary = chartSummary(title, values)
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(110.dp)
+                    .semantics { contentDescription = summary }
             ) {
                 val range = (maxY - minY).coerceAtLeast(1f)
                 val stepX = size.width / (values.size - 1).coerceAtLeast(1)

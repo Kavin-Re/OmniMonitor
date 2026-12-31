@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -62,10 +64,12 @@ fun ScrubbableLineChart(
             }
         }
         Spacer(Modifier.height(6.dp))
+        val summary = chartSummary(title, points.map { it.value }, unit)
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(140.dp)
+                .semantics { contentDescription = summary }
                 .pointerInput(points) {
                     detectHorizontalDragGestures(
                         onDragEnd = { },

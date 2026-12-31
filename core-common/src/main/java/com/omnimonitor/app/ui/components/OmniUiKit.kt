@@ -3,10 +3,12 @@ package com.omnimonitor.app.ui.components
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +23,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -30,10 +37,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +57,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +65,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.omnimonitor.app.core.FormatUtils
 import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
 import kotlin.math.max
 import kotlin.math.min
@@ -333,6 +344,7 @@ fun OmniEmptyState(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SegmentedPillTabs(
     tabs: List<String>,
@@ -340,6 +352,8 @@ fun SegmentedPillTabs(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Equal widths cut names off when there are many tabs or the text is large.
+    val scrollable = tabs.size > 4 || LocalDensity.current.fontScale > 1.15f
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(50),
@@ -349,16 +363,26 @@ fun SegmentedPillTabs(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
+                .then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+                .padding(4.dp)
+                .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             tabs.forEachIndexed { idx, label ->
                 val selected = idx == selectedIndex
+                val intoView = remember { BringIntoViewRequester() }
+                if (scrollable && selected) {
+                    LaunchedEffect(Unit) {
+                        withFrameNanos { } // The row has no size before its first frame.
+                        intoView.bringIntoView()
+                    }
+                }
                 Surface(
                     modifier = Modifier
-                        .weight(1f)
+                        .then(if (scrollable) Modifier else Modifier.weight(1f))
+                        .bringIntoViewRequester(intoView)
                         .clip(RoundedCornerShape(50))
-                        .clickable { onSelect(idx) },
+                        .selectable(selected = selected, role = Role.Tab) { onSelect(idx) },
                     shape = RoundedCornerShape(50),
                     color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
                 ) {
@@ -369,12 +393,20 @@ fun SegmentedPillTabs(
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = if (scrollable) 14.dp else 6.dp)
                     )
                 }
             }
         }
     }
+}
+
+/** One sentence for TalkBack, which cannot read a canvas. */
+internal fun chartSummary(title: String, values: List<Float>, unit: String = ""): String {
+    val finite = values.filter { it.isFinite() }
+    if (finite.isEmpty()) return "$title: no samples yet."
+    fun show(value: Float) = "${"%.1f".format(value)} ${unit.trim()}".trim()
+    return "$title: minimum ${show(finite.min())}, maximum ${show(finite.max())}, latest ${show(finite.last())}."
 }
 
 data class ProChartPoint(
@@ -403,6 +435,7 @@ fun ProLineChart(
     val maxVal = points.maxOf { it.value }
     val span = (maxVal - minVal).takeIf { it > 0.001f } ?: 1f
     val outline = MaterialTheme.colorScheme.outlineVariant
+    val summary = chartSummary("Line chart", points.map { it.value }, unit)
     val activePoint = points[selectedIndex.coerceIn(0, points.lastIndex)]
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -424,6 +457,7 @@ fun ProLineChart(
         }
         Canvas(
             modifier = modifier
+                .semantics { contentDescription = summary }
                 .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
                 .pointerInput(points) {
@@ -646,6 +680,7 @@ fun SquarifiedTreemap(
                     .clip(RoundedCornerShape(6.dp))
                     .background(rect.item.color.copy(alpha = 0.85f))
                     .clickable { onSelect(rect.item) }
+                    .semantics { contentDescription = "${rect.item.label}, ${FormatUtils.formatBytes(rect.item.sizeBytes)}" }
                     .padding(6.dp)
             ) {
                 if (wDp > 48.dp && hDp > 28.dp) {
