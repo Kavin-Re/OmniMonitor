@@ -1049,3 +1049,12 @@ PENDING DEVICE VERIFY:
 - **Device Owner (`DeviceOwnerEnforcer`, `DeviceOwnerPreflight`):** Hardening starts by itself after `dpm set-device-owner`. Each rule is applied on its own. Giving up Device Owner first unsuspends every app, because Android does not. `sharedPhone` never blocks the factory reset or USB debugging.
 - **Lockout safety (`SelfProtection.reconcile`):** Protection ends when no PIN or code is left.
 - **Not covered without Device Owner:** ADB, safe mode started with the hardware keys, and a factory reset from recovery. `PENDING DEVICE VERIFY` on the Moto G34.
+
+### 150. Real-Device Audit — Browser Trees, Sync Loop, NSD on Android 14+, Usage Counting
+- **Browser address (`BrowserAddressReader`, `WebAddress`):** The address field of each browser is looked for first (checked against Chromium, Firefox and Bitwarden's browser list). Frames and icons with a description no longer hide it, and the web page itself is never searched, because Chromium reports HTML ids as view ids. Firefox, Tor, DuckDuckGo and Opera GX are recognised now.
+- **Wi-Fi sync (`WifiP2pSyncManager.flushNow`):** The monitor service asked itself to flush without end and never synced. One flush now runs one session, and requests during it lead to one more. NSD callbacks have an executor that is never shut down, which crashed the app on Android 14+.
+- **Counting (`GameLockoutCoordinator.usedSinceLastTick`):** Sleep and the time after the screen went off are not charged. Visible windows are read again on every tick and forgotten when the accessibility service ends.
+- **Watcher state (`UrlBarGamingWatcher.isWorking`, `LiveAccess`):** A service that is switched on but not running is reported as stopped, and Guard Readiness follows permission changes without a resume.
+- **Makers:** One UI's `com.samsung.accessibility` and HyperOS' App info and installer are guarded.
+- **Others:** The local VPN no longer marks Wi-Fi as metered. The GNSS page switches the receiver on.
+- **Known limit:** Chrome custom tabs show only the host, so YouTube Shorts cannot be told apart there. `PENDING DEVICE VERIFY`.
