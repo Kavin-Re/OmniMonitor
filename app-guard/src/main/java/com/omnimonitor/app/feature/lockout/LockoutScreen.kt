@@ -72,7 +72,6 @@ import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
 import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import com.omniguard.app.GuardMonitorService
-import com.omnimonitor.app.core.dns.DnsDomainRuleRegistry
 import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.qr.QrScannerDialog
 import kotlinx.coroutines.Dispatchers
@@ -93,8 +92,9 @@ fun LockoutRoute(
 
     val rules by dao.observeRules().collectAsState(initial = emptyList())
     val events by dao.observeLockEvents(30).collectAsState(initial = emptyList())
-    var gamingDomainPackEnabled by remember { mutableStateOf(DnsDomainRuleRegistry.blockGamingDomains) }
-    var vpnDnsSinkholeActive by remember { mutableStateOf(false) }
+    val firewall by com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.state.collectAsState()
+    val gamingDomainPackEnabled = firewall.gamingDomainPackEnabled
+    val vpnDnsSinkholeActive = firewall.isActive
     val vpnPrepareLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { res ->
@@ -103,7 +103,6 @@ fun LockoutRoute(
                 action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
             }
             androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
-            vpnDnsSinkholeActive = true
         }
     }
     val liveBanner by GameLockoutCoordinator.liveBanner.collectAsState()
@@ -807,11 +806,7 @@ fun LockoutRoute(
                                     checked = gamingDomainPackEnabled,
                                     onCheckedChange = { on ->
                                         gate.require("Change web game blocking") {
-                                            gamingDomainPackEnabled = on
-                                            DnsDomainRuleRegistry.blockGamingDomains = on
-                                            DnsDomainRuleRegistry.customDomainMatcher = if (on) {
-                                                { domain -> GamingDomainPack.matchesGamingDomain(domain) != null }
-                                            } else null
+                                            WebGameBlocking.setEnabled(context, on)
                                         }
                                     }
                                 )
@@ -824,7 +819,12 @@ fun LockoutRoute(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Local DNS Sinkhole (In-App WebViews)")
                                     Text(
-                                        "Blocks web games & YouTube embeds inside Telegram/WhatsApp/Discord.",
+                                        if (firewall.isActive && firewall.bypassedByPrivateDns) {
+                                            "Private DNS is set to a provider in Android's network settings, so it goes around " +
+                                                "this filter. Set it to Automatic."
+                                        } else {
+                                            "Blocks web games & YouTube embeds inside Telegram/WhatsApp/Discord."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -834,12 +834,7 @@ fun LockoutRoute(
                                     onCheckedChange = { enable ->
                                         gate.require(if (enable) "Turn on the DNS sinkhole" else "Turn off the DNS sinkhole") {
                                             if (enable) {
-                                                DnsDomainRuleRegistry.blockGamingDomains = true
-                                                gamingDomainPackEnabled = true
-                                                DnsDomainRuleRegistry.customDomainMatcher = { domain ->
-                                                    GamingDomainPack.matchesGamingDomain(domain) != null ||
-                                                        SharedAppSessionManager.isSharedTarget("webgame:$domain")
-                                                }
+                                                WebGameBlocking.setSinkholeEnabled(context, true)
                                                 val prep = android.net.VpnService.prepare(context)
                                                 if (prep != null) {
                                                     vpnPrepareLauncher.launch(prep)
@@ -848,14 +843,13 @@ fun LockoutRoute(
                                                         action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
                                                     }
                                                     androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
-                                                    vpnDnsSinkholeActive = true
                                                 }
                                             } else {
                                                 val stopIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
                                                     action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_STOP
                                                 }
+                                                WebGameBlocking.setSinkholeEnabled(context, false)
                                                 context.startService(stopIntent)
-                                                vpnDnsSinkholeActive = false
                                             }
                                         }
                                     }

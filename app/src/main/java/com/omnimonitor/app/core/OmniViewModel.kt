@@ -502,7 +502,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleBlockedPackage(packageName: String) {
-        LocalFirewallVpnService.toggleBlockedPackage(packageName)
+        LocalFirewallVpnService.toggleBlockedPackage(getApplication(), packageName)
     }
 
     private fun startLiveTelemetry() {
@@ -632,6 +632,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            LocalFirewallVpnService.config(getApplication())
             LocalFirewallVpnService.state.collect { fw ->
                 _uiState.update { it.copy(firewall = fw) }
             }

@@ -104,6 +104,7 @@ class GuardMonitorService : Service() {
                 0
             }
         )
+        com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.resumeIfEnabled(applicationContext)
         startLoop()
     }
 

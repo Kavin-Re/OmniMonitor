@@ -2,8 +2,13 @@ package com.omnimonitor.app.telemetry.firewall
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -11,6 +16,11 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.core.app.NotificationCompat
+import com.omnimonitor.app.core.dns.DnsDomainRuleRegistry
+import java.io.FileDescriptor
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.InetAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,10 +35,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.FileDescriptor
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.nio.ByteBuffer
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class FirewallPacketLog(
     val timestampMs: Long,
@@ -45,43 +55,58 @@ data class FirewallState(
     val blockedPackages: Set<String> = emptySet(),
     val gamingDomainPackEnabled: Boolean = false,
     val dnsSinkholeMode: Boolean = false,
+    /** Apps are being blocked, which needs the tunnel for itself, so names are not filtered meanwhile. */
+    val dnsSinkholePaused: Boolean = false,
+    /** Private DNS is set to a fixed provider. Those lookups are encrypted and never reach the sinkhole. */
+    val bypassedByPrivateDns: Boolean = false,
     val recentLogs: List<FirewallPacketLog> = emptyList()
 )
 
 /**
- * Lightweight local VPN firewall that drops traffic for user-selected packages
- * and parses IPv4 TCP/UDP/DNS headers on blocked packets for inspection.
+ * Lightweight local VPN firewall that drops traffic for user-selected packages, or answers DNS questions
+ * for blocked names itself and passes the others on.
  */
 class LocalFirewallVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var wakePipeRead: FileDescriptor? = null
     private var wakePipeWrite: FileDescriptor? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tunnelLock = Mutex()
     private var readerJob: Job? = null
     private var watchJob: Job? = null
+    private val forwarder = DnsForwarder(
+        scope = scope,
+        servers = ::upstreamServers,
+        prepareUdp = { socket -> protect(socket); underlyingNetwork()?.let { runCatching { it.bindSocket(socket) } } },
+        prepareTcp = { socket -> protect(socket); underlyingNetwork()?.let { runCatching { it.bindSocket(socket) } } }
+    )
 
     override fun onCreate() {
         super.onCreate()
+        config(this)
         watchJob = scope.launch {
             _state
-                .map { it.blockedPackages to it.gamingDomainPackEnabled }
+                .map { Triple(it.blockedPackages, it.gamingDomainPackEnabled, it.dnsSinkholeMode) }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect {
-                    if (_state.value.isActive) {
-                        startOrRebuildTunnel()
-                    }
-                }
+                .collect { if (_state.value.isActive) rebuildTunnel() }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            updateConfig(this) { it.copy(enabled = false) }
             stopFirewall()
             return START_NOT_STICKY
         }
+        // A null intent means that Android restarted the service, which continues with the saved configuration.
         startForegroundVpn()
-        startOrRebuildTunnel()
+        if (intent != null) updateConfig(this) { it.copy(enabled = true) }
+        if (!config(this).enabled) {
+            stopFirewall()
+            return START_NOT_STICKY
+        }
+        scope.launch { rebuildTunnel() }
         return START_STICKY
     }
 
@@ -118,69 +143,95 @@ class LocalFirewallVpnService : VpnService() {
         }
     }
 
-    private fun closePipe() {
-        wakePipeWrite?.let { runCatching { Os.close(it) } }
-        wakePipeRead?.let { runCatching { Os.close(it) } }
-        wakePipeWrite = null
-        wakePipeRead = null
+    private suspend fun rebuildTunnel() = tunnelLock.withLock {
+        closeTunnel()
+        val plan = TunnelPlan.of(config(this), packageName, ::isInstalled)
+        val tun = when (plan) {
+            TunnelPlan.Off -> null
+            else -> runCatching { newBuilder(plan)?.establish() }.getOrNull()
+        }
+        _state.update {
+            it.copy(
+                isActive = tun != null,
+                dnsSinkholePaused = plan is TunnelPlan.BlockApps && it.dnsSinkholeMode,
+                bypassedByPrivateDns = plan == TunnelPlan.DnsOnly && usesFixedPrivateDns()
+            )
+        }
+        if (tun == null) {
+            // Nothing to do, or the VPN permission went to another app.
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return@withLock
+        }
+        tunInterface = tun
+        val pipe = runCatching { Os.pipe() }.getOrNull()
+        wakePipeRead = pipe?.getOrNull(0)
+        wakePipeWrite = pipe?.getOrNull(1)
+        val wake = wakePipeRead
+        readerJob = scope.launch { readPackets(tun, wake, dropAll = plan is TunnelPlan.BlockApps) }
     }
 
-    private fun startOrRebuildTunnel() {
-        readerJob?.cancel()
-        closePipe()
-        tunInterface?.close()
-        tunInterface = null
-        // Self-exclude OmniMonitor so our own sync/UI traffic never enters the blackhole TUN.
-        val blocked = _state.value.blockedPackages - packageName
-        val dnsOnly = blocked.isEmpty() && _state.value.dnsSinkholeMode
-        if (blocked.isEmpty() && !dnsOnly) {
-            _state.update { it.copy(isActive = false) }
-            stopSelf()
-            return
-        }
-
+    private fun newBuilder(plan: TunnelPlan): Builder? {
         val builder = Builder()
             .setSession("OmniMonitor Firewall")
             .addAddress("10.0.0.2", 32)
             .addAddress("fd00:1::2", 128)
-
-        if (dnsOnly) {
-            builder.addDnsServer("10.0.0.1")
-            builder.addRoute("10.0.0.1", 32)
-            builder.addDnsServer("fd00:1::1")
-            builder.addRoute("fd00:1::1", 128)
-            runCatching { builder.addDisallowedApplication(packageName) }
-        } else {
-            builder.addRoute("0.0.0.0", 0)
-            builder.addRoute("::", 0)
-            blocked.forEach { pkg ->
-                try {
-                    builder.addAllowedApplication(pkg)
-                } catch (_: Exception) {
-                }
+        when (plan) {
+            TunnelPlan.DnsOnly -> {
+                builder.addDnsServer("10.0.0.1").addRoute("10.0.0.1", 32)
+                builder.addDnsServer("fd00:1::1").addRoute("fd00:1::1", 128)
+                runCatching { builder.addDisallowedApplication(packageName) }
             }
-        }
-
-        val tun = builder.establish()
-        tunInterface = tun
-        _state.update { it.copy(isActive = tun != null) }
-
-        if (tun != null) {
-            val pipe = runCatching { Os.pipe() }.getOrNull()
-            wakePipeRead = pipe?.getOrNull(0)
-            wakePipeWrite = pipe?.getOrNull(1)
-            readerJob = scope.launch {
-                readBlockedPackets(tun)
+            is TunnelPlan.BlockApps -> {
+                val added = plan.packages.count { pkg -> runCatching { builder.addAllowedApplication(pkg) }.isSuccess }
+                if (added == 0) return null // Uninstalled a moment ago. See TunnelPlan.of.
+                builder.addRoute("0.0.0.0", 0).addRoute("::", 0)
             }
+            TunnelPlan.Off -> return null
         }
+        return builder
     }
 
-    private suspend fun readBlockedPackets(tun: ParcelFileDescriptor) {
+    private fun isInstalled(pkg: String): Boolean = try {
+        packageManager.getApplicationInfo(pkg, 0)
+        true
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    /** Wakes the reader and waits for it, so it can never read from a descriptor number that was used again. */
+    private suspend fun closeTunnel() {
+        val reader = readerJob
+        readerJob = null
+        reader?.cancel()
+        wakePipeWrite?.let { w -> runCatching { Os.write(w, byteArrayOf(1), 0, 1) } }
+        if (reader != null) withTimeoutOrNull(1_000L) { reader.join() }
+        wakePipeWrite?.let { runCatching { Os.close(it) } }
+        wakePipeRead?.let { runCatching { Os.close(it) } }
+        wakePipeWrite = null
+        wakePipeRead = null
+        runCatching { tunInterface?.close() }
+        tunInterface = null
+        forwarder.clearCache()
+    }
+
+    private fun stopFirewall() {
+        runBlocking { withTimeoutOrNull(2_000L) { tunnelLock.withLock { closeTunnel() } } }
+        _state.update { it.copy(isActive = false) }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private suspend fun readPackets(tun: ParcelFileDescriptor, wakeRead: FileDescriptor?, dropAll: Boolean) {
+        val job = kotlinx.coroutines.currentCoroutineContext()
         val input = FileInputStream(tun.fileDescriptor)
         val output = FileOutputStream(tun.fileDescriptor)
         val buffer = ByteArray(32767)
-        val wakeRead = wakePipeRead
-        while (scope.isActive) {
+        fun send(packet: ByteArray) {
+            // An answer can arrive after the tunnel was replaced. The write then fails, which is fine.
+            if (tunInterface === tun) synchronized(output) { runCatching { output.write(packet) } }
+        }
+        while (job.isActive) {
             if (wakeRead != null) {
                 val pfdTun = StructPollfd().apply {
                     fd = tun.fileDescriptor
@@ -201,267 +252,112 @@ class LocalFirewallVpnService : VpnService() {
                 break
             }
             if (len <= 0) continue
-            parseIpv4Packet(buffer, len)?.let { log ->
-                if (log.isGamingDomainMatch || log.isTrackerMatch) {
-                    DnsNxdomainBuilder.buildNxdomainResponse(buffer, len)?.let { nx ->
-                        runCatching { output.write(nx) }
-                    }
-                } else if (_state.value.dnsSinkholeMode && log.protocol == "UDP" && log.destPort == 53) {
-                    forwardIpv4DnsQuery(buffer, len)?.let { resp ->
-                        runCatching { output.write(resp) }
-                    }
-                }
-                _state.update { s ->
-                    s.copy(recentLogs = (listOf(log) + s.recentLogs).take(100))
-                }
-            } ?: parseIpv6Packet(buffer, len)?.let { log ->
-                if (log.isGamingDomainMatch || log.isTrackerMatch) {
-                    DnsNxdomainBuilder.buildIpv6NxdomainResponse(buffer, len)?.let { nx ->
-                        runCatching { output.write(nx) }
-                    }
-                } else if (_state.value.dnsSinkholeMode && log.protocol == "UDP" && log.destPort == 53) {
-                    forwardIpv6DnsQuery(buffer, len)?.let { resp ->
-                        runCatching { output.write(resp) }
+            val log = DnsPackets.parse(buffer, len, ::isBlockedName) ?: continue
+            val tracker = log.isTrackerMatch && config(this).blockTrackers
+            if (log.protocol == "UDP" && log.destPort == 53) {
+                if (log.isGamingDomainMatch || tracker) {
+                    DnsPackets.nxdomain(buffer, len)?.let(::send)
+                    log.dnsQuery?.let { name -> if (log.isGamingDomainMatch) DnsDomainRuleRegistry.onNameBlocked?.invoke(name) }
+                } else if (!dropAll) {
+                    val request = buffer.copyOf(len)
+                    DnsPackets.dnsPayload(request, len)?.let { query ->
+                        forwarder.forward(query) { answer -> send(DnsPackets.answer(request, answer)) }
                     }
                 }
-                _state.update { s ->
-                    s.copy(recentLogs = (listOf(log) + s.recentLogs).take(100))
-                }
+            }
+            _state.update { s ->
+                s.copy(recentLogs = (listOf(log.copy(isTrackerMatch = tracker)) + s.recentLogs).take(100))
             }
         }
     }
 
-    private fun forwardIpv4DnsQuery(packet: ByteArray, length: Int): ByteArray? {
-        if (length < 28) return null
-        val ihl = (packet[0].toInt() and 0xF) * 4
-        if (ihl < 20 || length <= ihl + 8) return null
-        val dnsPayload = packet.copyOfRange(ihl + 8, length)
-        return runCatching {
-            java.net.DatagramSocket().use { sock ->
-                protect(sock)
-                sock.soTimeout = 1500
-                val upstream = java.net.InetAddress.getByName("8.8.8.8")
-                sock.send(java.net.DatagramPacket(dnsPayload, dnsPayload.size, upstream, 53))
-                val recvBuf = ByteArray(1500)
-                val recvPkt = java.net.DatagramPacket(recvBuf, recvBuf.size)
-                sock.receive(recvPkt)
-                val respDns = recvBuf.copyOf(recvPkt.length)
-                buildIpv4UdpResponse(packet, ihl, respDns)
-            }
-        }.getOrNull()
-    }
+    private fun isBlockedName(name: String): Boolean = _state.value.gamingDomainPackEnabled &&
+        (DnsDomainRuleRegistry.customDomainMatcher?.invoke(name) == true || DnsBlocklist.isEncryptedDnsHost(name))
 
-    private fun buildIpv4UdpResponse(req: ByteArray, ihl: Int, dnsPayload: ByteArray): ByteArray {
-        val totalLen = 20 + 8 + dnsPayload.size
-        val out = ByteArray(totalLen)
-        out[0] = 0x45
-        out[1] = 0
-        out[2] = ((totalLen ushr 8) and 0xFF).toByte()
-        out[3] = (totalLen and 0xFF).toByte()
-        out[6] = 0x40
-        out[8] = 64
-        out[9] = 17
-        System.arraycopy(req, 16, out, 12, 4) // swap src/dst IP
-        System.arraycopy(req, 12, out, 16, 4)
-        var sum = 0
-        for (i in 0 until 20 step 2) {
-            if (i == 10) continue
-            sum += ((out[i].toInt() and 0xFF) shl 8) or (out[i + 1].toInt() and 0xFF)
-        }
-        while ((sum ushr 16) != 0) sum = (sum and 0xFFFF) + (sum ushr 16)
-        val csum = sum.inv() and 0xFFFF
-        out[10] = ((csum ushr 8) and 0xFF).toByte()
-        out[11] = (csum and 0xFF).toByte()
-        out[20] = req[ihl + 2]; out[21] = req[ihl + 3] // swap src/dst ports
-        out[22] = req[ihl]; out[23] = req[ihl + 1]
-        val udpLen = 8 + dnsPayload.size
-        out[24] = ((udpLen ushr 8) and 0xFF).toByte()
-        out[25] = (udpLen and 0xFF).toByte()
-        System.arraycopy(dnsPayload, 0, out, 28, dnsPayload.size)
-        return out
-    }
-
-    private fun forwardIpv6DnsQuery(packet: ByteArray, length: Int): ByteArray? {
-        if (length < 48) return null
-        val nextHdr = packet[6].toInt() and 0xFF
-        if (nextHdr != 17) return null
-        val dnsPayload = packet.copyOfRange(48, length)
-        return runCatching {
-            java.net.DatagramSocket().use { sock ->
-                protect(sock)
-                sock.soTimeout = 1500
-                val upstream = java.net.InetAddress.getByName("8.8.8.8")
-                sock.send(java.net.DatagramPacket(dnsPayload, dnsPayload.size, upstream, 53))
-                val recvBuf = ByteArray(1500)
-                val recvPkt = java.net.DatagramPacket(recvBuf, recvBuf.size)
-                sock.receive(recvPkt)
-                val respDns = recvBuf.copyOf(recvPkt.length)
-                buildIpv6UdpResponse(packet, respDns)
-            }
-        }.getOrNull()
-    }
-
-    private fun buildIpv6UdpResponse(req: ByteArray, dnsPayload: ByteArray): ByteArray {
-        val udpLen = 8 + dnsPayload.size
-        val out = ByteArray(40 + udpLen)
-        out[0] = 0x60
-        out[4] = ((udpLen ushr 8) and 0xFF).toByte()
-        out[5] = (udpLen and 0xFF).toByte()
-        out[6] = 17 // UDP
-        out[7] = 64 // Hop limit
-        System.arraycopy(req, 24, out, 8, 16) // swap src/dst IPv6
-        System.arraycopy(req, 8, out, 24, 16)
-        out[40] = req[42]; out[41] = req[43] // swap src/dst ports
-        out[42] = req[40]; out[43] = req[41]
-        out[44] = ((udpLen ushr 8) and 0xFF).toByte()
-        out[45] = (udpLen and 0xFF).toByte()
-        System.arraycopy(dnsPayload, 0, out, 48, dnsPayload.size)
-
-        // Mandatory IPv6 UDP checksum (RFC 2460)
-        var sum = 0L
-        for (i in 8 until 40 step 2) {
-            sum += ((out[i].toInt() and 0xFF) shl 8) or (out[i + 1].toInt() and 0xFF)
-        }
-        sum += udpLen.toLong()
-        sum += 17L
-        var idx = 40
-        while (idx + 1 < out.size) {
-            if (idx != 46) {
-                sum += ((out[idx].toInt() and 0xFF) shl 8) or (out[idx + 1].toInt() and 0xFF)
-            }
-            idx += 2
-        }
-        if (idx < out.size) sum += (out[idx].toInt() and 0xFF) shl 8
-        while ((sum ushr 16) != 0L) sum = (sum and 0xFFFF) + (sum ushr 16)
-        val csum = (sum.inv().toInt() and 0xFFFF).let { if (it == 0) 0xFFFF else it }
-        out[46] = ((csum ushr 8) and 0xFF).toByte()
-        out[47] = (csum and 0xFF).toByte()
-        return out
-    }
-
-    private fun parseIpv6Packet(data: ByteArray, length: Int): FirewallPacketLog? {
-        if (length < 44) return null
-        val version = (data[0].toInt() ushr 4) and 0xF
-        if (version != 6) return null
-        val nextHdr = data[6].toInt() and 0xFF
-        val proto = when (nextHdr) {
-            6 -> "TCP"
-            17 -> "UDP"
-            else -> "IPv6-$nextHdr"
-        }
-        val destPort = if (nextHdr == 6 || nextHdr == 17) {
-            ByteBuffer.wrap(data, 42, 2).short.toInt() and 0xFFFF
-        } else 0
-        val dnsQuery = if (nextHdr == 17 && destPort == 53 && length > 60) {
-            parseDnsQname(data, 48, length)
-        } else null
-        return FirewallPacketLog(
-            timestampMs = System.currentTimeMillis(),
-            protocol = proto,
-            destIp = "IPv6",
-            destPort = destPort,
-            dnsQuery = dnsQuery,
-            isTrackerMatch = DnsBlocklist.isTrackerDomain(dnsQuery),
-            isGamingDomainMatch = _state.value.gamingDomainPackEnabled &&
-                dnsQuery != null &&
-                com.omnimonitor.app.core.dns.DnsDomainRuleRegistry.customDomainMatcher?.invoke(dnsQuery) == true
-        )
-    }
-
-    private fun parseIpv4Packet(data: ByteArray, length: Int): FirewallPacketLog? {
-        if (length < 20) return null
-        val version = (data[0].toInt() ushr 4) and 0xF
-        if (version != 4) return null
-        val ihl = (data[0].toInt() and 0xF) * 4
-        if (ihl < 20 || length < ihl + 4) return null
-
-        val protoNum = data[9].toInt() and 0xFF
-        val proto = when (protoNum) {
-            6 -> "TCP"
-            17 -> "UDP"
-            else -> "IP-$protoNum"
-        }
-        val destIp = "${data[16].toInt() and 0xFF}.${data[17].toInt() and 0xFF}.${data[18].toInt() and 0xFF}.${data[19].toInt() and 0xFF}"
-        val destPort = if (protoNum == 6 || protoNum == 17) {
-            ByteBuffer.wrap(data, ihl + 2, 2).short.toInt() and 0xFFFF
-        } else 0
-
-        val dnsQuery = if (protoNum == 17 && destPort == 53 && length > ihl + 20) {
-            parseDnsQname(data, ihl + 8, length)
-        } else null
-
-        return FirewallPacketLog(
-            timestampMs = System.currentTimeMillis(),
-            protocol = proto,
-            destIp = destIp,
-            destPort = destPort,
-            dnsQuery = dnsQuery,
-            isTrackerMatch = DnsBlocklist.isTrackerDomain(dnsQuery),
-            isGamingDomainMatch = _state.value.gamingDomainPackEnabled &&
-                dnsQuery != null &&
-                com.omnimonitor.app.core.dns.DnsDomainRuleRegistry.customDomainMatcher?.invoke(dnsQuery) == true
-        )
-    }
-
-    private fun parseDnsQname(data: ByteArray, udpStart: Int, totalLen: Int): String? {
-        return try {
-            var pos = udpStart + 12
-            val labels = mutableListOf<String>()
-            while (pos < totalLen) {
-                val labelLen = data[pos].toInt() and 0xFF
-                if (labelLen == 0) break
-                if (pos + 1 + labelLen > totalLen) return null
-                labels += String(data, pos + 1, labelLen, Charsets.US_ASCII)
-                pos += 1 + labelLen
-            }
-            labels.takeIf { it.isNotEmpty() }?.joinToString(".")
-        } catch (_: Exception) {
-            null
+    /** This app is outside the tunnel, so its active network is the real one. */
+    private fun underlyingNetwork(): Network? {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+        return cm.activeNetwork?.takeIf {
+            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true
         }
     }
 
-    private fun stopFirewall() {
-        val jobToJoin = readerJob
-        readerJob = null
-        wakePipeWrite?.let { w ->
-            runCatching { Os.write(w, byteArrayOf(1), 0, 1) }
-        }
-        jobToJoin?.cancel()
-        if (jobToJoin != null) {
-            runCatching { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(500L) { jobToJoin.join() } } }
-        }
-        closePipe()
-        tunInterface?.close()
-        tunInterface = null
-        _state.update { it.copy(isActive = false) }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+    private fun upstreamServers(): List<InetAddress> {
+        val own = runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            underlyingNetwork()?.let { cm.getLinkProperties(it)?.dnsServers }
+        }.getOrNull().orEmpty().filterNot { it.hostAddress in OWN_ADDRESSES }
+        return own + FALLBACK_SERVER
     }
+
+    private fun usesFixedPrivateDns(): Boolean = runCatching {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        underlyingNetwork()?.let { cm.getLinkProperties(it)?.privateDnsServerName } != null
+    }.getOrDefault(false)
 
     companion object {
         const val ACTION_START = "com.omnimonitor.app.FIREWALL_START"
         const val ACTION_STOP = "com.omnimonitor.app.FIREWALL_STOP"
 
+        private val OWN_ADDRESSES = setOf("10.0.0.1", "fd00:1::1", "fd00:1:0:0:0:0:0:1")
+        private val FALLBACK_SERVER: InetAddress = InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))
+
         private val _state = MutableStateFlow(FirewallState())
         val state: StateFlow<FirewallState> = _state.asStateFlow()
 
-        fun toggleBlockedPackage(packageName: String) {
-            _state.update { current ->
-                val updated = if (packageName in current.blockedPackages) {
-                    current.blockedPackages - packageName
-                } else {
-                    current.blockedPackages + packageName
-                }
-                current.copy(blockedPackages = updated)
+        @Volatile
+        private var loaded: FirewallConfig? = null
+
+        /** The saved configuration. The first call also puts it into [state]. */
+        fun config(context: Context): FirewallConfig = loaded ?: synchronized(this) {
+            loaded ?: FirewallConfigStore.load(context).also(::publish)
+        }
+
+        private fun publish(config: FirewallConfig) {
+            loaded = config
+            _state.update {
+                it.copy(
+                    blockedPackages = config.blockedPackages,
+                    gamingDomainPackEnabled = config.gamingDomainPackEnabled,
+                    dnsSinkholeMode = config.dnsSinkholeMode
+                )
             }
         }
 
-        fun setGamingDomainPackEnabled(enabled: Boolean) {
-            _state.update { it.copy(gamingDomainPackEnabled = enabled) }
+        /** Changes and saves the configuration. A running tunnel follows by itself. */
+        fun updateConfig(context: Context, change: (FirewallConfig) -> FirewallConfig) = synchronized(this) {
+            val updated = change(config(context))
+            FirewallConfigStore.save(context, updated)
+            publish(updated)
         }
 
-        fun setDnsSinkholeMode(enabled: Boolean) {
-            _state.update { it.copy(dnsSinkholeMode = enabled) }
+        fun toggleBlockedPackage(context: Context, packageName: String) = updateConfig(context) {
+            it.copy(
+                blockedPackages = if (packageName in it.blockedPackages) {
+                    it.blockedPackages - packageName
+                } else {
+                    it.blockedPackages + packageName
+                }
+            )
+        }
+
+        fun setDnsSinkholeMode(context: Context, enabled: Boolean) =
+            updateConfig(context) { it.copy(dnsSinkholeMode = enabled) }
+
+        /** Starts the service again after a restart of the phone or the app, if it was on and is still allowed to run. */
+        fun resumeIfEnabled(context: Context) {
+            if (!config(context).enabled || _state.value.isActive) return
+            runCatching {
+                if (prepare(context) != null) return
+                val intent = Intent(context, LocalFirewallVpnService::class.java).setAction(ACTION_START)
+                androidx.core.content.ContextCompat.startForegroundService(context, intent)
+            }
+        }
+
+        @androidx.annotation.VisibleForTesting
+        internal fun forgetLoadedConfigForTest() {
+            loaded = null
+            _state.value = FirewallState()
         }
     }
 }
