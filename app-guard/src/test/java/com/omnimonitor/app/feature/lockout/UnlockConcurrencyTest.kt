@@ -52,7 +52,7 @@ class UnlockConcurrencyTest {
         repeat(5) {
             ParentCommandEngine.resetLocalPinFailures(context)
             enterAtOnce(5, "1111")
-            assertTrue(enterAtOnce(1, "4829").single().message.startsWith("Locked"))
+            assertTrue(enterAtOnce(1, "4829").single().message.startsWith("Entry is paused"))
         }
     }
 }

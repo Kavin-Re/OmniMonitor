@@ -109,7 +109,14 @@ object TrustedTimeClock {
         val networkUtc = networkUtcMs() ?: wallClockUtcMs.takeIf { context != null && systemClockIsMaintained(context) }
         if (networkUtc != null) {
             if (context != null) {
-                saveAnchor(context, networkUtc, elapsedRealtimeMs, bootId)
+                // Asked several times a second, so the file is written only when it would say something new.
+                val saved = loadAnchor(context)
+                if (saved == null || saved.anchorBootId != bootId ||
+                    elapsedRealtimeMs - saved.anchorElapsedMs !in 0 until ANCHOR_SAVE_INTERVAL_MS ||
+                    kotlin.math.abs(project(saved, elapsedRealtimeMs) - networkUtc) > 1_000L
+                ) {
+                    saveAnchor(context, networkUtc, elapsedRealtimeMs, bootId)
+                }
                 behindWallClock = false
             }
             return TrustedTimeReading(

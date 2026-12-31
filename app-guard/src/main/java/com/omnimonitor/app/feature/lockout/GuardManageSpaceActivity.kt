@@ -6,6 +6,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -68,13 +69,14 @@ class GuardManageSpaceActivity : ComponentActivity() {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .verticalScroll(androidx.compose.foundation.rememberScrollState())
                             .padding(20.dp),
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text("Manage OmniGuard Space", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "App data holds active time budgets, Quick PIN, and pairing keys. Enter Quick PIN, TOTP, or a recovery code to clear cached logs.",
+                            "This clears temporary files only. Time limits, the PIN and the pairing stay.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -82,7 +84,7 @@ class GuardManageSpaceActivity : ComponentActivity() {
                         OutlinedTextField(
                             value = code,
                             onValueChange = { code = it },
-                            label = { Text("Quick PIN / TOTP / Recovery Code") },
+                            label = { Text("PIN, code or recovery code") },
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             singleLine = true,
@@ -95,6 +97,7 @@ class GuardManageSpaceActivity : ComponentActivity() {
                                     val dao = AppDatabase.getInstance(applicationContext).lockDao()
                                     val hasGuard = ParentCommandEngine.hasLocalParentPin(applicationContext) ||
                                         withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true }
+                                    var refusal: String? = null
                                     val authorized = if (!hasGuard) {
                                         true
                                     } else {
@@ -105,17 +108,18 @@ class GuardManageSpaceActivity : ComponentActivity() {
                                                 code,
                                                 TrustedTimeClock.now().trustedUtcMs,
                                                 SystemClock.elapsedRealtime()
-                                            ).authorized
+                                            ).also { if (!it.authorized) refusal = it.message }.authorized
                                         }
                                     }
                                     if (!authorized) {
-                                        status = "Authorization required to clear cache/logs."
+                                        code = ""
+                                        status = refusal
                                         return@launch
                                     }
                                     withContext(Dispatchers.IO) {
                                         applicationContext.cacheDir.deleteRecursively()
                                     }
-                                    status = "App cache cleared safely (budgets & PIN preserved)."
+                                    status = "Temporary files are cleared."
                                 }
                             }) { Text("Clear Cache Only") }
                             OutlinedButton(onClick = { finish() }) { Text("Cancel") }

@@ -4,7 +4,7 @@ import android.content.Context
 import com.omnimonitor.app.core.notifications.NotificationTier
 import com.omnimonitor.app.core.notifications.OmniNotificationRouter
 
-/** Tells the child a few minutes ahead that Night Quiet is about to start. */
+/** Tells the child a few minutes ahead that Night Quiet or study time is about to start. */
 object WindDownReminder {
     val CHOICES = listOf(10, 5, 2)
     private const val PREFS = "omni_child_space"
@@ -22,18 +22,28 @@ object WindDownReminder {
         return ScheduleAndBurstEngine.isWithinSchedule(leadIn, trustedUtcMs)
     }
 
+    /**
+     * On a child's phone always, on a shared phone only while a limited app is open: there the notification would
+     * otherwise tell a parent every evening about games that nobody plays.
+     */
     fun check(context: Context, trustedUtcMs: Long = TrustedTimeClock.now(context = context).trustedUtcMs) {
-        val schedule = GameLockoutCoordinator.sleepSchedule
-        if (!isDue(schedule, minutesBefore(context), trustedUtcMs)) return
-        if (!ChildModePolicy.isChildRestricted(ParentCommandEngine.getRole(context), DeviceOwnerEnforcer.isDeviceOwner(context))) return
-        OmniNotificationRouter.post(
-            context = context,
-            tier = NotificationTier.P2_HEADS_UP,
-            dedupKey = "wind_down",
-            cooldownMs = 60 * 60_000L,
-            title = "Time to wind down",
-            body = "Night Quiet starts at ${GameLockoutCoordinator.formatMinuteOfDay(schedule.startMinuteOfDay)}.",
-            targetRoute = "lockout"
-        )
+        val childPhone = ChildModePolicy.isChildRestricted(ParentCommandEngine.getRole(context), DeviceOwnerEnforcer.isDeviceOwner(context))
+        val sharedInUse = SharedAppSessionManager.isSharedModeActive(context) && GameLockoutCoordinator.isLimitedAppOpen() &&
+            !ParentModeManager.isActive(context)
+        if (!childPhone && !sharedInUse) return
+        for ((schedule, name) in listOf(
+            GameLockoutCoordinator.sleepSchedule to "Night Quiet", GameLockoutCoordinator.studySchedule to "Study time"
+        )) {
+            if (!isDue(schedule, minutesBefore(context), trustedUtcMs)) continue
+            OmniNotificationRouter.post(
+                context = context,
+                tier = NotificationTier.P2_HEADS_UP,
+                dedupKey = "wind_down_${schedule.id}",
+                cooldownMs = 60 * 60_000L,
+                title = "$name starts at ${GameLockoutCoordinator.formatMinuteOfDay(schedule.startMinuteOfDay)}",
+                body = "Games rest until ${GameLockoutCoordinator.formatMinuteOfDay(schedule.endMinuteOfDay)}. A good moment to finish up.",
+                targetRoute = "lockout"
+            )
+        }
     }
 }

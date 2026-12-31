@@ -2,32 +2,40 @@ package com.omnimonitor.app.feature.lockout
 
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import com.omniguard.app.BuildConfig
 import com.omniguard.app.GuardMonitorService
+import com.omnimonitor.app.core.PermissionChecker
+import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.notifications.NotificationTier
 import com.omnimonitor.app.core.notifications.OmniNotificationRouter
 
 /**
- * Zero-ritual "Parent Mode Until Lock" for shared phones.
+ * Zero-ritual Parent Mode for shared phones.
  *
- * Entering the Parent PIN/TOTP once pauses all budgets, choosers, and locks until:
- * - Phone locks (`isKeyguardLocked == true`) -> ends immediately, even during grace.
- * - Screen stays off (`!isInteractive`) for >= 20s -> ends.
- * - Phone sits idle on Home/Launcher for >= 2m -> ends.
- * - 60m hard cap is reached -> ends.
- * - Parent taps "Lock Parent Mode" in the ongoing notification -> ends immediately.
+ * One accepted PIN, code or recovery code pauses all limits until:
+ * - the phone locks: ends at once, also within the grace below;
+ * - the screen stays off, or a screensaver runs, for [SCREEN_OFF_GRACE_MS];
+ * - the home screen is all that is open for [HOME_IDLE_TIMEOUT_MS];
+ * - [MAX_DURATION_MS] have passed;
+ * - the parent taps "End Now".
  *
- * Also stores [isChildSharesFingerprint] (defaults true on `sharedPhone`), which disables
- * `BiometricPrompt` unlock in `LockedAppActivity` when the child's finger is enrolled.
+ * The phone can sleep through a lock, so a missed tick must never keep the mode alive. The screen-off time is saved,
+ * and it is checked when the screen comes back and again after a restart of the app.
+ *
+ * Also stores [isChildSharesFingerprint], which removes the fingerprint button from the lock screen.
  */
 object ParentModeManager {
     private const val PREFS = "omniguard_parent_mode"
     private const val KEY_STARTED_ELAPSED = "started_elapsed_ms"
+    private const val KEY_SCREEN_OFF_ELAPSED = "screen_off_elapsed_ms"
     private const val KEY_BOOT_COUNT = "boot_count"
     private const val KEY_CHILD_SHARES_FINGERPRINT = "child_shares_fingerprint"
 
@@ -35,6 +43,7 @@ object ParentModeManager {
     const val SCREEN_OFF_GRACE_MS = 20_000L
     const val HOME_IDLE_TIMEOUT_MS = 2L * 60_000L
     const val PARENT_MODE_NOTIF_ID = 9415
+    const val HOW_IT_ENDS = "Ends when the phone locks, after 2 minutes on the home screen, or after 1 hour."
 
     @Volatile
     private var startedAtElapsedMs: Long? = null
@@ -42,16 +51,18 @@ object ParentModeManager {
     private var screenOffSinceElapsedMs: Long? = null
     @Volatile
     private var idleOnHomeSinceElapsedMs: Long? = null
+    /** Android calls the phone "interactive" while a screensaver runs. */
     @Volatile
-    private var cachedLauncherPackages: Set<String>? = null
+    private var dreaming = false
 
+    /** Without a choice, a phone that is used together counts as one where a child's finger may be enrolled. */
     fun isChildSharesFingerprint(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return if (prefs.contains(KEY_CHILD_SHARES_FINGERPRINT)) {
-            prefs.getBoolean(KEY_CHILD_SHARES_FINGERPRINT, BuildConfig.SHARED_PHONE_ONLY)
-        } else {
-            BuildConfig.SHARED_PHONE_ONLY
-        }
+        if (prefs.contains(KEY_CHILD_SHARES_FINGERPRINT)) return prefs.getBoolean(KEY_CHILD_SHARES_FINGERPRINT, true)
+        return BuildConfig.SHARED_PHONE_ONLY || (
+            ParentCommandEngine.getRole(context) == DeviceRole.STANDALONE &&
+                SharedAppSessionManager.isSharedModeActive(context)
+            )
     }
 
     fun setChildSharesFingerprint(context: Context, shares: Boolean) {
@@ -59,6 +70,33 @@ object ParentModeManager {
             .edit()
             .putBoolean(KEY_CHILD_SHARES_FINGERPRINT, shares)
             .apply()
+    }
+
+    /** A child's own phone has no Parent Mode: its limits are changed from the parent's phone. */
+    fun isOffered(context: Context): Boolean =
+        ParentCommandEngine.getRole(context) != DeviceRole.CHILD_MANAGED && !SelfProtection.isChildPhone(context)
+
+    /** Checks the code, and when it is right starts Parent Mode and opens everything that was locked. */
+    suspend fun unlock(context: Context, code: String): TotpChallengeOutcome {
+        if (!isOffered(context)) return TotpChallengeOutcome(false, message = "Parent Mode is not available on a child's phone.")
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val outcome = TotpVerificationService.verifyWithPinOrTotp(
+            context, dao, code, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+        )
+        if (outcome.authorized) {
+            startParentMode(context)
+            OwnerAuth.recordEvent(dao, "PARENT_MODE_STARTED", outcome.message)
+            GameLockoutCoordinator.releaseAllLocks(context)
+            GameLockoutCoordinator.tickEnforcement(context)
+        }
+        return outcome
+    }
+
+    /** The parent hands the phone back: everything a code opened ends, also a session from before Parent Mode. */
+    suspend fun endNow(context: Context) {
+        endParentMode(context)
+        SharedAppSessionManager.endAdultSession(context)
+        GameLockoutCoordinator.tickEnforcement(context)
     }
 
     @Synchronized
@@ -69,9 +107,11 @@ object ParentModeManager {
         startedAtElapsedMs = nowElapsedMs
         screenOffSinceElapsedMs = null
         idleOnHomeSinceElapsedMs = null
+        dreaming = false
         context?.let {
-            it.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            prefs(it).edit()
                 .putLong(KEY_STARTED_ELAPSED, nowElapsedMs)
+                .remove(KEY_SCREEN_OFF_ELAPSED)
                 .putInt(KEY_BOOT_COUNT, SharedAppSessionManager.safeBootCount(it))
                 .apply()
             postOngoingNotification(it)
@@ -84,19 +124,46 @@ object ParentModeManager {
         screenOffSinceElapsedMs = null
         idleOnHomeSinceElapsedMs = null
         context?.let {
-            it.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .remove(KEY_STARTED_ELAPSED)
-                .remove(KEY_BOOT_COUNT)
-                .apply()
+            if (prefs(it).contains(KEY_STARTED_ELAPSED)) {
+                // Written at once: a mode that was ended must not come back when the process dies now.
+                prefs(it).edit()
+                    .remove(KEY_STARTED_ELAPSED)
+                    .remove(KEY_SCREEN_OFF_ELAPSED)
+                    .remove(KEY_BOOT_COUNT)
+                    .commit()
+            }
             cancelOngoingNotification(it)
         }
     }
 
+    /** The screen went off or a screensaver started. The CPU may sleep before the next tick, so the time is saved here. */
     @Synchronized
-    fun onScreenOff(nowElapsedMs: Long = safeElapsedRealtime()) {
-        if (startedAtElapsedMs != null && screenOffSinceElapsedMs == null) {
+    fun onScreenOff(
+        context: Context? = null,
+        nowElapsedMs: Long = safeElapsedRealtime(),
+        isKeyguardLocked: Boolean = false,
+        isDream: Boolean = false
+    ) {
+        dreaming = isDream
+        if (!isActive(context, nowElapsedMs)) return
+        if (isKeyguardLocked) {
+            endParentMode(context)
+        } else if (screenOffSinceElapsedMs == null) {
             screenOffSinceElapsedMs = nowElapsedMs
+            context?.let { prefs(it).edit().putLong(KEY_SCREEN_OFF_ELAPSED, nowElapsedMs).apply() }
         }
+    }
+
+    /** [wasUnlocked]: somebody has just opened a secure lock screen, so the phone was locked, whoever that was. */
+    @Synchronized
+    fun onScreenBack(
+        context: Context? = null,
+        nowElapsedMs: Long = safeElapsedRealtime(),
+        isKeyguardLocked: Boolean = false,
+        wasUnlocked: Boolean = false
+    ) {
+        dreaming = false
+        if (isActive(context, nowElapsedMs) && (isKeyguardLocked || wasUnlocked)) endParentMode(context)
     }
 
     @Synchronized
@@ -108,20 +175,25 @@ object ParentModeManager {
             restoreFromPrefs(context, nowElapsedMs)
         }
         val started = startedAtElapsedMs ?: return false
-        if (nowElapsedMs - started >= MAX_DURATION_MS) {
-            endParentMode(context)
+        if (nowElapsedMs - started >= MAX_DURATION_MS || wasOffTooLong(nowElapsedMs)) {
+            // Without a context the notification could not be removed, so the next call with one ends the mode.
+            context?.let(::endParentMode)
             return false
         }
         return true
     }
 
+    private fun wasOffTooLong(nowElapsedMs: Long): Boolean =
+        screenOffSinceElapsedMs?.let { nowElapsedMs - it >= SCREEN_OFF_GRACE_MS } == true
+
+    /** [visiblePackages] is null when nobody looked, and then being on the home screen is not judged. */
     @Synchronized
     fun evaluateAndTick(
         context: Context?,
         nowElapsedMs: Long,
         isInteractive: Boolean,
         isKeyguardLocked: Boolean,
-        visiblePackages: Set<String>,
+        visiblePackages: Set<String>?,
         launcherPackages: Set<String>? = null
     ): Boolean {
         if (!isActive(context, nowElapsedMs)) return false
@@ -132,24 +204,21 @@ object ParentModeManager {
             return false
         }
 
-        if (!isInteractive) {
-            val offAt = screenOffSinceElapsedMs ?: nowElapsedMs.also { screenOffSinceElapsedMs = it }
-            if (nowElapsedMs - offAt >= SCREEN_OFF_GRACE_MS) {
-                endParentMode(context)
-                return false
-            }
+        if (!isInteractive || dreaming) {
+            onScreenOff(context, nowElapsedMs, isDream = dreaming)
             return true
         }
 
-        screenOffSinceElapsedMs = null
-
-        val launchers = launcherPackages ?: context?.let { resolveLauncherPackages(it) }.orEmpty()
-        val onlyLauncherOrSystem = visiblePackages.isEmpty() || visiblePackages.all { pkg ->
-            pkg in launchers ||
-                pkg == "com.android.systemui" ||
-                pkg == context?.packageName
+        if (screenOffSinceElapsedMs != null) {
+            screenOffSinceElapsedMs = null
+            context?.let { prefs(it).edit().remove(KEY_SCREEN_OFF_ELAPSED).apply() }
         }
-        if (onlyLauncherOrSystem) {
+
+        // OmniGuard itself is not idle: a parent who changes settings here is using the phone.
+        val launchers = launcherPackages ?: context?.let { resolveHomePackage(it) }.orEmpty()
+        val onlyHome = visiblePackages != null &&
+            visiblePackages.all { pkg -> pkg in launchers || pkg == "com.android.systemui" }
+        if (onlyHome) {
             val idleAt = idleOnHomeSinceElapsedMs ?: nowElapsedMs.also { idleOnHomeSinceElapsedMs = it }
             if (nowElapsedMs - idleAt >= HOME_IDLE_TIMEOUT_MS) {
                 endParentMode(context)
@@ -161,14 +230,18 @@ object ParentModeManager {
         return true
     }
 
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** Only after a restart of the app. When it cannot be shown that the phone stayed on and unlocked, the mode is over. */
     private fun restoreFromPrefs(context: Context, nowElapsedMs: Long) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = prefs(context)
         val started = prefs.getLong(KEY_STARTED_ELAPSED, -1L)
         if (started < 0L) return
-        val boot = prefs.getInt(KEY_BOOT_COUNT, -1)
-        if (boot != SharedAppSessionManager.safeBootCount(context) ||
+        if (prefs.getInt(KEY_BOOT_COUNT, -1) != SharedAppSessionManager.safeBootCount(context) ||
             started > nowElapsedMs ||
-            nowElapsedMs - started >= MAX_DURATION_MS
+            nowElapsedMs - started >= MAX_DURATION_MS ||
+            prefs.contains(KEY_SCREEN_OFF_ELAPSED) ||
+            mayHaveBeenLocked(context, nowElapsedMs - started)
         ) {
             endParentMode(context)
             return
@@ -176,16 +249,37 @@ object ParentModeManager {
         startedAtElapsedMs = started
     }
 
-    private fun resolveLauncherPackages(context: Context): Set<String> {
-        cachedLauncherPackages?.let { return it }
-        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val resolved = runCatching {
-            context.packageManager.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                .mapNotNull { it.activityInfo?.packageName }
-                .toSet()
-        }.getOrDefault(emptySet())
-        cachedLauncherPackages = resolved
-        return resolved
+    private fun mayHaveBeenLocked(context: Context, sinceMs: Long): Boolean = runCatching {
+        if (!PermissionChecker.hasUsageStatsPermission(context)) return true
+        val now = System.currentTimeMillis()
+        val events = context.getSystemService(UsageStatsManager::class.java)
+            .queryEvents(now - sinceMs - 1_000L, now + 1_000L) ?: return true
+        val event = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
+                event.eventType == UsageEvents.Event.KEYGUARD_SHOWN
+            ) return true
+        }
+        false
+    }.getOrDefault(true)
+
+    /**
+     * The home app in use. Not every app that could be one: Settings has a hidden home page for the time before the
+     * first unlock, and a parent in Settings is not idle.
+     */
+    private fun resolveHomePackage(context: Context): Set<String> = runCatching {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        setOfNotNull(context.packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName)
+    }.getOrDefault(emptySet())
+
+    @VisibleForTesting
+    @Synchronized
+    internal fun forgetInMemoryForTest() {
+        startedAtElapsedMs = null
+        screenOffSinceElapsedMs = null
+        idleOnHomeSinceElapsedMs = null
+        dreaming = false
     }
 
     private fun postOngoingNotification(context: Context) {
@@ -203,11 +297,12 @@ object ParentModeManager {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val notif = NotificationCompat.Builder(context, NotificationTier.P3_QUIET_DIGEST.channelId)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-                .setContentTitle("Parent Mode active")
-                .setContentText("All limits paused until screen lock or 2m idle.")
+                .setContentTitle("Parent Mode is on")
+                .setContentText("Limits are paused. $HOW_IT_ENDS")
+                .setStyle(NotificationCompat.BigTextStyle().bigText("Limits are paused. $HOW_IT_ENDS"))
                 .setOngoing(true)
                 .setSilent(true)
-                .addAction(0, "Lock Parent Mode", endPending)
+                .addAction(0, "End Now", endPending)
                 .build()
             nm.notify(PARENT_MODE_NOTIF_ID, notif)
         }

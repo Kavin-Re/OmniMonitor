@@ -13,7 +13,7 @@ import java.time.format.DateTimeFormatter
 /** Why a rule locks an app now. [untilUtc] is null when only a change to the rule ends it. */
 data class LockExplanation(val ruleName: String, val cause: String, val untilUtc: Long?) {
     fun opensAgain(nowUtc: Long, zone: ZoneId = ZoneId.systemDefault()): String {
-        if (untilUtc == null) return "It stays locked until the rule is changed."
+        if (untilUtc == null) return "A parent can open it again."
         val now = Instant.ofEpochMilli(nowUtc).atZone(zone).toLocalDate()
         val until = Instant.ofEpochMilli(untilUtc).atZone(zone)
         val time = until.format(DateTimeFormatter.ofPattern("HH:mm"))
@@ -49,11 +49,11 @@ data class LockExplanation(val ruleName: String, val cause: String, val untilUtc
             nowUtc: Long
         ): LockExplanation? {
             val causes = buildList {
-                allowance.lockNowUntilUtc?.let { add(LockExplanation(rule.name, "Locked by the Primary Phone", it)) }
+                allowance.lockNowUntilUtc?.let { add(LockExplanation(rule.name, "Paused by a parent", it)) }
                 for (timer in timers.filter { it.expiresAtUtc > nowUtc }) {
                     when (timer.timerType) {
-                        "STUDY_SPRINT" -> add(LockExplanation(rule.name, "Study sprint", timer.expiresAtUtc))
-                        "COOLDOWN" -> add(LockExplanation(rule.name, "Break after a long session", timer.expiresAtUtc))
+                        "STUDY_SPRINT" -> add(LockExplanation(rule.name, "Study time", timer.expiresAtUtc))
+                        "COOLDOWN" -> add(LockExplanation(rule.name, "Time for a short break", timer.expiresAtUtc))
                     }
                 }
                 for (window in schedules.filter { ScheduleAndBurstEngine.isWithinSchedule(it, nowUtc) }) {
@@ -62,7 +62,7 @@ data class LockExplanation(val ruleName: String, val cause: String, val untilUtc
                 if (usedMs >= allowance.effectiveBudgetMs) {
                     val minutes = allowance.effectiveBudgetMs / 60_000L
                     val reset = LockPolicyEngine.nextResetUtcMs(nowUtc, rule.zoneId, rule.resetHour)
-                    val cause = if (minutes == 0L) "No time is allowed today" else "Today's $minutes minutes are used up"
+                    val cause = if (minutes == 0L) "No play time is planned" else if (minutes == 1L) "Today's 1 minute is used up" else "Today's $minutes minutes are used up"
                     add(LockExplanation(rule.name, cause, reset.takeIf { rule.dailyBudgetMs > 0L }))
                 }
             }

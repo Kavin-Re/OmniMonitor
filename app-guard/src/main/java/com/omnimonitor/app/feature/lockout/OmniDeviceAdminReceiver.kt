@@ -20,7 +20,7 @@ class OmniDeviceAdminReceiver : DeviceAdminReceiver() {
             if (!left) runCatching { getManager(context).lockNow() }
             inBackground {
                 SelfProtection.reportTampering(
-                    context, "DEVICE_ADMIN_REMOVAL_REFUSED", "Somebody tried to turn off OmniGuard",
+                    context, "DEVICE_ADMIN_REMOVAL_REFUSED", "OmniGuard stayed on",
                     "The device admin page was closed. Open OmniGuard to remove it with your PIN.", NOTIFICATION_ID
                 )
             }

@@ -408,13 +408,13 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                     android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, pkg)
                 GameLockoutCoordinator.lockedRuleByPackage[pkg]?.let { putExtra(LockedAppActivity.EXTRA_RULE_ID, it) }
-                putExtra(LockedAppActivity.EXTRA_REASON, "Blocked instantly (Accessibility Guard)")
+                putExtra(LockedAppActivity.EXTRA_REASON, "This app is taking a break.")
             }
             BlockerLauncher.launch(this, intent)
             return
         }
 
-        if (UrlBarGamingWatcher.blockYoutubeShortsEnabled && pkg == "com.google.android.youtube") {
+        if (UrlBarGamingWatcher.blockYoutubeShortsEnabled && !ParentModeManager.isActive(this) && pkg == "com.google.android.youtube") {
             val nowMs = android.os.SystemClock.elapsedRealtime()
             if (nowMs - lastShortsBackAtMs >= 1200L) {
                 val root = rootInActiveWindow
@@ -433,7 +433,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                     runCatching { root.recycle() }
                     if (isShorts) {
                         lastShortsBackAtMs = nowMs
-                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        leaveShorts()
                         return
                     }
                 }
@@ -472,7 +472,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     }
 
     private fun isShorts(address: String) =
-        UrlBarGamingWatcher.blockYoutubeShortsEnabled && address.contains("youtube.com/shorts", ignoreCase = true)
+        UrlBarGamingWatcher.blockYoutubeShortsEnabled && !ParentModeManager.isActive(this) && address.contains("youtube.com/shorts", ignoreCase = true)
 
     /** Closes a system page that could weaken the guard. Returns true when one was closed. */
     private fun guardSystemPages(event: AccessibilityEvent, pkg: String): Boolean {
@@ -661,11 +661,18 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             val nowMs = android.os.SystemClock.elapsedRealtime()
             if (nowMs - lastShortsBackAtMs >= 1200L) {
                 lastShortsBackAtMs = nowMs
-                performGlobalAction(GLOBAL_ACTION_BACK)
+                leaveShorts()
             }
             return
         }
         if (UrlBarGamingWatcher.inspectUrlText(pkg, address) != null) tickGate.request()
+    }
+
+    private fun leaveShorts() {
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        runCatching {
+            android.widget.Toast.makeText(applicationContext, "Shorts are turned off on this phone.", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onInterrupt() {}

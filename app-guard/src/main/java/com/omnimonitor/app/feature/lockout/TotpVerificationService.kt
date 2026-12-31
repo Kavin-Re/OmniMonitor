@@ -33,7 +33,10 @@ object TotpVerificationService {
         if (outcome.authorized) {
             if (outcome.genuineCode) TrustedTimeClock.confirmAtLeast(context, TrustedTimeClock.codeCheckTime(nowUtcMs) - 30_000L)
             // The owner just proved who they are, so a key invalidated by a new fingerprint may be replaced.
-            com.omnimonitor.app.core.security.AppLockGuard.resetOwnerBiometricKeyIfInvalidated()
+            // The new finger may be a child's, though, so fingerprints stay off until the owner turns them on again.
+            if (com.omnimonitor.app.core.security.AppLockGuard.resetOwnerBiometricKeyIfInvalidated()) {
+                ParentModeManager.setChildSharesFingerprint(context, true)
+            }
         }
         return outcome
     }
@@ -47,6 +50,8 @@ object TotpVerificationService {
         secretUnwrapper: (TotpConfigEntity) -> ByteArray
     ): TotpChallengeOutcome {
         val trimmed = candidate.trim()
+        // An empty field is not a guess. Counting it would let a few idle taps lock the owner out.
+        if (trimmed.isEmpty()) return TotpChallengeOutcome(authorized = false, message = ENTER_CODE)
         if (!ParentCommandEngine.hasLocalParentPin(context)) {
             return verifyAndPersist(dao, trimmed, nowUtcMs, elapsedRealtimeMs, secretUnwrapper = secretUnwrapper)
         }
@@ -71,6 +76,14 @@ object TotpVerificationService {
         return TotpChallengeOutcome(authorized = false, message = counted.message)
     }
 
+    private const val ENTER_CODE = "Enter your PIN or code."
+
+    /** True for the PIN and the authenticator alike: a recovery code is checked before either pause. */
+    internal fun paused(remainingMs: Long): String {
+        val minutes = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+        return "Entry is paused for ${if (minutes == 1L) "1 minute" else "$minutes minutes"}. A recovery code still works."
+    }
+
     private fun looksLikeRecoveryCode(candidate: String): Boolean = '-' in candidate || candidate.length > 8
 
     /**
@@ -88,19 +101,12 @@ object TotpVerificationService {
     ): TotpChallengeOutcome {
         val trimmed = candidate.trim()
         if (trimmed.isEmpty()) {
-            return TotpChallengeOutcome(authorized = false, message = "Enter TOTP or recovery code")
+            return TotpChallengeOutcome(authorized = false, message = ENTER_CODE)
         }
 
         val config = dao.getTotpConfig()
-        if (config != null && nowUtcMs < config.lockoutUntilUtc) {
-            val waitSec = ((config.lockoutUntilUtc - nowUtcMs) / 1000L).coerceAtLeast(1L)
-            return TotpChallengeOutcome(
-                authorized = false,
-                message = "Brute-force lockout active: wait ${waitSec}s"
-            )
-        }
-
-        // Check single-use 80-bit recovery codes BEFORE TOTP config check so recovery works even if TOTP config is missing/corrupted.
+        // Recovery codes come first. They have 80 bits, so guessing them is hopeless, and they are the owner's way in
+        // when a child used up the attempts or the authenticator is broken.
         if (looksLikeRecoveryCode(trimmed)) {
             val unused = dao.getUnusedRecoveryCodes()
             val matched = unused.firstOrNull { TotpEngine.matchesRecoveryCode(trimmed, it) }
@@ -126,12 +132,16 @@ object TotpVerificationService {
             }
         }
 
+        if (config != null && nowUtcMs < config.lockoutUntilUtc) {
+            return TotpChallengeOutcome(authorized = false, message = paused(config.lockoutUntilUtc - nowUtcMs))
+        }
+
         if (config == null || !config.enabled) {
-            return TotpChallengeOutcome(authorized = false, message = "TOTP not configured")
+            return TotpChallengeOutcome(authorized = false, message = "No PIN or authenticator is set up yet.")
         }
 
         val secret = runCatching { secretUnwrapper(config) }.getOrNull()
-            ?: return TotpChallengeOutcome(authorized = false, message = "Keystore unwrap failed")
+            ?: return TotpChallengeOutcome(authorized = false, message = "This phone cannot read the authenticator setup. Use a recovery code.")
 
         val algo = if (config.algorithm == "SHA256") TotpAlgorithm.SHA256 else TotpAlgorithm.SHA1
         // Codes follow the real time, while the lockout above stays on the trusted time that nobody can move.
@@ -162,14 +172,13 @@ object TotpVerificationService {
                 TotpChallengeOutcome(authorized = true, message = "TOTP accepted", genuineCode = true)
             }
             is TotpVerifyResult.ReplayRejected -> {
-                TotpChallengeOutcome(authorized = false, message = "Code already used for this 30s window (wait for next code)", genuineCode = true)
+                TotpChallengeOutcome(authorized = false, message = "That code was already used. Wait for the next one.", genuineCode = true)
             }
             is TotpVerifyResult.ClockSkewHint -> {
-                TotpChallengeOutcome(authorized = false, message = "Clock skew detected (${res.deltaSteps} step). Check authenticator time.", genuineCode = true)
+                TotpChallengeOutcome(authorized = false, message = "That code is from another moment. Wait for the next one, or check the time on both phones.", genuineCode = true)
             }
             is TotpVerifyResult.BruteForceLocked -> {
-                val waitSec = ((res.lockoutUntilUtc - nowUtcMs) / 1000L).coerceAtLeast(1L)
-                TotpChallengeOutcome(authorized = false, message = "Locked for ${waitSec}s due to failed attempts")
+                TotpChallengeOutcome(authorized = false, message = paused(res.lockoutUntilUtc - nowUtcMs))
             }
             is TotpVerifyResult.Invalid -> {
                 val lockoutUntilUtc = if (res.lockoutUntilUtc > 0L) res.lockoutUntilUtc - (codeTimeUtcMs - nowUtcMs) else 0L
@@ -198,9 +207,9 @@ object TotpVerificationService {
                 TotpChallengeOutcome(
                     authorized = false,
                     message = if (lockoutUntilUtc > nowUtcMs) {
-                        "Invalid code (${res.failedAttempts} fails) — locked out"
+                        "That code did not match. " + paused(lockoutUntilUtc - nowUtcMs)
                     } else {
-                        "Invalid code (attempt ${res.failedAttempts})"
+                        "That code did not match. Try again."
                     }
                 )
             }

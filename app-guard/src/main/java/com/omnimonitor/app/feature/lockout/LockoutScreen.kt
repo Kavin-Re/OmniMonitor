@@ -229,6 +229,9 @@ fun LockoutRoute(
     }
     var launchPromptEnabled by remember { mutableStateOf(GameLaunchPromptManager.isEnabled(context)) }
     var wrapUpEnabled by remember { mutableStateOf(DailyWrapUpNotifier.isEnabled(context)) }
+    var parentModeOn by remember { mutableStateOf(ParentModeManager.isActive(context)) }
+    var pausedToday by remember { mutableStateOf(false) }
+    var allowedTodayMs by remember { mutableStateOf<Long?>(null) }
     var childSharesFingerprint by remember { mutableStateOf(ParentModeManager.isChildSharesFingerprint(context)) }
     var widgetFeedback by remember { mutableStateOf<String?>(null) }
     var showTechDiagnostics by remember { mutableStateOf(!isFocusFirstMode) }
@@ -284,6 +287,12 @@ fun LockoutRoute(
             noUnlockNeeded = OwnerAuth.needsNoUnlock(context, dao)
             val nowUtc = TrustedTimeClock.now().trustedUtcMs
             usageToday = UsageSessionAggregator.today(dao, defaultRule, nowUtc)
+            GrantsLedger.allowance(context, defaultRule, TrustedTimeClock.now(context = context).trustedUtcMs).let {
+                allowedTodayMs = it.effectiveBudgetMs
+                pausedToday = it.lockNow
+            }
+            parentModeOn = ParentModeManager.isActive(context)
+            childSharesFingerprint = ParentModeManager.isChildSharesFingerprint(context)
             GuardWidgetProvider.requestUpdate(context)
             ruleUsage = dao.observeRules().first().associate { it.ruleId to FocusStreakTracker.load(dao, it, nowUtc) }
             val a11yExpected = ParentCommandEngine.hasLocalParentPin(context) || defaultRule.enabled || SelfProtection.isGuarding(context)
@@ -304,7 +313,9 @@ fun LockoutRoute(
     val mainUsage = ruleUsage[GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID]
     val usedMin = (mainUsage?.today?.usedMs ?: 0L) / 60_000L
     val budgetMin = (mainRule?.dailyBudgetMs ?: 0L) / 60_000L
-    val progress = if (budgetMin > 0L) (usedMin.toFloat() / budgetMin.toFloat()).coerceIn(0f, 1f) else 1f
+    // With extra time and Holiday Grace, as the launch dialog and the widget count it.
+    val todayMin = allowedTodayMs?.div(60_000L) ?: budgetMin
+    val progress = if (todayMin > 0L) (usedMin.toFloat() / todayMin.toFloat()).coerceIn(0f, 1f) else 1f
 
     val secureScreen = partnerMode || generatedCommandToken != null || showQrScanner || ownerUnlocked ||
         pendingTotpSecret != null || recoveryCodesToSave.isNotEmpty()
@@ -333,6 +344,22 @@ fun LockoutRoute(
         }
         if (enable) GameLockoutCoordinator.startEnforcementService(context)
         statusMessage = if (enable) "Active: ${minutes}m/day limit." else "Game guard paused."
+        refreshState()
+    }
+
+    // Call only from inside gate.require. The daily limit stays as it is and is back after the daily reset.
+    suspend fun setPausedToday(pause: Boolean) {
+        withContext(Dispatchers.IO) {
+            val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+            if (!rule.enabled) dao.upsertRule(rule.copy(enabled = true, updatedAtUtc = System.currentTimeMillis()))
+            if (pause) {
+                GrantsLedger.lockNow(context, rule, 0, TrustedTimeClock.now(context = context).trustedUtcMs, "owner")
+            } else {
+                GrantsLedger.endLockNow(context, rule.ruleId)
+            }
+        }
+        GameLockoutCoordinator.startEnforcementService(context)
+        statusMessage = if (pause) "Games are paused for today. A pass or Parent Mode opens them earlier." else "Games follow the daily limit again."
         refreshState()
     }
 
@@ -448,14 +475,14 @@ fun LockoutRoute(
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Game Lockout & Focus", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             val subtitle = when (effectiveRole) {
-                DeviceRole.CHILD_MANAGED -> "PERSONAL SPACE • Protected by Focus Guard"
-                DeviceRole.ADULT_PARENT -> "FAMILY PLAN • Paired Phone"
+                DeviceRole.CHILD_MANAGED -> "Personal space • Protected by Focus Guard"
+                DeviceRole.ADULT_PARENT -> "Family plan • Paired phone"
                 DeviceRole.STANDALONE -> "Simple daily game limits, scheduled focus blocks & second-device lock."
             }
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (isChildLocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
@@ -723,9 +750,25 @@ fun LockoutRoute(
         when (selectedTab) {
             // TAB 0: OVERVIEW
             0 -> {
+                if (parentModeOn) {
+                    item {
+                        GroupedSection(title = "Parent Mode Is On") {
+                            Text("Limits are paused. ${ParentModeManager.HOW_IT_ENDS}", style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { ParentModeManager.endNow(context) }
+                                        refreshState()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("End Now") }
+                        }
+                    }
+                }
                 item {
                     val sem = LocalOmniSemanticColors.current
-                    val left = (budgetMin - usedMin).coerceAtLeast(0L)
+                    val left = (todayMin - usedMin).coerceAtLeast(0L)
                     val ringColor = when {
                         progress >= 0.95f -> sem.critical
                         progress >= 0.75f -> sem.warning
@@ -763,12 +806,12 @@ fun LockoutRoute(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = if (mainRule?.enabled == true) "Focus Guard Active" else "Focus Guard Paused",
+                                    text = if (parentModeOn) "Limits Paused by Parent Mode" else if (mainRule?.enabled == true) "Focus Guard Active" else "Focus Guard Paused",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "${usedMin}m used • ${left}m left (${budgetMin}m cap)",
+                                    text = "${usedMin}m used • ${left}m left of ${todayMin}m",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -786,10 +829,10 @@ fun LockoutRoute(
                             Text("1-Tap Focus Presets", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = {
-                                    gate.require("Block games now") {
-                                        scope.launch { applyQuickPreset(0, true) }
+                                    gate.require(if (pausedToday) "Resume games for today" else "Pause games for today") {
+                                        scope.launch { setPausedToday(!pausedToday) }
                                     }
-                                }) { Text("Focus Now", maxLines = 1) }
+                                }) { Text(if (pausedToday) "Resume Today" else "Pause for Today", maxLines = 1) }
                                 OutlinedButton(onClick = {
                                     gate.require("Set the daily limit to 30 minutes") {
                                         scope.launch { applyQuickPreset(30, true) }
@@ -811,8 +854,8 @@ fun LockoutRoute(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
-                                Text("Live Status: ${liveBanner!!.action.name}", fontWeight = FontWeight.Bold)
-                                Text("${liveBanner!!.packageName} • ${liveBanner!!.remainingBudgetMs / 60_000L}m left")
+                                Text(liveStatusText(liveBanner!!.action), fontWeight = FontWeight.Bold)
+                                Text("${GameLockoutCoordinator.getHumanAppLabel(context, liveBanner!!.packageName)} • ${liveBanner!!.remainingBudgetMs / 60_000L}m left today")
                             }
                         }
                     }
@@ -848,7 +891,7 @@ fun LockoutRoute(
                                 }
                             }
                         }
-                        if (sharedOnly) {
+                        if (deviceRole != DeviceRole.CHILD_MANAGED) {
                             SwitchRow(
                                 checked = childSharesFingerprint,
                                 onCheckedChange = { on ->
@@ -859,9 +902,9 @@ fun LockoutRoute(
                                 }
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Child also uses fingerprint (PIN/TOTP only)")
+                                    Text("A child's finger is saved on this phone")
                                     Text(
-                                        "Blocks fingerprint unlock on the lock screen so a child's enrolled finger cannot bypass limits.",
+                                        "Then a fingerprint does not open limits, only the PIN or a code.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1527,7 +1570,8 @@ fun LockoutRoute(
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) { Text("Earn Time +15m") }
-                                OutlinedButton(
+                                // It is signed for a second phone, which the shared flavor does not have.
+                                if (!sharedOnly) OutlinedButton(
                                     onClick = {
                                         gate.require("Create a TapBlok QR") {
                                             val b = ParentCommandEngine.getPairedSecretBase32(context)
@@ -1711,7 +1755,7 @@ fun LockoutRoute(
                                 }
                             }
                             if (healthStatus != null && healthStatus!!.protectionDegraded) {
-                                Text("Degraded: ${healthStatus!!.degradedReasons.joinToString()}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                Text("Protection is not complete. Guard Readiness shows what is missing.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                             }
                             if (isFocusFirstMode) {
                                 OutlinedButton(
@@ -1723,7 +1767,7 @@ fun LockoutRoute(
                             }
                             if (showTechDiagnostics) {
                                 if (healthStatus != null) {
-                                    Text("Privileged T2: ${PrivilegedShellExecutor.modeLabel()}", style = MaterialTheme.typography.bodySmall)
+                                    Text("Lock method: ${PrivilegedShellExecutor.modeLabel()}", style = MaterialTheme.typography.bodySmall)
                                 }
                                 OutlinedButton(onClick = { showAdbSheet = !showAdbSheet }) {
                                     Text(if (showAdbSheet) "Hide ADB Recovery" else "ADB Emergency Recovery")
@@ -2437,6 +2481,15 @@ fun LockoutScreen(
         Text("Game Lockout & Focus", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Button(onClick = onReleaseAllLocks) { Text("Release All OmniMonitor Locks") }
     }
+}
+
+private fun liveStatusText(action: EnforcementAction): String = when (action) {
+    EnforcementAction.NONE -> "In use"
+    EnforcementAction.WARNING_10M, EnforcementAction.WARNING_5M, EnforcementAction.WARNING_1M,
+    EnforcementAction.WARNING_SUPPRESSED_PILL_ONLY -> "Time is almost up"
+    EnforcementAction.SAVE_GRACE_ACTIVE -> "Two minutes to save"
+    EnforcementAction.LOCKED_BUDGET_EXHAUSTED -> "Today's time is used up"
+    EnforcementAction.LOCKED_SESSION_COOLDOWN -> "Taking a break"
 }
 
 @Composable

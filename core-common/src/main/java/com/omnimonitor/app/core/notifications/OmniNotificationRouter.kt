@@ -21,19 +21,19 @@ enum class NotificationTier(
 ) {
     P1_ACTION_REQUIRED(
         "omni_p1_action",
-        "P1 Action Required",
+        "Needs Attention",
         NotificationManager.IMPORTANCE_HIGH,
         "omni_group_p1"
     ),
     P2_HEADS_UP(
         "omni_p2_headsup",
-        "P2 Heads-Up",
+        "Updates",
         NotificationManager.IMPORTANCE_DEFAULT,
         "omni_group_p2"
     ),
     P3_QUIET_DIGEST(
         "omni_p3_digest",
-        "P3 Quiet Digest",
+        "Quiet",
         NotificationManager.IMPORTANCE_LOW,
         "omni_group_p3"
     )
@@ -72,7 +72,8 @@ object OmniNotificationRouter {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         NotificationTier.entries.forEach { tier ->
-            if (nm.getNotificationChannel(tier.channelId) == null) {
+            // Creating it again only changes the name. The user's own settings stay.
+            if (nm.getNotificationChannel(tier.channelId)?.name != tier.channelName) {
                 nm.createNotificationChannel(
                     NotificationChannel(tier.channelId, tier.channelName, tier.importance)
                 )
@@ -81,7 +82,8 @@ object OmniNotificationRouter {
     }
 
     fun shouldNotify(key: String, cooldownMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val prev = lastPostedByKey[key] ?: 0L
+        // A clock that was set back must not keep a warning quiet until it catches up.
+        val prev = lastPostedByKey[key]?.takeIf { it <= nowMs } ?: 0L
         if (nowMs - prev < cooldownMs) return false
         if (lastPostedByKey.size >= 512) {
             val cutoff = nowMs - maxOf(cooldownMs, 3_600_000L)

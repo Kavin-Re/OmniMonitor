@@ -65,7 +65,7 @@ class UnlockAndCallTest {
     @Test
     fun wrongPins_stillLock_whenThereIsNoAuthenticator() = runBlocking {
         repeat(5) { assertFalse(enter("482911").authorized) }
-        assertTrue(enter("4829").message.startsWith("Locked"))
+        assertTrue(enter("4829").message.startsWith("Entry is paused"))
     }
 
     @Test

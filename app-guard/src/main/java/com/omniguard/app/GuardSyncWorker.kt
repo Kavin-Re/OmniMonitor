@@ -19,6 +19,7 @@ import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.FamilyInbox
 import com.omnimonitor.app.feature.lockout.FamilyOutbox
 import com.omnimonitor.app.feature.lockout.GrantsLedger
+import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import com.omnimonitor.app.feature.lockout.WifiP2pSyncManager
 import java.util.concurrent.TimeUnit
 
@@ -30,7 +31,7 @@ class GuardSyncWorker(
         GuardServiceStarter.ensureRunning(applicationContext)
         runCatching {
             val db = AppDatabase.getInstance(applicationContext)
-            val cutoff = System.currentTimeMillis() - 30L * 86_400_000L
+            val cutoff = TrustedTimeClock.now(context = applicationContext).trustedUtcMs - 30L * 86_400_000L
             db.lockDao().pruneOldUsageJournal(cutoff)
             db.lockDao().pruneOldLockEvents(cutoff)
             FamilyOutbox.prune(applicationContext, cutoff)

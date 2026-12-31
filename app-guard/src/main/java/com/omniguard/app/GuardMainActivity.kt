@@ -224,7 +224,7 @@ class GuardMainActivity : ComponentActivity() {
                                 ) { Text("Saved — Open OmniGuard") }
                             } else {
                             Text(
-                                "Set a Quick PIN so you can start uncounted Adult Sessions anytime, while keeping a calm daily budget for games and shared media.",
+                                "Set a PIN. Games and videos follow a daily limit, and your PIN pauses the limits until the phone locks.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

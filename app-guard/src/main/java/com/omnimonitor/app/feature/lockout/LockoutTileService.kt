@@ -19,12 +19,14 @@ class LockoutTileService : TileService() {
             val enabled = runCatching {
                 AppDatabase.getInstance(applicationContext).lockDao().getEnabledRules().isNotEmpty()
             }.getOrDefault(false)
+            val parentMode = ParentModeManager.isActive(applicationContext)
             val lockedCount = GameLockoutCoordinator.currentlyLockedPackages.size
             qsTile?.apply {
                 state = if (enabled) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
                 label = "Game Lock"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     subtitle = when {
+                        parentMode -> "Parent Mode on"
                         lockedCount > 0 -> "$lockedCount locked"
                         enabled -> "Active"
                         else -> "Paused"
@@ -38,9 +40,13 @@ class LockoutTileService : TileService() {
     @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
-        val intent = Intent(this, GuardMainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("navigate_to", "lockout")
+        val intent = if (ParentModeManager.isOffered(this)) {
+            LockedAppActivity.parentEntryIntent(this)
+        } else {
+            Intent(this, GuardMainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("navigate_to", "lockout")
+            }
         }
         unlockAndRun {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

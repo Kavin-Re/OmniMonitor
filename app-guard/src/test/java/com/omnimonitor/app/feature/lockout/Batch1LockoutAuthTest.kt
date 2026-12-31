@@ -131,7 +131,7 @@ class Batch1LockoutAuthTest {
     fun totpVerificationService_rejectsNullOrDisabledConfig() = runBlocking {
         val outcome = TotpVerificationService.verifyAndPersist(FakeLockDao(), "123456", 1000L, 1000L)
         assertFalse(outcome.authorized)
-        assertEquals("TOTP not configured", outcome.message)
+        assertEquals("No PIN or authenticator is set up yet.", outcome.message)
 
         // Even the right code does not count while the authenticator is turned off.
         val secret = ByteArray(20) { it.toByte() }

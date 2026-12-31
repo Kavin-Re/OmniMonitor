@@ -37,8 +37,13 @@ data class SessionTickResult(
     val startCooldown: Boolean,
     val remainingBudgetMs: Long,
     val warningMinutesLeft: Int? = null,
-    val isSessionWarning: Boolean = false
-)
+    val isSessionWarning: Boolean = false,
+    /** Time until the next break. Long.MAX_VALUE when the rule has no breaks. */
+    val sessionRemainingMs: Long = Long.MAX_VALUE
+) {
+    /** Time until the app is closed, by the daily limit or by a break. */
+    val playableMs: Long get() = minOf(remainingBudgetMs, sessionRemainingMs)
+}
 
 object SessionEnforcementEngine {
     const val SAVE_GRACE_MS = 120_000L // 2 minutes
@@ -143,7 +148,8 @@ object SessionEnforcementEngine {
         val minsLeft = when {
             warningHorizonMs <= 60_000L -> 1
             warningHorizonMs <= 300_000L -> 5
-            warningHorizonMs <= 600_000L -> 10
+            // Opened with 6 minutes left: the 5 minute cue follows right away, so this one would only be noise.
+            warningHorizonMs in 360_001L..600_000L -> 10
             else -> null
         }
 
@@ -168,7 +174,8 @@ object SessionEnforcementEngine {
             startCooldown = false,
             remainingBudgetMs = remaining,
             warningMinutesLeft = minsLeft,
-            isSessionWarning = minsLeft != null && isSessionWarning
+            isSessionWarning = minsLeft != null && isSessionWarning,
+            sessionRemainingMs = sessionRemaining
         )
     }
 }

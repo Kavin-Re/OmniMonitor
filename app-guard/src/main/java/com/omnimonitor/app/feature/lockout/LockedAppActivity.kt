@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -44,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,12 +58,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
@@ -89,6 +95,7 @@ class LockedAppActivity : ComponentActivity() {
     private var reasonState by mutableStateOf("Daily time budget reached")
     private var isMindfulPauseState by mutableStateOf(false)
     private var isLaunchPromptState by mutableStateOf(false)
+    private var isParentEntryState by mutableStateOf(false)
     private var isSharedChooserState by mutableStateOf(false)
     private var sharedRemainingMinState by mutableIntStateOf(0)
     private var launchBudgetMinState by mutableIntStateOf(90)
@@ -101,6 +108,7 @@ class LockedAppActivity : ComponentActivity() {
         reasonState = intent?.getStringExtra(EXTRA_REASON) ?: "Daily time budget reached"
         isMindfulPauseState = intent?.getBooleanExtra(EXTRA_MINDFUL_PAUSE, false) ?: false
         isLaunchPromptState = intent?.getBooleanExtra(EXTRA_LAUNCH_PROMPT, false) ?: false
+        isParentEntryState = intent?.getBooleanExtra(EXTRA_PARENT_ENTRY, false) ?: false
         isSharedChooserState = intent?.getBooleanExtra(EXTRA_SHARED_CHOOSER, false) ?: false
         sharedRemainingMinState = intent?.getIntExtra(EXTRA_REMAINING_MINUTES, 0) ?: 0
         launchBudgetMinState = intent?.getIntExtra(EXTRA_BUDGET_MINUTES, 90) ?: 90
@@ -138,8 +146,12 @@ class LockedAppActivity : ComponentActivity() {
     }
 
     private fun leaveSplitScreen() {
-        // The launch dialog locks nothing, so it does not take the other app away either.
-        if (isLaunchPromptState) continueToApp() else goHome()
+        // The launch dialog and the page of the tile lock nothing, so they do not take the other app away either.
+        when {
+            isParentEntryState -> finish()
+            isLaunchPromptState -> continueToApp()
+            else -> goHome()
+        }
     }
 
     private fun continueToApp() {
@@ -159,7 +171,7 @@ class LockedAppActivity : ComponentActivity() {
         applyIntentExtras(intent)
 
         setContent {
-            BackHandler { if (isSelfTest) finish() else goHome() }
+            BackHandler { if (isSelfTest || isParentEntryState) finish() else goHome() }
             val ruleId = ruleIdState
             val pkgName = pkgNameState
             val reason = reasonState
@@ -181,14 +193,22 @@ class LockedAppActivity : ComponentActivity() {
                     OwnerPageScreen(surface, onAllowed = ::finish, onLeave = ::goHome)
                     return@OmniMonitorTheme
                 }
+                if (isParentEntryState) {
+                    ParentEntryScreen(onDone = ::finish, onOpenApp = ::openConsole)
+                    return@OmniMonitorTheme
+                }
                 val scope = rememberCoroutineScope()
+                var checking by remember { mutableStateOf(false) }
                 var totpCode by remember { mutableStateOf("") }
                 var useRecoveryText by remember { mutableStateOf(false) }
                 var feedback by remember { mutableStateOf<String?>(null) }
                 var showPassScanner by remember { mutableStateOf(false) }
                 var askQrToken by remember { mutableStateOf<String?>(null) }
                 var askMinutes by remember { mutableIntStateOf(15) }
-                var countdownSec by remember(intentState) { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
+                // The parent may leave with Home, the power button or for a call. The code must not wait for the next person.
+                LifecycleEventEffect(Lifecycle.Event.ON_STOP) { totpCode = "" }
+                val offersParentMode = remember { ParentModeManager.isOffered(applicationContext) }
+                var countdownSec by rememberSaveable(intentState) { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
                 val sem = LocalOmniSemanticColors.current
 
                 val context = LocalContext.current
@@ -222,8 +242,11 @@ class LockedAppActivity : ComponentActivity() {
                         appLabel = appLabel,
                         appIcon = appIconBitmap,
                         timeLeft = TimeLeft(sharedRemainingMin, launchBudgetMinState),
-                        onKeepFocus = ::goHome,
-                        onContinue = ::continueToApp
+                        onNotNow = ::goHome,
+                        onPlay = ::continueToApp,
+                        breakAfterMin = intentState?.getIntExtra(EXTRA_BREAK_AFTER_MINUTES, 0) ?: 0,
+                        breakMin = intentState?.getIntExtra(EXTRA_BREAK_MINUTES, 0) ?: 0,
+                        parentEntry = { if (offersParentMode) ParentModeEntry(onStarted = ::continueToApp) }
                     )
                     return@OmniMonitorTheme
                 }
@@ -232,12 +255,22 @@ class LockedAppActivity : ComponentActivity() {
                 val explained = intentState?.hasExtra(EXTRA_RULE_ID) == true && !isMindfulPause &&
                     (!isSharedChooser || sharedZeroBudget)
                 var explanation by remember(intentState) { mutableStateOf<Pair<LockExplanation, String>?>(null) }
+                var openAgain by remember(intentState) { mutableStateOf(false) }
                 LaunchedEffect(intentState) {
-                    if (explained) {
-                        explanation = withContext(Dispatchers.IO) {
-                            val nowUtc = TrustedTimeClock.now(context = applicationContext).trustedUtcMs
-                            LockExplanation.load(applicationContext, ruleId, nowUtc)?.let { it to it.opensAgain(nowUtc) }
+                    while (explained) {
+                        val nowUtc = TrustedTimeClock.now(context = applicationContext).trustedUtcMs
+                        // Asked again only when the shown time has come. Another limit may have started meanwhile.
+                        if (explanation == null || (explanation?.first?.untilUtc ?: Long.MAX_VALUE) <= nowUtc) {
+                            val hadReason = explanation != null
+                            explanation = withContext(Dispatchers.IO) {
+                                LockExplanation.load(applicationContext, ruleId, nowUtc)?.let { it to it.opensAgain(nowUtc) }
+                            }
+                            if (explanation == null) {
+                                openAgain = hadReason
+                                break
+                            }
                         }
+                        delay(2_000L)
                     }
                 }
 
@@ -249,11 +282,10 @@ class LockedAppActivity : ComponentActivity() {
                         delay(2_000L)
                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
                         val activePass = withContext(Dispatchers.IO) {
-                            dao.getActiveTimers().any {
-                                it.ruleId == ruleId &&
-                                    it.expiresAtUtc > nowUtc &&
-                                    (it.timerType == "PASS" || it.timerType == "BREAK_GLASS")
-                            }
+                            val running = dao.getActiveTimers().filter { it.ruleId == ruleId && it.expiresAtUtc > nowUtc }
+                            // A pass does not open anything during a study sprint, so closing now would only start a loop.
+                            running.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" } &&
+                                running.none { it.timerType == "STUDY_SPRINT" }
                         }
                         if (activePass) {
                             withContext(Dispatchers.IO) {
@@ -276,6 +308,7 @@ class LockedAppActivity : ComponentActivity() {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
                             .verticalScroll(rememberScrollState())
                             .padding(24.dp),
                         verticalArrangement = Arrangement.Center,
@@ -311,16 +344,22 @@ class LockedAppActivity : ComponentActivity() {
                         Spacer(Modifier.height(16.dp))
                         StatusPill(
                             text = when {
+                                openAgain -> "Ready"
                                 isSharedChooser -> "Shared App"
                                 isMindfulPause -> "Mindful Pause"
                                 else -> "Saved for Later"
                             },
-                            tone = if (isMindfulPause || isSharedChooser) StatusTone.INFO else StatusTone.WARNING
+                            tone = when {
+                                openAgain -> StatusTone.GOOD
+                                isMindfulPause || isSharedChooser -> StatusTone.INFO
+                                else -> StatusTone.WARNING
+                            }
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = when {
-                                isSharedChooser -> "Choose Session for $appLabel"
+                                openAgain -> "$appLabel is Ready Again"
+                                isSharedChooser -> if (sharedZeroBudget) "$appLabel is Resting" else appLabel
                                 isMindfulPause -> "Take a 10-Second Breath"
                                 else -> "$appLabel is Resting"
                             },
@@ -329,15 +368,19 @@ class LockedAppActivity : ComponentActivity() {
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = if (isMindfulPause)
-                                "Inhale slowly… ${countdownSec}s remaining before deciding."
-                            else
-                                reason,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
+                        // The explanation below says the same, but exactly and with the time.
+                        if (explanation == null && !openAgain) {
+                            Text(
+                                text = when {
+                                    !isMindfulPause -> reason
+                                    countdownSec > 0 -> "Breathe in slowly… ${countdownSec}s, then you decide."
+                                    else -> "Ready when you are."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
 
                         if (isMindfulPause && intentState?.hasExtra(EXTRA_REMAINING_MINUTES) == true) {
                             Spacer(Modifier.height(10.dp))
@@ -355,9 +398,9 @@ class LockedAppActivity : ComponentActivity() {
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = if (ParentCommandEngine.getPairedSecretBase32(applicationContext) != null) {
-                                    "You can ask for more time, use a pass or go Home."
+                                    "You can ask for more time or go Home."
                                 } else {
-                                    "You can use a pass or go Home."
+                                    "You can ask a parent or go Home."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -367,259 +410,25 @@ class LockedAppActivity : ComponentActivity() {
 
                         Spacer(Modifier.height(22.dp))
                         GroupedSection {
-                            if (isSharedChooser) {
-                                var adultPin by remember { mutableStateOf("") }
-                                var selectedDuration by remember { mutableStateOf(AdultSessionDuration.UNTIL_CLOSE) }
-                                var chooserError by remember { mutableStateOf<String?>(null) }
-
-                                OutlinedTextField(
-                                    value = adultPin,
-                                    onValueChange = { adultPin = it.take(20) },
-                                    label = { Text("Quick PIN, TOTP, or Recovery Code") },
-                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (chooserError != null) {
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = chooserError!!,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = sem.critical
-                                    )
-                                }
-                                Spacer(Modifier.height(8.dp))
-
-                                if (!sharedZeroBudget && sharedRemainingMin > 0) {
-                                    var selectedIntentionMin by remember { mutableStateOf<Int?>(15.takeIf { sharedRemainingMin > 15 }) }
-                                    var chooserPauseSec by remember(isSharedChooser, pkgName) {
-                                        mutableIntStateOf(if (GameLockoutCoordinator.mindfulPauseEnabled) 5 else 0)
-                                    }
-                                    LaunchedEffect(chooserPauseSec) {
-                                        if (chooserPauseSec > 0) {
-                                            delay(1000L)
-                                            chooserPauseSec -= 1
-                                        }
-                                    }
-                                    Text(
-                                        "Session intention (optional limit):",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        listOf(5 to "5m", 15 to "15m", null to "Full").forEach { (mins, label) ->
-                                            val isSelected = selectedIntentionMin == mins
-                                            if (isSelected) {
-                                                Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(label) }
-                                            } else {
-                                                OutlinedButton(onClick = { selectedIntentionMin = mins }, modifier = Modifier.weight(1f)) { Text(label) }
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    Button(
-                                        enabled = chooserPauseSec == 0,
-                                        onClick = {
-                                            SharedAppSessionManager.startChildCountedSession(
-                                                targetKey = pkgName,
-                                                intentionMinutes = selectedIntentionMin
-                                            )
-                                            finish()
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            if (chooserPauseSec > 0) {
-                                                "Take a breath (${chooserPauseSec}s)…"
-                                            } else {
-                                                val tag = selectedIntentionMin?.let { "${it}m goal" } ?: "full budget"
-                                                "Continue ($tag • ${sharedRemainingMin}m left)"
-                                            }
-                                        )
-                                    }
-                                } else {
-                                    val isSchedReason = reason.contains("Night Quiet", ignoreCase = true) ||
-                                        reason.contains("Study", ignoreCase = true)
-                                    Text(
-                                        text = if (isSchedReason) {
-                                            "Night Quiet / Study is active. Start an Adult Session or unlock +15m with Quick PIN / TOTP / Recovery Code."
-                                        } else {
-                                            "Daily budget is at 0m. Start an Adult Session or unlock +15m with Quick PIN / TOTP / Recovery Code."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = sem.warning
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                val dao = AppDatabase.getInstance(applicationContext).lockDao()
-                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                                val res = withContext(Dispatchers.IO) {
-                                                    TotpVerificationService.verifyWithPinOrTotp(
-                                                        applicationContext,
-                                                        dao,
-                                                        adultPin,
-                                                        nowUtc,
-                                                        SystemClock.elapsedRealtime()
-                                                    )
-                                                }
-                                                if (res.authorized) {
-                                                    val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "chooser_unlock")
-                                                    withContext(Dispatchers.IO) {
-                                                        GrantsLedger.startPass(applicationContext, pass)
-                                                        GameLockoutCoordinator.releaseAllLocks(applicationContext)
-                                                    }
-                                                    SharedAppSessionManager.startChildCountedSession(pkgName)
-                                                    finish()
-                                                } else {
-                                                    chooserError = res.message.ifBlank { "Enter Quick PIN, TOTP, or Recovery Code below." }
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Unlock +15m (PIN / TOTP)") }
-                                    if (ParentCommandEngine.getPairedSecretBase32(applicationContext) != null) {
-                                        Spacer(Modifier.height(6.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                                    val req = ParentCommandEngine.buildSignedRequest(applicationContext, 15, "Extra time for $appLabel", nowUtc)
-                                                    if (req != null) {
-                                                        FamilyOutbox.send(applicationContext, req)
-                                                        chooserError = "Request for +15m is on its way."
-                                                    }
-                                                },
-                                                modifier = Modifier.weight(1f)
-                                            ) { Text("Ask +15m") }
-                                            OutlinedButton(
-                                                onClick = { showPassScanner = true },
-                                                modifier = Modifier.weight(1f)
-                                            ) { Text("Scan Pass QR") }
-                                        }
-                                    }
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-                                Text(
-                                    text = "Adult Session (Quick PIN)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Uncounted — excluded from quota, Session Timeline, and Focus Streak.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        AdultSessionDuration.UNTIL_CLOSE,
-                                        AdultSessionDuration.UNTIL_LOCK
-                                    ).forEach { dur ->
-                                        val selected = selectedDuration == dur
-                                        if (selected) {
-                                            Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(dur.label) }
-                                        } else {
-                                            OutlinedButton(
-                                                onClick = { selectedDuration = dur },
-                                                modifier = Modifier.weight(1f)
-                                            ) { Text(dur.label) }
-                                        }
-                                    }
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        AdultSessionDuration.MIN_15,
-                                        AdultSessionDuration.MIN_30,
-                                        AdultSessionDuration.MIN_60
-                                    ).forEach { dur ->
-                                        val selected = selectedDuration == dur
-                                        if (selected) {
-                                            Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(dur.label) }
-                                        } else {
-                                            OutlinedButton(
-                                                onClick = { selectedDuration = dur },
-                                                modifier = Modifier.weight(1f)
-                                            ) { Text(dur.label) }
-                                        }
-                                    }
-                                }
-                                Spacer(Modifier.height(8.dp))
+                            if (openAgain) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    OutlinedButton(
-                                        onClick = { goHome() },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Back") }
-                                    Button(
-                                        onClick = {
-                                            scope.launch {
-                                                val dao = AppDatabase.getInstance(applicationContext).lockDao()
-                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                                val res = withContext(Dispatchers.IO) {
-                                                    TotpVerificationService.verifyWithPinOrTotp(
-                                                        applicationContext,
-                                                        dao,
-                                                        adultPin,
-                                                        nowUtc,
-                                                        SystemClock.elapsedRealtime()
-                                                    )
-                                                }
-                                                if (res.authorized) {
-                                                    SharedAppSessionManager.startAdultSession(
-                                                        context = applicationContext,
-                                                        targetKey = pkgName,
-                                                        duration = selectedDuration
-                                                    )
-                                                    finish()
-                                                } else {
-                                                    chooserError = res.message
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Start Adult Session") }
+                                    OutlinedButton(onClick = { goHome() }, modifier = Modifier.weight(1f)) { Text("Go Home") }
+                                    Button(onClick = { openLockedApp() }, modifier = Modifier.weight(1f)) { Text("Open") }
                                 }
-                                if (pkgName.startsWith("webgame:")) {
-                                    Spacer(Modifier.height(6.dp))
-                                    OutlinedButton(
-                                        onClick = {
-                                            val browserPkg = UrlBarGamingWatcher.lastMatch.value?.browserPackage
-                                            if (browserPkg != null) {
-                                                UrlBarGamingWatcher.onAddressCleared(browserPkg)
-                                            }
-                                            val newTabIntent = Intent(
-                                                Intent.ACTION_VIEW,
-                                                android.net.Uri.parse("https://www.google.com")
-                                            ).apply {
-                                                if (browserPkg != null) setPackage(browserPkg)
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                            runCatching { startActivity(newTabIntent) }
-                                            finish()
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Use Browser Normally (New Tab)") }
-                                }
+                            } else if (isSharedChooser) {
+                                SharedChooserContent(
+                                    pkgName = pkgName,
+                                    ruleId = ruleId,
+                                    remainingMin = sharedRemainingMin,
+                                    isResting = sharedZeroBudget,
+                                    offersParentMode = offersParentMode,
+                                    onDone = ::finish,
+                                    onLeave = ::goHome,
+                                    onScanPass = { showPassScanner = true }
+                                )
                             } else if (isMindfulPause) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -629,14 +438,14 @@ class LockedAppActivity : ComponentActivity() {
                                         onClick = { goHome() },
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text("Keep Focus")
+                                        Text("Not Now")
                                     }
                                     OutlinedButton(
                                         enabled = countdownSec == 0,
                                         onClick = { finish() },
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text(if (countdownSec > 0) "Wait ${countdownSec}s" else "Open Anyway")
+                                        Text(if (countdownSec > 0) "Open in ${countdownSec}s" else "Open")
                                     }
                                 }
                             } else {
@@ -648,10 +457,9 @@ class LockedAppActivity : ComponentActivity() {
                                     }
                                     Text(
                                         text = when {
-                                            isSoloUnpaired && hasLocalPin -> "Enter Quick PIN for a 15m pass"
-                                            isSoloUnpaired -> "Set a Quick PIN in Focus Guard to unlock"
-                                            hasLocalPin -> "Enter Quick PIN or 6-digit TOTP for a 15m pass"
-                                            else -> "Enter 6-digit Primary Phone TOTP for a 15m pass"
+                                            hasLocalPin -> "Parent: enter your PIN or code"
+                                            isSoloUnpaired -> "Set a PIN in OmniGuard to unlock here"
+                                            else -> "Enter the 6-digit code from the parent's phone"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -665,8 +473,10 @@ class LockedAppActivity : ComponentActivity() {
                                 } else {
                                     OutlinedTextField(
                                         value = totpCode,
-                                        onValueChange = { totpCode = it },
+                                        onValueChange = { totpCode = it.take(24) },
                                         label = { Text("Recovery Code (e.g. ABCD-1234)") },
+                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -678,14 +488,14 @@ class LockedAppActivity : ComponentActivity() {
                                         totpCode = ""
                                     }
                                 ) {
-                                    Text(if (useRecoveryText) "Use 6-digit TOTP instead" else "Use a recovery code instead")
+                                    Text(if (useRecoveryText) "Use PIN or code instead" else "Use a recovery code instead")
                                 }
 
                                 if (feedback != null) {
                                     Text(
                                         text = feedback!!,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = sem.critical
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
 
@@ -694,26 +504,16 @@ class LockedAppActivity : ComponentActivity() {
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Button(
+                                        enabled = totpCode.isNotBlank() && !checking,
                                         onClick = {
+                                            checking = true
                                             scope.launch {
-                                                val dao = AppDatabase.getInstance(applicationContext).lockDao()
-                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                 val outcome = withContext(Dispatchers.IO) {
-                                                    TotpVerificationService.verifyWithPinOrTotp(
-                                                        applicationContext, dao, totpCode, nowUtc, SystemClock.elapsedRealtime()
-                                                    )
+                                                    unlockFor15Minutes(applicationContext, ruleId, totpCode, "runtime")
                                                 }
-                                                if (outcome.authorized) {
-                                                    val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "runtime")
-                                                    withContext(Dispatchers.IO) {
-                                                        GrantsLedger.startPass(applicationContext, pass)
-                                                        GameLockoutCoordinator.releaseAllLocks(applicationContext)
-                                                        GameLockoutCoordinator.tickEnforcement(applicationContext)
-                                                    }
-                                                    finish()
-                                                } else {
-                                                    feedback = outcome.message
-                                                }
+                                                checking = false
+                                                totpCode = ""
+                                                if (outcome.authorized) finish() else feedback = outcome.message
                                             }
                                         },
                                         modifier = Modifier.weight(1f)
@@ -727,27 +527,19 @@ class LockedAppActivity : ComponentActivity() {
                                         Text("Go Home")
                                     }
                                 }
-                                val isManagedChild = remember {
-                                    ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
-                                        SelfProtection.isChildPhone(applicationContext)
-                                }
-                                if (!isManagedChild) {
+                                if (offersParentMode) {
                                     OutlinedButton(
+                                        enabled = totpCode.isNotBlank() && !checking,
                                         onClick = {
+                                            checking = true
                                             scope.launch {
-                                                val dao = AppDatabase.getInstance(applicationContext).lockDao()
-                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                 val outcome = withContext(Dispatchers.IO) {
-                                                    TotpVerificationService.verifyWithPinOrTotp(
-                                                        applicationContext, dao, totpCode, nowUtc, SystemClock.elapsedRealtime()
-                                                    )
+                                                    ParentModeManager.unlock(applicationContext, totpCode)
                                                 }
+                                                checking = false
+                                                totpCode = ""
                                                 if (outcome.authorized) {
-                                                    withContext(Dispatchers.IO) {
-                                                        ParentModeManager.startParentMode(applicationContext)
-                                                        GameLockoutCoordinator.releaseAllLocks(applicationContext)
-                                                        GameLockoutCoordinator.tickEnforcement(applicationContext)
-                                                    }
+                                                    confirmParentMode(applicationContext)
                                                     finish()
                                                 } else {
                                                     feedback = outcome.message
@@ -756,10 +548,11 @@ class LockedAppActivity : ComponentActivity() {
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("Parent Mode (Until Lock)")
+                                        Text(PARENT_MODE_START_LABEL)
                                     }
+                                    ParentModeHint()
                                 }
-                                if (!isManagedChild &&
+                                if (offersParentMode &&
                                     !ParentModeManager.isChildSharesFingerprint(applicationContext) &&
                                     com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)
                                 ) {
@@ -773,6 +566,7 @@ class LockedAppActivity : ComponentActivity() {
                                                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                         val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "owner_biometric")
                                                         withContext(Dispatchers.IO) {
+                                                            GameLockoutCoordinator.stopStudySprint(applicationContext)
                                                             GrantsLedger.startPass(applicationContext, pass)
                                                             GameLockoutCoordinator.releaseAllLocks(applicationContext)
                                                         }
@@ -784,7 +578,7 @@ class LockedAppActivity : ComponentActivity() {
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("Phone Owner? Unlock with Fingerprint")
+                                        Text("Unlock 15m with Fingerprint")
                                     }
                                 }
                                 val isPairedFamily = remember {
@@ -824,7 +618,7 @@ class LockedAppActivity : ComponentActivity() {
                                                     askQrToken = req
                                                     feedback = "Request for +${askMinutes}m is on its way. This unlocks by itself once approved."
                                                 } else {
-                                                    feedback = "Ask Primary Phone for their 6-digit code."
+                                                    feedback = "This phone is not paired yet. Ask your parent in person."
                                                 }
                                             },
                                             modifier = Modifier.weight(1f)
@@ -880,6 +674,21 @@ class LockedAppActivity : ComponentActivity() {
         }
     }
 
+    /** Closing this screen is enough when the app is still below it. Android may have closed it, though. */
+    private fun openLockedApp() {
+        packageManager.getLaunchIntentForPackage(pkgNameState)?.let { runCatching { startActivity(it) } }
+        finish()
+    }
+
+    private fun openConsole() {
+        startActivity(
+            Intent(this, com.omniguard.app.GuardMainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra("navigate_to", "lockout")
+        )
+        finish()
+    }
+
     private fun goHome() {
         if (isLaunchPromptState) GameLaunchPromptManager.markDeclined(pkgNameState)
         val home = Intent(Intent.ACTION_MAIN).apply {
@@ -902,6 +711,12 @@ class LockedAppActivity : ComponentActivity() {
                 putExtra(EXTRA_REASON, surface.explanation)
             }
 
+        /** Opened by the Quick Settings tile: starts or ends Parent Mode without waiting for a lock. */
+        fun parentEntryIntent(context: Context): Intent = Intent(context, LockedAppActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_PARENT_ENTRY, true)
+        }
+
         private fun guardSurface(intent: Intent?): GuardSurface? =
             intent?.getStringExtra(EXTRA_GUARD_SURFACE)?.let { name -> GuardSurface.entries.firstOrNull { it.name == name } }
 
@@ -911,6 +726,9 @@ class LockedAppActivity : ComponentActivity() {
         const val EXTRA_MINDFUL_PAUSE = "extra_mindful_pause"
         const val EXTRA_LAUNCH_PROMPT = "extra_launch_prompt"
         const val EXTRA_SHARED_CHOOSER = "extra_shared_chooser"
+        const val EXTRA_PARENT_ENTRY = "extra_parent_entry"
+        const val EXTRA_BREAK_AFTER_MINUTES = "extra_break_after_minutes"
+        const val EXTRA_BREAK_MINUTES = "extra_break_minutes"
         const val EXTRA_SELF_TEST = "extra_self_test"
         const val EXTRA_REMAINING_MINUTES = "extra_remaining_minutes"
         const val EXTRA_BUDGET_MINUTES = "extra_budget_minutes"
@@ -947,15 +765,18 @@ private fun SegmentedOtpRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { focusRequester.requestFocus() }
-            .semantics { contentDescription = "6-digit TOTP code input" }
-    ) {
+                ) {
         BasicTextField(
             value = code,
             onValueChange = onCodeChange,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier
                 .fillMaxWidth()
-                .focusRequester(focusRequester),
+                .focusRequester(focusRequester)
+                .semantics {
+                    contentDescription = "PIN or code"
+                    password()
+                },
             decorationBox = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

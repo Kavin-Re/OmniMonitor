@@ -565,6 +565,15 @@ object ParentCommandEngine {
             .getString("local_parent_pin_hash", null).isNullOrBlank()
     }
 
+    private const val WRONG_PIN = "That PIN did not match. Try again."
+
+    private fun pinPauseMs(fails: Int): Long = when {
+        fails >= 15 -> 2L * 3_600_000L
+        fails >= 10 -> 30L * 60_000L
+        fails >= 5 -> 5L * 60_000L
+        else -> 0L
+    }
+
     fun verifyLocalParentPinWithGuard(
         context: Context,
         candidate: String,
@@ -583,10 +592,16 @@ object ParentCommandEngine {
         val elapsedRemMs = if (savedBoot == currentBoot && nowElapsedMs > 0L && lockoutUntilElapsed > 0L) {
             (lockoutUntilElapsed - nowElapsedMs).coerceAtLeast(0L)
         } else 0L
-        val remMs = maxOf(wallRemMs, elapsedRemMs)
+        // After an offline restart the clock may be up to 10 minutes ahead. The pause then has to pass once more since the
+        // start, unless it ended so long ago that this cannot be the reason.
+        val restartRemMs = if (lockoutUntil > 0L && savedBoot != currentBoot && nowUtcMs - lockoutUntil < 10 * 60_000L &&
+            !TrustedTimeClock.now(context = context).isNetworkSynced
+        ) {
+            (pinPauseMs(prefs.getInt("local_pin_fails", 0)) - nowElapsedMs).coerceAtLeast(0L)
+        } else 0L
+        val remMs = maxOf(wallRemMs, elapsedRemMs, restartRemMs)
         if (remMs > 0L) {
-            val waitSec = (remMs / 1000L).coerceAtLeast(1L)
-            return LocalPinCheckResult(false, "Locked for ${waitSec}s after failed PIN attempts", maxOf(lockoutUntil, nowUtcMs + remMs))
+            return LocalPinCheckResult(false, TotpVerificationService.paused(remMs), maxOf(lockoutUntil, nowUtcMs + remMs))
         }
         val stored = prefs.getString("local_parent_pin_hash", null)
             ?: return LocalPinCheckResult(false, "No Quick PIN configured")
@@ -600,14 +615,9 @@ object ParentCommandEngine {
                 .commit()
             return LocalPinCheckResult(true, "Quick PIN accepted")
         }
-        if (!countFailure) return LocalPinCheckResult(false, "Invalid Quick PIN")
+        if (!countFailure) return LocalPinCheckResult(false, WRONG_PIN)
         val fails = prefs.getInt("local_pin_fails", 0) + 1
-        val cooldownMs = when {
-            fails >= 15 -> 2L * 3_600_000L
-            fails >= 10 -> 30L * 60_000L
-            fails >= 5 -> 5L * 60_000L
-            else -> 0L
-        }
+        val cooldownMs = pinPauseMs(fails)
         val nextLockUntil = if (cooldownMs > 0L) nowUtcMs + cooldownMs else 0L
         val nextLockUntilElapsed = if (cooldownMs > 0L && nowElapsedMs > 0L) nowElapsedMs + cooldownMs else 0L
         prefs.edit()
@@ -617,9 +627,9 @@ object ParentCommandEngine {
             .putInt("local_pin_lockout_boot", currentBoot)
             .commit()
         val msg = if (cooldownMs > 0L) {
-            "Invalid Quick PIN ($fails fails) — locked for ${cooldownMs / 60_000L}m"
+            "That PIN did not match. " + TotpVerificationService.paused(cooldownMs)
         } else {
-            "Invalid Quick PIN (attempt $fails/5)"
+            WRONG_PIN
         }
         return LocalPinCheckResult(false, msg, nextLockUntil)
     }

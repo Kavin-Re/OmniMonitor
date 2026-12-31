@@ -68,7 +68,7 @@ class OwnerPageScreenTest {
             assertFalse(shows("Fingerprint"))
             compose.onNodeWithTag(OWNER_PAGE_INPUT_TAG).performTextInput("1111")
             compose.onNodeWithText("Open page").performClick()
-            compose.waitUntil(30_000) { shows("Invalid Quick PIN") }
+            compose.waitUntil(30_000) { shows("That PIN did not match") }
             assertFalse(OwnerWindow.isOpen())
             compose.onNodeWithTag(OWNER_PAGE_INPUT_TAG).performTextInput("4829")
             compose.onNodeWithText("Open page").performClick()

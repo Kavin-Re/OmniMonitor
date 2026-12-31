@@ -77,7 +77,7 @@ class GuardWidgetProvider : AppWidgetProvider() {
             return WidgetContent(
                 status = when {
                     !rule.enabled -> "Limit is paused"
-                    allowance.lockNow -> "Locked by the Primary Phone"
+                    allowance.lockNow -> "Paused by a parent"
                     leftMs <= 0L -> "No time left today"
                     else -> "${time(leftMs)} left"
                 },

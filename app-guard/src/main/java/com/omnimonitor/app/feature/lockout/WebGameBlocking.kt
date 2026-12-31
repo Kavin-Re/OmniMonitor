@@ -50,8 +50,13 @@ object WebGameBlocking {
             "Local DNS Sinkhole, which is not filtering now."
     }
 
-    internal fun shouldBlock(domain: String): Boolean =
-        GamingDomainPack.matchesGamingDomain(domain) != null || SharedAppSessionManager.isSharedTarget("webgame:$domain")
+    /** Runs for every name lookup, so it asks only what is in memory. */
+    internal fun shouldBlock(domain: String): Boolean {
+        if (ParentModeManager.isActive()) return false
+        if (GamingDomainPack.matchesGamingDomain(domain) != null) return true
+        return SharedAppSessionManager.isSharedTarget("webgame:$domain") &&
+            SharedAppSessionManager.getActiveAdultSession()?.targetKey != SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY
+    }
 
     private fun log(context: Context, name: String) {
         val now = SystemClock.elapsedRealtime()

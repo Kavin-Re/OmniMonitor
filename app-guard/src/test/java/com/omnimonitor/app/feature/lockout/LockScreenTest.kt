@@ -71,15 +71,15 @@ class LockScreenTest {
     @Test
     fun everyMindfulPauseCountsDownFromTen() {
         ActivityScenario.launch<LockedAppActivity>(pauseIntent()).use { scenario ->
-            compose.onNodeWithText("Wait 10s").assertIsNotEnabled()
+            compose.onNodeWithText("Open in 10s").assertIsNotEnabled()
             compose.mainClock.advanceTimeBy(11_000L)
-            compose.onNodeWithText("Open Anyway").assertIsEnabled()
+            compose.onNodeWithText("Open").assertIsEnabled()
             scenario.onActivity {
                 InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it, pauseIntent())
             }
-            compose.onNodeWithText("Wait 10s").assertIsNotEnabled()
+            compose.onNodeWithText("Open in 10s").assertIsNotEnabled()
             compose.mainClock.advanceTimeBy(11_000L)
-            compose.onNodeWithText("Open Anyway").assertIsEnabled()
+            compose.onNodeWithText("Open").assertIsEnabled()
         }
     }
 
@@ -99,7 +99,7 @@ class LockScreenTest {
                 compose.onAllNodesWithText("Rule: Evening games", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithText("Today's 60 minutes are used up. Opens again", substring = true).assertExists()
-            compose.onNodeWithText("You can use a pass or go Home.").assertExists()
+            compose.onNodeWithText("You can ask a parent or go Home.").assertExists()
         }
     }
 
@@ -123,7 +123,7 @@ class LockScreenTest {
         val cooldown = timer("COOLDOWN", now + 60_000L)
         assertEquals(now + 60_000L, explain(timers = listOf(cooldown))!!.untilUtc)
         assertEquals(reset, explain(usedMs = hour, timers = listOf(cooldown))!!.untilUtc)
-        assertEquals("Locked by the Primary Phone", explain(lockNowUntil = now + 1)!!.cause)
+        assertEquals("Paused by a parent", explain(lockNowUntil = now + 1)!!.cause)
         assertNull(explain(rule = rule.copy(dailyBudgetMs = 0L))!!.untilUtc)
     }
 
@@ -141,7 +141,7 @@ class LockScreenTest {
         val zone = java.time.ZoneId.of("UTC")
         assertEquals("Opens again today at 09:00.", LockExplanation("r", "c", now + hour).opensAgain(now, zone))
         assertEquals("Opens again tomorrow at 08:00.", LockExplanation("r", "c", now + 24 * hour).opensAgain(now, zone))
-        assertEquals("It stays locked until the rule is changed.", LockExplanation("r", "c", null).opensAgain(now, zone))
+        assertEquals("A parent can open it again.", LockExplanation("r", "c", null).opensAgain(now, zone))
     }
 
     private fun selfTest() = runBlocking { LockSelfTest.run(context, stepLimitMs = 200L) }

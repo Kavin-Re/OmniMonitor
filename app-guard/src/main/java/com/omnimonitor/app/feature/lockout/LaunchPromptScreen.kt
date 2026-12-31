@@ -21,7 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -56,11 +55,14 @@ internal data class TimeLeft(val remainingMin: Int, val budgetMin: Int) {
     val short: String = if (remainingMin < 1) "<1m" else "${remainingMin}m"
     val ofLimit: String = "of your ${shownBudget}m today"
     val tone: StatusTone = when {
-        fraction <= 0.05f || remainingMin < 1 -> StatusTone.CRITICAL
         fraction <= 0.25f -> StatusTone.WARNING
         else -> StatusTone.GOOD
     }
-    val spoken: String = (if (remainingMin < 1) "Less than 1 minute" else "$remainingMin minutes") + " left $ofLimit"
+    val spoken: String = when {
+        remainingMin < 1 -> "Less than 1 minute"
+        remainingMin == 1 -> "1 minute"
+        else -> "$remainingMin minutes"
+    } + " left of your $shownBudget minutes today"
 }
 
 /** Shown once when a game is opened: how much time is left, and a calm way out. */
@@ -69,8 +71,11 @@ internal fun LaunchPromptScreen(
     appLabel: String,
     appIcon: ImageBitmap?,
     timeLeft: TimeLeft,
-    onKeepFocus: () -> Unit,
-    onContinue: () -> Unit
+    onNotNow: () -> Unit,
+    onPlay: () -> Unit,
+    breakAfterMin: Int = 0,
+    breakMin: Int = 0,
+    parentEntry: @Composable () -> Unit = {}
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -99,17 +104,20 @@ internal fun LaunchPromptScreen(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "The clock starts when you continue.",
+                text = "The clock starts when you play." + when {
+                    breakAfterMin <= 0 || breakMin <= 0 -> ""
+                    else -> " A $breakMin-minute break comes after ${if (breakAfterMin == 1) "1 minute" else "$breakAfterMin minutes"}."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(22.dp))
             GroupedSection(modifier = Modifier.widthIn(max = 480.dp)) {
-                Button(onClick = onKeepFocus, modifier = Modifier.fillMaxWidth()) { Text("Keep Focus") }
-                OutlinedButton(onClick = onContinue, modifier = Modifier.fillMaxWidth()) {
-                    Text("Continue (${timeLeft.short})")
-                }
+                // Two equal choices. A dialog that pushes one of them invites the other.
+                OutlinedButton(onClick = onPlay, modifier = Modifier.fillMaxWidth()) { Text("Play (${timeLeft.short} left)") }
+                OutlinedButton(onClick = onNotNow, modifier = Modifier.fillMaxWidth()) { Text("Not Now") }
+                parentEntry()
             }
         }
     }
@@ -119,7 +127,6 @@ internal fun LaunchPromptScreen(
 private fun TimeLeftRing(timeLeft: TimeLeft) {
     val sem = LocalOmniSemanticColors.current
     val color = when (timeLeft.tone) {
-        StatusTone.CRITICAL -> sem.critical
         StatusTone.WARNING -> sem.warning
         else -> sem.good
     }

@@ -35,6 +35,7 @@ class GuardStateRule : ExternalResource() {
         OwnerSetupSecrets.cancelTotpSetup()
         OwnerSetupSecrets.markRecoveryCodesSaved()
         SharedAppSessionManager.endAdultSession(null)
+        ParentModeManager.forgetInMemoryForTest()
         SharedAppSessionManager.clearChildSession()
         GameLaunchPromptManager.resetForTest()
         DailyWrapUpNotifier.resetForTest()

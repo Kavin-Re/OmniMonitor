@@ -130,16 +130,23 @@ class SharedAppSessionManagerTest {
     }
 
     @Test
-    fun adultSession_untilLockEndsOnScreenOff_whileTimedPresetSurvivesScreenOff() {
+    fun adultSession_endsOnScreenOff_whateverItsLength() {
         val pkg = "com.spotify.music"
 
-        // Timed 15m session survives screen off and expires at +15m
+        // The child may be the next to pick up the phone, so a timed session does not outlive the screen either.
         SharedAppSessionManager.startAdultSession(null, pkg, AdultSessionDuration.MIN_15, nowElapsedMs = 10_000L)
-        assertFalse(SharedAppSessionManager.onScreenOff(null))
         assertEquals(
             SharedGateDecision.ALLOW_ADULT_UNCOUNTED,
             SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 20_000L)
         )
+        assertTrue(SharedAppSessionManager.onScreenOff(null))
+        assertEquals(
+            SharedGateDecision.SHOW_CHOOSER,
+            SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 21_000L)
+        )
+
+        // With the screen on it ends after its 15 minutes.
+        SharedAppSessionManager.startAdultSession(null, pkg, AdultSessionDuration.MIN_15, nowElapsedMs = 10_000L)
         assertEquals(
             SharedGateDecision.SHOW_CHOOSER,
             SharedAppSessionManager.evaluateSharedTarget(true, pkg, 15 * 60_000L, false, 10_000L + 15 * 60_000L)

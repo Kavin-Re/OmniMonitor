@@ -48,7 +48,7 @@ data class LiveLockoutBanner(
     val warningMinutesLeft: Int?
 )
 
-private data class LiveCountdown(val packageName: String, val remainingMs: Long, val inSaveGrace: Boolean)
+private data class LiveCountdown(val packageName: String, val remainingMs: Long, val inSaveGrace: Boolean, val endsWith: String)
 
 object GameLockoutCoordinator {
     const val DEFAULT_GAMES_POOL_ID = "games_pool_default"
@@ -108,6 +108,8 @@ object GameLockoutCoordinator {
     /** Whether the last tick saw something with a limit. If not, the next tick may wait longer. */
     @Volatile
     private var limitedAppVisible = true
+
+    fun isLimitedAppOpen(): Boolean = limitedAppVisible
 
     const val FAST_TICK_MS = 1_500L
     const val SLOW_TICK_MS = 15_000L
@@ -218,12 +220,16 @@ object GameLockoutCoordinator {
         startEnforcementService(context)
     }
 
+    private const val RESTING_REASON = "This app is taking a break."
     private const val PREF_SYNC = "omnimonitor_lock_sync"
     private const val KEY_COUNT_ONLY_PACKAGES = "count_only_packages"
     private const val KEY_GRANT_EPOCH = "grant_epoch"
     private const val KEY_SENT_WARNINGS = "sent_warnings_persisted"
     private const val LIVE_TIMER_CHANNEL_ID = "omnimonitor_live_timer"
     private const val LIVE_TIMER_NOTIF_ID = 4209
+    private const val TIME_CUE_NOTIF_ID = 4200
+    private const val TIME_CUE_CHANNEL_ID = "omniguard_time_cues"
+    private const val TIME_LEFT_TODAY = "Time left today"
 
     private val countOnlyWindowStartByPkg = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val countOnlyAccMsByPkg = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -366,14 +372,16 @@ object GameLockoutCoordinator {
         appLabel: String,
         remainingMs: Long,
         inSaveGrace: Boolean,
-        isTwoPhone: Boolean
+        isTwoPhone: Boolean,
+        endsWith: String = TIME_LEFT_TODAY
     ) {
         if (context == null || nm == null || remainingMs <= 0L) {
             cancelLiveCountdownNotification(context)
             return
         }
         val expectedEndMs = System.currentTimeMillis() + remainingMs
-        if (appLabel == lastTimerLabel &&
+        val shownLabel = "$appLabel|$endsWith"
+        if (shownLabel == lastTimerLabel &&
             inSaveGrace == lastTimerInGrace &&
             kotlin.math.abs(expectedEndMs - lastTimerEndMs) < 5_000L
         ) {
@@ -391,15 +399,15 @@ object GameLockoutCoordinator {
         }
         val publicNotif = NotificationCompat.Builder(context, LIVE_TIMER_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Focus timer active")
+            .setContentTitle("Play timer")
             .setSilent(true)
             .build()
 
-        val title = if (inSaveGrace) "Time's up — save & exit" else "$appLabel • Focus timer"
+        val title = if (inSaveGrace) "Time to save and finish" else appLabel
         val builder = NotificationCompat.Builder(context, LIVE_TIMER_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
-            .setContentText(if (inSaveGrace) "Wrapping up soon" else "Daily budget countdown")
+            .setContentText(if (inSaveGrace) "Today's time is used up" else endsWith)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
             .setWhen(expectedEndMs)
@@ -418,7 +426,7 @@ object GameLockoutCoordinator {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        builder.addAction(0, if (inSaveGrace) "Close App Now" else "Pause Now", homeIntent)
+        builder.addAction(0, if (inSaveGrace) "Close App Now" else "Take a Break", homeIntent)
         if (isTwoPhone && !inSaveGrace) {
             val askIntent = PendingIntent.getActivity(
                 context,
@@ -429,10 +437,10 @@ object GameLockoutCoordinator {
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.addAction(0, "Ask +15m", askIntent)
+            builder.addAction(0, "Ask for Time", askIntent)
         }
         runCatching { nm.notify(LIVE_TIMER_NOTIF_ID, builder.build()) }.onSuccess {
-            lastTimerLabel = appLabel
+            lastTimerLabel = shownLabel
             lastTimerInGrace = inSaveGrace
             lastTimerEndMs = expectedEndMs
         }
@@ -634,7 +642,13 @@ object GameLockoutCoordinator {
         val db = AppDatabase.getInstance(context)
         val dao = db.lockDao()
         val enabledRules = dao.getEnabledRules()
+        val isInteractive = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+        val isKeyguardLocked = (context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked ?: false
         if (enabledRules.isEmpty()) {
+            // A lock ends Parent Mode also while every limit is paused, so it is not still on when one is turned on again.
+            ParentModeManager.evaluateAndTick(
+                context, SystemClock.elapsedRealtime(), isInteractive, isKeyguardLocked, visiblePackages = null
+            )
             _liveBanner.value = null
             limitedAppVisible = false
             refreshWidgetOnChange(context, "off")
@@ -659,11 +673,7 @@ object GameLockoutCoordinator {
 
         val nowUtc = TrustedTimeClock.now(context = context, elapsedRealtimeMs = nowElapsed).trustedUtcMs
         runCatching { GuestVisitManager.isGuestVisitActive(context, dao, nowUtc, nowElapsed) }
-        val pmPower = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        val isInteractive = pmPower?.isInteractive ?: true
-        val isKeyguardLocked = km?.isKeyguardLocked ?: false
         lastTickCounted = isInteractive && !isKeyguardLocked
         val interruptionFilter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
@@ -683,6 +693,10 @@ object GameLockoutCoordinator {
             if (foregroundPkg != null) add(foregroundPkg)
             if (activeWebGameTag != null) add(activeWebGameTag)
         }
+        // Music in the background is use, but nobody looks at that app, so no screen may cover the one in front.
+        val onScreen = rawMultiWindowPkgs + setOfNotNull(foregroundPkg, activeWebGameTag)
+        val playingInBackground = mediaPlayingShared.toSet() - onScreen
+        val pauseInBackground = mutableSetOf<String>()
         if (!isInteractive || isKeyguardLocked) {
             SharedAppSessionManager.onScreenOff(context)
             GameLaunchPromptManager.onScreenOff()
@@ -692,9 +706,10 @@ object GameLockoutCoordinator {
                 nowElapsedMs = nowElapsed,
                 isInteractive = isInteractive,
                 isKeyguardLocked = isKeyguardLocked,
-                visiblePackages = visiblePackages
+                visiblePackages = onScreen
             )
         ) {
+            cancelTimeCue(context)
             _liveBanner.value = null
             limitedAppVisible = false
             cancelLiveCountdownNotification(context)
@@ -758,7 +773,33 @@ object GameLockoutCoordinator {
                 val usedMinutes = (currentUsage?.usedMs ?: 0L) / 60_000L
                 refreshWidgetOnChange(context, "$cycleKey|$usedMinutes|${allowance.effectiveBudgetMs}|${allowance.lockNow}")
             }
-            if (hasActivePass && !studySprintActive && !allowance.lockNow) continue // Not locked: left out of policyInputs.
+            val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
+            val isScheduledLock = allowance.lockNow || isSleepNow ||
+                ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc) ||
+                studySprintActive
+            if (hasActivePass && !studySprintActive && !allowance.lockNow) {
+                // Not locked: left out of policyInputs. The end is announced when the app closes with it.
+                val inUse = onScreen.firstOrNull { it in members && !isCountOnlyTarget(context, it) }
+                val pass = validTimers.filter { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }.maxBy { it.expiresAtUtc }
+                val left = pass.expiresAtUtc - nowUtc
+                val closesAfter = isScheduledLock || allowance.remainingMs(currentUsage?.usedMs ?: 0L) <= 0L
+                if (inUse != null && closesAfter && isInteractive && !isKeyguardLocked && adultSessionTarget == null &&
+                    !isCallActive(context, foregroundPkg)
+                ) {
+                    if (left <= 5 * 60_000L) {
+                        dispatchWarningOnce(
+                            context, dao, nm, rule.ruleId, cycleKey, inUse, if (left <= 60_000L) 1 else 5,
+                            suppressedByDnd = SessionEnforcementEngine.isDndActive(interruptionFilter),
+                            nowUtc = nowUtc, nowElapsed = nowElapsed,
+                            kind = TimeCue.EXTRA_TIME, period = pass.expiresAtUtc.toString(), remainingMs = left
+                        )
+                    }
+                    if (left < (countdown?.remainingMs ?: Long.MAX_VALUE)) {
+                        countdown = LiveCountdown(inUse, left, inSaveGrace = false, endsWith = "Extra time left")
+                    }
+                }
+                continue
+            }
 
             val cooldownActive = validTimers.any { it.timerType == "COOLDOWN" }
             val runtime = runtimeByRule[rule.ruleId] ?: RuleRuntimeState()
@@ -767,10 +808,6 @@ object GameLockoutCoordinator {
                 rule.copy(dailyBudgetMs = effectiveBudgetMs)
             } else rule
 
-            val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
-            val isScheduledLock = allowance.lockNow || isSleepNow ||
-                ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc) ||
-                studySprintActive
             val remainingMsForShared = allowance.remainingMs(currentUsage?.usedMs ?: 0L)
             val sharedModeActive = SharedAppSessionManager.isSharedModeActive(context)
             policyInputs += RuleLockInput(
@@ -837,7 +874,7 @@ object GameLockoutCoordinator {
                 effectiveVisiblePackages = effectiveVisiblePackages - countOnlyActive.toSet()
             }
 
-            val sharedTarget = effectiveVisiblePackages.firstOrNull { pkg ->
+            val sharedTarget = effectiveVisiblePackages.sortedBy { it in playingInBackground }.firstOrNull { pkg ->
                 SharedAppSessionManager.isSharedTarget(pkg) &&
                     (pkg in members || (sharedModeActive && pkg.startsWith("webgame:")))
             }
@@ -862,12 +899,15 @@ object GameLockoutCoordinator {
                     SharedGateDecision.SHOW_CHOOSER_LOCKED_AT_ZERO -> {
                         val remMin = (remainingMsForShared / 60_000L).toInt().coerceAtLeast(0)
                         val zeroBudget = isScheduledLock || remainingMsForShared <= 0L
-                        if (!drillModeEnabled && (Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isWorking(context))) {
-                            val reasonText = when {
-                                isScheduledLock -> "Night Quiet / Study active — Adult Session (Quick PIN) available"
-                                zeroBudget -> "Daily budget reached — Adult Session (Quick PIN) available"
-                                else -> "Shared app — choose how to continue"
+                        if (sharedTarget in playingInBackground) {
+                            if (zeroBudget || cooldownActive) {
+                                pauseInBackground += sharedTarget
+                                effectiveVisiblePackages = effectiveVisiblePackages - sharedTarget
                             }
+                        } else if (cooldownActive) {
+                            // A break: the lock screen below says when it ends. The chooser would offer time that is not there.
+                        } else if (!drillModeEnabled && (Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isWorking(context))) {
+                            val reasonText = if (zeroBudget) RESTING_REASON else "Time for this app counts toward today's limit."
                             val chooserIntent = Intent(context, LockedAppActivity::class.java).apply {
                                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                                 putExtra(LockedAppActivity.EXTRA_RULE_ID, rule.ruleId)
@@ -907,10 +947,7 @@ object GameLockoutCoordinator {
             )
 
             if (!tickResult.pauseCounting && !isScheduledLock && deltaMs > 0L) {
-                runtimeByRule[rule.ruleId] = RuleRuntimeState(
-                    sessionMs = if (tickResult.resetContinuousSession) 0L else runtime.sessionMs + deltaMs,
-                    lastActiveElapsedMs = nowElapsed
-                )
+                runtimeByRule[rule.ruleId] = runtime.plus(deltaMs, tickResult.resetContinuousSession, nowElapsed, nowUtc)
                 val updated = LockPolicyEngine.addUnionPoolDelta(currentUsage, rule.ruleId, cycleKey, deltaMs, nowUtc)
                 val withGraceFlag = if (tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
                     updated.usedMs >= effectiveRule.dailyBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS
@@ -935,7 +972,7 @@ object GameLockoutCoordinator {
                     )
                 }
             } else if (tickResult.resetContinuousSession) {
-                runtimeByRule[rule.ruleId] = runtime.copy(sessionMs = 0L)
+                runtimeByRule[rule.ruleId] = runtime.copy(sessionMs = 0L, sessionStartUtc = 0L)
             }
 
             if (tickResult.startCooldown && rule.cooldownMinutes > 0) {
@@ -946,7 +983,10 @@ object GameLockoutCoordinator {
                 SharedAppSessionManager.getActiveAdultSession(context, nowElapsed) != null ||
                 isCallActive(context, foregroundPkg)
 
-            if (!suppressNudges && tickResult.warningMinutesLeft != null && tickResult.triggeringPackage != null) {
+            // The two minutes for saving start: say so once, because the timer on the lock screen is easy to miss.
+            val inSaveGrace = tickResult.action == EnforcementAction.SAVE_GRACE_ACTIVE
+            val cueMinutes = if (inSaveGrace) 0 else tickResult.warningMinutesLeft
+            if (!suppressNudges && cueMinutes != null && tickResult.triggeringPackage != null) {
                 dispatchWarningOnce(
                     context = context,
                     dao = dao,
@@ -954,21 +994,31 @@ object GameLockoutCoordinator {
                     ruleId = rule.ruleId,
                     cycleKey = cycleKey,
                     packageName = tickResult.triggeringPackage,
-                    minutesLeft = tickResult.warningMinutesLeft,
-                    suppressedByDnd = tickResult.action == EnforcementAction.WARNING_SUPPRESSED_PILL_ONLY,
+                    minutesLeft = cueMinutes,
+                    suppressedByDnd = SessionEnforcementEngine.isDndActive(interruptionFilter),
                     nowUtc = nowUtc,
                     nowElapsed = nowElapsed,
-                    isSessionWarning = tickResult.isSessionWarning
+                    kind = if (tickResult.isSessionWarning) TimeCue.BREAK else TimeCue.TODAY,
+                    // Extra time makes the day longer, and then its end is announced again.
+                    period = if (tickResult.isSessionWarning) {
+                        runtimeByRule[rule.ruleId]?.sessionStartUtc.toString()
+                    } else {
+                        (effectiveBudgetMs / 60_000L).toString()
+                    },
+                    remainingMs = tickResult.playableMs
                 )
             }
 
             if (!suppressNudges && !tickResult.pauseCounting && tickResult.triggeringPackage != null) {
                 val usedTotal = (currentUsage?.usedMs ?: 0L) + deltaMs
-                val inGrace = tickResult.action == EnforcementAction.SAVE_GRACE_ACTIVE
-                val endsAtUsedMs = effectiveRule.dailyBudgetMs + if (inGrace) SessionEnforcementEngine.SAVE_GRACE_MS else 0L
-                val left = endsAtUsedMs - usedTotal
+                val endsAtUsedMs = effectiveRule.dailyBudgetMs + if (inSaveGrace) SessionEnforcementEngine.SAVE_GRACE_MS else 0L
+                val leftToday = endsAtUsedMs - usedTotal
+                val breakFirst = tickResult.sessionRemainingMs < leftToday
+                val left = minOf(leftToday, tickResult.sessionRemainingMs)
                 if (left > 0L && left < (countdown?.remainingMs ?: Long.MAX_VALUE)) {
-                    countdown = LiveCountdown(tickResult.triggeringPackage, left, inGrace)
+                    countdown = LiveCountdown(
+                        tickResult.triggeringPackage, left, inSaveGrace, if (breakFirst) "Until your next break" else TIME_LEFT_TODAY
+                    )
                 }
             }
 
@@ -982,12 +1032,16 @@ object GameLockoutCoordinator {
                 )
             }
 
-            val launchBurstTriggered = if (foregroundPkg != null && foregroundPkg != lastObservedForegroundPkg && foregroundPkg in members) {
+            // Only a real opening of a limited app counts: not a session without limits, and not another try during a break,
+            // which would push the promised end of that break further away.
+            val launchBurstTriggered = if (foregroundPkg != null && foregroundPkg != lastObservedForegroundPkg &&
+                foregroundPkg in members && foregroundPkg in effectiveVisiblePackages && !cooldownActive && !isScheduledLock
+            ) {
                 burstThisTick ?: ScheduleAndBurstEngine.recordLaunchAndCheckBurst(foregroundPkg, nowElapsed).also { burstThisTick = it }
             } else false
             if (launchBurstTriggered) {
                 val burstRule = if (effectiveRule.cooldownMinutes > 0) effectiveRule else effectiveRule.copy(cooldownMinutes = 5)
-                persistCooldownTimer(dao, burstRule, nowUtc, nowElapsed)
+                persistCooldownTimer(dao, burstRule, nowUtc, nowElapsed, cause = "Opened many times in a short time")
             }
 
             val opened = tickResult.triggeringPackage
@@ -1000,7 +1054,10 @@ object GameLockoutCoordinator {
                     context, opened, tickResult.remainingBudgetMs, isScheduledLock, nowElapsed
                 )
             ) {
-                launchPrompt = LaunchPrompt(opened, tickResult.remainingBudgetMs, effectiveBudgetMs)
+                val breakAfterMs = tickResult.sessionRemainingMs.takeIf { it < tickResult.remainingBudgetMs && rule.cooldownMinutes > 0 }
+                launchPrompt = LaunchPrompt(
+                    opened, tickResult.remainingBudgetMs, effectiveBudgetMs, breakAfterMs ?: 0L, rule.cooldownMinutes
+                )
             }
 
             val isLocked = tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
@@ -1009,10 +1066,13 @@ object GameLockoutCoordinator {
                 launchBurstTriggered
             if (isLocked) {
                 rulesLockedThisTick += rule.ruleId
+                cancelTimeCue(context)
                 val targetPkg = tickResult.triggeringPackage ?: foregroundPkg
-                if (!drillModeEnabled && targetPkg != null) {
+                if (targetPkg != null && targetPkg in playingInBackground) {
+                    pauseInBackground += targetPkg
+                } else if (!drillModeEnabled && targetPkg != null) {
                     val customReason = when {
-                        allowance.lockNow -> "Locked by the Primary Phone"
+                        allowance.lockNow -> "Paused by a parent"
                         isSleepNow -> "${sleepSchedule.name} — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}"
                         else -> null
                     }
@@ -1022,7 +1082,10 @@ object GameLockoutCoordinator {
             }
         }
         limitedAppVisible = sawLimitedApp
-        lastObservedForegroundPkg = foregroundPkg
+        // Our own dialogs, the keyboard and a locked screen lie on top of a game without closing it.
+        if (foregroundPkg != null && !SharedAppSessionManager.isTransientSystemOrIme(foregroundPkg, context.packageName)) {
+            lastObservedForegroundPkg = foregroundPkg
+        }
         if (runtimeByRule != savedRuntime) RuleRuntimeStore.save(context, runtimeByRule)
         countdown?.let {
             updateLiveCountdownNotification(
@@ -1031,11 +1094,12 @@ object GameLockoutCoordinator {
                 appLabel = getHumanAppLabel(context, it.packageName),
                 remainingMs = it.remainingMs,
                 inSaveGrace = it.inSaveGrace,
-                isTwoPhone = ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED
+                isTwoPhone = ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED,
+                endsWith = it.endsWith
             )
         } ?: cancelLiveCountdownNotification(context)
         val desired = LockStateEngine.computeDesired(policyInputs, rulesLockedThisTick, enforcedThisTick)
-        publishAndReconcile(context, dao, desired)
+        publishAndReconcile(context, dao, desired, pauseInBackground)
 
         // Decided after all rules, so that a dialog never replaces the lock screen of another rule.
         val prompt = launchPrompt?.takeIf { it.packageName !in desired.packages && enforcedThisTick.isEmpty() && !chooserShown }
@@ -1054,10 +1118,16 @@ object GameLockoutCoordinator {
         prompt?.let { showLaunchPrompt(context, it, nowElapsed) }
     }
 
-    private class LaunchPrompt(val packageName: String, val remainingMs: Long, val budgetMs: Long) {
+    private class LaunchPrompt(
+        val packageName: String, val remainingMs: Long, val budgetMs: Long, val breakAfterMs: Long, val breakMinutes: Int
+    ) {
         fun putInto(intent: Intent) {
             intent.putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, (remainingMs / 60_000L).toInt())
             intent.putExtra(LockedAppActivity.EXTRA_BUDGET_MINUTES, (budgetMs / 60_000L).toInt())
+            if (breakAfterMs > 0L) {
+                intent.putExtra(LockedAppActivity.EXTRA_BREAK_AFTER_MINUTES, ((breakAfterMs + 59_999L) / 60_000L).toInt())
+                intent.putExtra(LockedAppActivity.EXTRA_BREAK_MINUTES, breakMinutes)
+            }
         }
     }
 
@@ -1107,13 +1177,17 @@ object GameLockoutCoordinator {
     }
 
     /** Publishes the desired state to the watchers, then undoes every lock that state no longer asks for. */
-    private suspend fun publishAndReconcile(context: Context, dao: LockDao, desired: DesiredLockState) {
+    private suspend fun publishAndReconcile(
+        context: Context, dao: LockDao, desired: DesiredLockState, pauseInBackground: Set<String> = emptySet()
+    ) {
         NotificationSnoozeRegistry.snoozedPackages = desired.packages
         lockedRuleByPackage = desired.ruleByPackage
         currentlyLockedPackages = desired.packages
         // Practice mode shows what would be locked but must not leave anything suspended.
         reconcileSuspensions(context, dao, if (drillModeEnabled) emptySet() else desired.packages)
-        com.omniguard.app.GuardNotificationListenerService.pausePlayback(if (drillModeEnabled) emptySet() else desired.packages)
+        com.omniguard.app.GuardNotificationListenerService.pausePlayback(
+            if (drillModeEnabled) emptySet() else desired.packages + pauseInBackground
+        )
     }
 
     private var reconciler: SuspensionReconciler? = null
@@ -1204,12 +1278,22 @@ object GameLockoutCoordinator {
         }
         callYieldLoggedFor = null
 
+        val lockScreen = Intent(context, LockedAppActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(LockedAppActivity.EXTRA_RULE_ID, ruleId)
+            putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
+            putExtra(LockedAppActivity.EXTRA_REASON, reasonOverride ?: RESTING_REASON)
+        }
+        val newlyLocked = packageName !in currentlyLockedPackages
         val enforcementDetail: String
         if (!isWebGame && DeviceOwnerEnforcer.isDeviceOwner(context)) {
             val suspended = LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
                 context, dao, ruleId, packageName, userSerial, nowUtc
             )
             enforcementDetail = if (suspended) "T2_DEVICE_OWNER_SUSPEND" else "T2_DEVICE_OWNER_FAILED"
+            // Android closes a suspended app without a word. Say once why, until when, and what can be done.
+            if (!suspended) BlockerLauncher.launch(context, lockScreen)
+            else if (newlyLocked) BlockerLauncher.launchOptional(context, lockScreen)
         } else if (!isWebGame && PrivilegedShellExecutor.isAvailable()) {
             LockoutEnforcer.suspendPackageWithJournal(
                 context = context,
@@ -1232,14 +1316,9 @@ object GameLockoutCoordinator {
                 LockoutEnforcer.ignorePipWithJournal(dao, packageName, uid, priorMode = priorMode, executor = PrivilegedShellExecutor)
             }
             enforcementDetail = "T2_PRIVILEGED_SUSPEND"
+            if (newlyLocked) BlockerLauncher.launchOptional(context, lockScreen)
         } else {
-            val intent = Intent(context, LockedAppActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(LockedAppActivity.EXTRA_RULE_ID, ruleId)
-                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
-                putExtra(LockedAppActivity.EXTRA_REASON, reasonOverride ?: "Budget or schedule limit reached")
-            }
-            enforcementDetail = when (BlockerLauncher.launch(context, intent)) {
+            enforcementDetail = when (BlockerLauncher.launch(context, lockScreen)) {
                 BlockerLauncher.Route.OVERLAY -> "T1_REDIRECT"
                 BlockerLauncher.Route.ACCESSIBILITY -> "T1_A11Y_FALLBACK"
                 BlockerLauncher.Route.NONE -> "NO_OVERLAY_OR_SHIZUKU"
@@ -1288,7 +1367,8 @@ object GameLockoutCoordinator {
         dao: LockDao,
         rule: LockRuleEntity,
         nowUtc: Long,
-        nowElapsed: Long
+        nowElapsed: Long,
+        cause: String = "Continuous session limit reached"
     ) {
         val cooldownMs = rule.cooldownMinutes.coerceAtLeast(1) * 60_000L
         dao.upsertTimer(
@@ -1314,12 +1394,19 @@ object GameLockoutCoordinator {
                 packageName = null,
                 userSerial = null,
                 eventType = "SESSION_COOLDOWN_STARTED",
-                detail = "Continuous session limit reached; cooldown ${rule.cooldownMinutes}m",
+                detail = "$cause; cooldown ${rule.cooldownMinutes}m",
                 metadataJson = null
             )
         )
     }
 
+    /** What a time reminder announces the end of. */
+    enum class TimeCue { TODAY, BREAK, EXTRA_TIME }
+
+    /**
+     * Shows a reminder once for each [minutesLeft] step (10, 5, 1, or 0 for the time to save) of one [period]: a session,
+     * a daily limit or a pass. The text names the real [remainingMs], because an app can be opened between two steps.
+     */
     suspend fun dispatchWarningOnce(
         context: Context?,
         dao: LockDao,
@@ -1331,15 +1418,18 @@ object GameLockoutCoordinator {
         suppressedByDnd: Boolean,
         nowUtc: Long,
         nowElapsed: Long,
-        isSessionWarning: Boolean = false
+        kind: TimeCue = TimeCue.TODAY,
+        period: String = "",
+        remainingMs: Long = minutesLeft * 60_000L
     ): Boolean {
         val grantEpoch = if (context != null) getGrantEpoch(context) else 0
-        val kind = if (isSessionWarning) "session" else "daily"
-        val dedupKey = "$ruleId:$cycleKey:$grantEpoch:$kind:$minutesLeft"
+        val dedupKey = "$ruleId:$cycleKey:$grantEpoch:${kind.name}@$period:$minutesLeft"
+        fun isOutdated(key: String) = key.startsWith("$ruleId:") && !key.startsWith("$ruleId:$cycleKey:")
+        sentWarnings.removeAll(::isOutdated)
         if (!sentWarnings.add(dedupKey)) return false
         context?.let {
             val prefs = it.getSharedPreferences(PREF_SYNC, Context.MODE_PRIVATE)
-            val persisted = (prefs.getStringSet(KEY_SENT_WARNINGS, emptySet()) ?: emptySet()).toMutableSet()
+            val persisted = (prefs.getStringSet(KEY_SENT_WARNINGS, emptySet()) ?: emptySet()).filterNot(::isOutdated).toMutableSet()
             if (!persisted.add(dedupKey)) return false
             prefs.edit().putStringSet(KEY_SENT_WARNINGS, persisted).apply()
         }
@@ -1354,48 +1444,63 @@ object GameLockoutCoordinator {
                     packageName = packageName,
                     userSerial = null,
                     eventType = "WARNING_SUPPRESSED",
-                    detail = "${minutesLeft}m warning suppressed by DND (pill fallback)",
+                    detail = "${minutesLeft}m warning left to Do Not Disturb",
                     metadataJson = null
                 )
             )
-            return true
         }
 
         if (context != null && nm != null) {
             val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            if (canNotify) {
-                nm.createNotificationChannel(
-                    NotificationChannel("omnimonitor_lockout_warnings", "Focus Time Reminders", NotificationManager.IMPORTANCE_DEFAULT)
-                )
-                val appLabel = getHumanAppLabel(context, packageName)
-                val title = if (isSessionWarning) {
-                    when (minutesLeft) {
-                        10 -> "10 minutes left in this session"
-                        5 -> "5 minutes left before a break"
-                        1 -> "1 minute left in this session — Save soon"
-                        else -> "$minutesLeft minutes left before break"
-                    }
-                } else {
-                    when (minutesLeft) {
-                        10 -> "10 minutes left today"
-                        5 -> "5 minutes left today — Good moment to wrap up"
-                        1 -> "1 minute left — Wrapping up soon"
-                        0 -> "Time's up — 2m to save & exit"
-                        else -> "$minutesLeft minutes left today"
-                    }
-                }
-                val body = "$appLabel • Save your progress when you're ready."
-                val notif = NotificationCompat.Builder(context, "omnimonitor_lockout_warnings")
-                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                    .setContentTitle(title)
-                    .setContentText(body)
-                    .setAutoCancel(true)
-                    .build()
-                nm.notify(4200 + minutesLeft, notif)
-            }
+            if (canNotify) postTimeCue(context, nm, packageName, minutesLeft, kind, remainingMs, suppressedByDnd)
         }
         return true
+    }
+
+    internal fun timeCueTitle(kind: TimeCue, remainingMs: Long): String {
+        val minutes = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+        val shown = if (minutes == 1L) "1 minute" else "$minutes minutes"
+        return when (kind) {
+            TimeCue.TODAY -> "$shown left today"
+            TimeCue.BREAK -> "$shown until a break"
+            TimeCue.EXTRA_TIME -> "$shown of extra time left"
+        }
+    }
+
+    private fun postTimeCue(
+        context: Context, nm: NotificationManager, packageName: String, minutesLeft: Int, kind: TimeCue, remainingMs: Long, quiet: Boolean
+    ) {
+        // Games hide the status bar, so only a notification that drops down is seen in time. It makes no sound.
+        nm.createNotificationChannel(
+            NotificationChannel(TIME_CUE_CHANNEL_ID, "Time is almost up", NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel("omnimonitor_lockout_warnings", "Time reminders", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        val appLabel = getHumanAppLabel(context, packageName)
+        val saving = minutesLeft == 0
+        val notif = NotificationCompat.Builder(
+            context, if (minutesLeft <= 5) TIME_CUE_CHANNEL_ID else "omnimonitor_lockout_warnings"
+        )
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(if (saving) "Today's time is used up" else timeCueTitle(kind, remainingMs))
+            .setContentText(if (saving) "$appLabel • You have 2 minutes to save." else "$appLabel • A good time to save or finish up.")
+            .setAutoCancel(true)
+            // Do Not Disturb decides what is seen. This only makes sure that nothing is heard.
+            .setSilent(quiet)
+            .setTimeoutAfter(60_000L)
+            .build()
+        // One id: a new reminder replaces the old one, whose number is no longer true.
+        runCatching { nm.notify(TIME_CUE_NOTIF_ID, notif) }
+    }
+
+    private fun cancelTimeCue(context: Context) {
+        runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(TIME_CUE_NOTIF_ID) }
     }
 
     suspend fun reconcileChangedPackages(context: Context) {

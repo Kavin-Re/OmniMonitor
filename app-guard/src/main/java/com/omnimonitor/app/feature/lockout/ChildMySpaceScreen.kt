@@ -97,7 +97,6 @@ fun ChildMySpaceScreen(
 
     var usedMs by remember { mutableLongStateOf(0L) }
     var streakDays by remember { mutableIntStateOf(0) }
-    var streakSavedMin by remember { mutableLongStateOf(0L) }
     var holidayGraceMin by remember { mutableIntStateOf(0) }
     var borrowAdjMin by remember { mutableIntStateOf(0) }
     var todayCycleKey by remember { mutableStateOf("") }
@@ -125,7 +124,6 @@ fun ChildMySpaceScreen(
                 lockNow = allowance.lockNow
                 recentUsages = usage.recent.take(7)
                 streakDays = usage.streak.streakDays
-                streakSavedMin = usage.streak.totalMinutesSaved
             }
             kotlinx.coroutines.delay(10_000L)
         }
@@ -341,10 +339,10 @@ fun ChildMySpaceScreen(
 
                     if (streakDays >= 14) {
                         item {
-                            GroupedSection(title = "14-Day Focus Milestone") {
-                                StatusPill(text = "${streakDays}-Day Streak!", tone = StatusTone.GOOD)
+                            GroupedSection(title = "Two Weeks Within Your Plan") {
+                                StatusPill(text = "$streakDays days within your plan", tone = StatusTone.GOOD)
                                 Text(
-                                    text = "You've stayed balanced for 2 weeks! Ask your Primary Phone about moving up to Transitional mode.",
+                                    text = "You could ask your parent about more freedom.",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
@@ -380,17 +378,29 @@ fun ChildMySpaceScreen(
                                     Text("${leftMin}m", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                                 }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    val isNightQuiet = ScheduleAndBurstEngine.isWithinSchedule(
-                                        GameLockoutCoordinator.sleepSchedule,
-                                        TrustedTimeClock.now().trustedUtcMs
-                                    )
+                                    var resting by remember { mutableStateOf<String?>(null) }
+                                    LaunchedEffect(leftMin, mainRule) {
+                                        // A break or Night Quiet can end while this page is open.
+                                        while (true) {
+                                            resting = withContext(Dispatchers.IO) {
+                                                val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
+                                                mainRule?.takeIf { it.enabled }?.let { LockExplanation.load(context, it.ruleId, nowUtc) }
+                                                    ?.let { "${it.cause}. ${it.opensAgain(nowUtc)}" }
+                                            }
+                                            kotlinx.coroutines.delay(15_000L)
+                                        }
+                                    }
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         StatusPill(
-                                            text = if (isNightQuiet) "Night Quiet" else if (inGraceNow) "In Holiday Grace" else "Ready",
-                                            tone = if (isNightQuiet) StatusTone.WARNING else StatusTone.GOOD
+                                            text = when {
+                                                resting != null -> "Resting"
+                                                inGraceNow -> "In Holiday Grace"
+                                                else -> "Ready"
+                                            },
+                                            tone = if (resting != null) StatusTone.WARNING else StatusTone.GOOD
                                         )
                                         if (holidayGraceMin > 0) {
                                             StatusPill(
@@ -404,6 +414,7 @@ fun ChildMySpaceScreen(
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )
+                                    resting?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                                     Text(
                                         text = if (holidayGraceMin > 0) {
                                             "${usedMin}m used • ${baseBudgetMin}m limit + ${holidayGraceMin}m holiday grace"
@@ -413,12 +424,6 @@ fun ChildMySpaceScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (streakDays > 0) {
-                                        StatusPill(
-                                            text = "Streak: ${streakDays}d (${streakSavedMin}m saved)",
-                                            tone = StatusTone.GOOD
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -478,7 +483,7 @@ fun ChildMySpaceScreen(
                                         MaterialTheme.colorScheme.primary,
                                         MaterialTheme.colorScheme.secondary,
                                         MaterialTheme.colorScheme.tertiary,
-                                        MaterialTheme.colorScheme.error
+                                        MaterialTheme.colorScheme.outline
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -580,7 +585,7 @@ fun ChildMySpaceScreen(
                                 usageBreakdown.sessions
                             }
                             val visibleSessions = if (showAllSessions) filtered else filtered.take(6)
-                            val timeFmt = remember { java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()) }
+                            val timeFmt = remember { android.text.format.DateFormat.getTimeFormat(context) }
                             val pm = context.packageManager
                             GroupedSection(
                                 title = if (selectedFilterPkg != null) "Session Timeline (Filtered)" else "Session Timeline (${filtered.size})"
@@ -627,7 +632,7 @@ fun ChildMySpaceScreen(
                     item {
                         GroupedSection(title = "Take a Break (Save Point)") {
                             Text(
-                                text = "Your daily timer pauses automatically whenever you close a game or lock your phone. Step away anytime without losing progress.",
+                                text = "Your daily timer pauses automatically whenever you close a game or lock your phone. Your time is kept. Save your game first.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -667,7 +672,7 @@ fun ChildMySpaceScreen(
                             }
                             Text(
                                 text = if (GameLockoutCoordinator.sleepSchedule.enabled)
-                                    "${GameLockoutCoordinator.sleepSchedule.name} is active."
+                                    "Planned every day: ${GameLockoutCoordinator.sleepSchedule.name}."
                                 else
                                     "Default Night Quiet: ${GameLockoutCoordinator.sleepSchedule.name}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -716,7 +721,7 @@ fun ChildMySpaceScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Privacy Promise: OmniGuard only tracks your agreed focus pool and Night Quiet. It never reads messages, DMs, photos, or schoolwork.",
+                                text = "Privacy Promise: OmniGuard only tracks your agreed focus pool and Night Quiet. In browsers it checks the web address to find games and YouTube. It never reads messages, photos, or schoolwork.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -730,7 +735,7 @@ fun ChildMySpaceScreen(
                             withContext(Dispatchers.IO) {
                                 val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
                                 val pm = context.packageManager
-                                restrictedLabels = dao.getMembersForRule(r.ruleId).map { m ->
+                                restrictedLabels = dao.getMembersForRule(r.ruleId).filter { !it.excluded }.map { m ->
                                     runCatching { pm.getApplicationLabel(pm.getApplicationInfo(m.packageName, 0)).toString() }
                                         .getOrDefault(m.packageName)
                                 }
@@ -844,7 +849,7 @@ fun ChildMySpaceScreen(
                                         askResult = if (req != null) {
                                             "Request for +${askMinutes}m is on its way (QR also ready below)."
                                         } else {
-                                            "Ready (+${askMinutes}m) — enter Primary Phone's 6-digit code."
+                                            "This phone is not paired yet. Ask your parent in person."
                                         }
                                     },
                                     modifier = Modifier.weight(1f)

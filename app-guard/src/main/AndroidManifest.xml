@@ -39,7 +39,7 @@
         android:label="@string/app_name"
         android:manageSpaceActivity="com.omnimonitor.app.feature.lockout.GuardManageSpaceActivity"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/GuardTheme">
 
         <activity
             android:name="com.omniguard.app.GuardMainActivity"
@@ -60,7 +60,7 @@
         <activity
             android:name="com.omnimonitor.app.feature.lockout.GuardManageSpaceActivity"
             android:exported="false"
-            android:theme="@android:style/Theme.Material.NoActionBar" />
+            android:theme="@style/GuardTheme" />
 
         <activity
             android:name="com.omnimonitor.app.feature.lockout.LockedAppActivity"
@@ -69,7 +69,7 @@
             android:launchMode="singleTask"
             android:resizeableActivity="false"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Material.NoActionBar" />
+            android:theme="@style/GuardTheme" />
 
         <service
             android:name="com.omniguard.app.GuardMonitorService"

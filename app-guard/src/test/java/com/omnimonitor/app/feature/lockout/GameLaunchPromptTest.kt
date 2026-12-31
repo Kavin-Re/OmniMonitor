@@ -234,7 +234,7 @@ class GameLaunchPromptTest {
     @Test
     fun theDialogIsNoLockScreen() {
         ActivityScenario.launch<LockedAppActivity>(dialog()).use {
-            compose.onNodeWithContentDescription("42 minutes left of your 60m today").assertIsDisplayed()
+            compose.onNodeWithContentDescription("42 minutes left of your 60 minutes today").assertIsDisplayed()
             compose.onNodeWithText(game).assertIsDisplayed()
             for (text in listOf("is Resting", "Saved for Later", "Unlock 15m", "Rule:")) assertFalse(text, shows(text))
         }
@@ -244,7 +244,7 @@ class GameLaunchPromptTest {
     fun continue_opensTheGameWithoutAskingAgain() {
         ActivityScenario.launch<LockedAppActivity>(dialog()).use { scenario ->
             assertEquals(game, GameLaunchPromptManager.packageBehindPrompt())
-            compose.onNodeWithText("Continue (42m)").performScrollTo().performClick()
+            compose.onNodeWithText("Play (42m left)").performScrollTo().performClick()
             scenario.onActivity {
                 assertTrue(it.isFinishing)
                 assertNull("the game below must stay open", shadowOf(it).nextStartedActivity)
@@ -258,7 +258,7 @@ class GameLaunchPromptTest {
     fun keepFocus_goesHome_andTheNextOpeningAsksAgain() {
         GameLaunchPromptManager.markAcknowledged(game)
         ActivityScenario.launch<LockedAppActivity>(dialog()).use { scenario ->
-            compose.onNodeWithText("Keep Focus").performScrollTo().performClick()
+            compose.onNodeWithText("Not Now").performScrollTo().performClick()
             scenario.onActivity {
                 assertTrue(it.isFinishing)
                 assertTrue(shadowOf(it).nextStartedActivity.hasCategory(Intent.CATEGORY_HOME))
@@ -316,7 +316,7 @@ class GameLaunchPromptTest {
                 .putExtra(LockedAppActivity.EXTRA_REASON, "Time is up")
             scenario.onActivity { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it, lock) }
             compose.waitUntil(10_000) { shows("Time is up") && shows("Unlock 15m") }
-            assertFalse(shows("Continue ("))
+            assertFalse(shows("Play ("))
         }
     }
 

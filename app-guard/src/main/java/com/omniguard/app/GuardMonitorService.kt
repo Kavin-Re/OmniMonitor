@@ -1,5 +1,6 @@
 package com.omniguard.app
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -20,6 +22,7 @@ import com.omnimonitor.app.feature.lockout.AccessibilityKeeper
 import com.omnimonitor.app.feature.lockout.DailyWrapUpNotifier
 import com.omnimonitor.app.feature.lockout.GameLaunchPromptManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.OwnerSession
 import com.omnimonitor.app.feature.lockout.OwnerWindow
 import com.omnimonitor.app.feature.lockout.PackageChangeReceiver
 import com.omnimonitor.app.feature.lockout.ParentModeManager
@@ -53,18 +56,34 @@ class GuardMonitorService : Service() {
     private val packageChangeReceiver = PackageChangeReceiver()
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            val keyguard = getSystemService(KeyguardManager::class.java)
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
                     GameLockoutCoordinator.onScreenOff()
                     SharedAppSessionManager.onScreenOff(applicationContext)
-                    ParentModeManager.onScreenOff()
+                    ParentModeManager.onScreenOff(applicationContext, isKeyguardLocked = keyguard?.isKeyguardLocked == true)
                     GameLaunchPromptManager.onScreenOff()
                     OwnerWindow.close()
+                    // Also while a file picker is open, which otherwise keeps the owner's session.
+                    OwnerSession.clear()
+                }
+                // A screensaver covers the phone without turning the screen off.
+                Intent.ACTION_DREAMING_STARTED -> {
+                    ParentModeManager.onScreenOff(
+                        applicationContext, isKeyguardLocked = keyguard?.isKeyguardLocked == true, isDream = true
+                    )
                 }
                 Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_DREAMING_STOPPED,
                 Intent.ACTION_USER_PRESENT -> {
-                    screenInteractive = true
+                    screenInteractive = getSystemService(PowerManager::class.java)?.isInteractive ?: true
+                    ParentModeManager.onScreenBack(
+                        applicationContext,
+                        isKeyguardLocked = keyguard?.isKeyguardLocked == true,
+                        // Without a screen lock Android sends this on every wake-up, and then only the time counts.
+                        wasUnlocked = intent.action == Intent.ACTION_USER_PRESENT && keyguard?.isDeviceSecure == true
+                    )
                     wake()
                 }
             }
@@ -80,6 +99,8 @@ class GuardMonitorService : Service() {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_DREAMING_STARTED)
+                addAction(Intent.ACTION_DREAMING_STOPPED)
             }
             ContextCompat.registerReceiver(
                 this,
@@ -137,8 +158,7 @@ class GuardMonitorService : Service() {
             }
             ACTION_END_PARENT_MODE -> {
                 serviceScope.launch {
-                    ParentModeManager.endParentMode(applicationContext)
-                    GameLockoutCoordinator.tickEnforcement(applicationContext)
+                    ParentModeManager.endNow(applicationContext)
                 }
             }
             ACTION_FLUSH_P2P -> {
@@ -238,8 +258,8 @@ class GuardMonitorService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("OmniGuard Active")
-            .setContentText("Monitoring focus pool & shared sessions")
+            .setContentTitle("OmniGuard is on")
+            .setContentText("Keeps track of play time")
             .setOngoing(true)
             .setContentIntent(pi)
             .build()
