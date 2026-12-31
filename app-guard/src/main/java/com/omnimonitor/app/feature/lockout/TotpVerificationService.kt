@@ -7,7 +7,9 @@ import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 data class TotpChallengeOutcome(
     val authorized: Boolean,
     val usedRecoveryCode: Boolean = false,
-    val message: String
+    val message: String,
+    /** The code came from the right authenticator but was used before or is off by a step. Not a guess. */
+    val genuineCode: Boolean = false
 )
 
 object TotpVerificationService {
@@ -20,9 +22,10 @@ object TotpVerificationService {
         dao: LockDao,
         candidate: String,
         nowUtcMs: Long,
-        elapsedRealtimeMs: Long
+        elapsedRealtimeMs: Long,
+        secretUnwrapper: (TotpConfigEntity) -> ByteArray = { TotpEngine.unwrapSecretWithKeystore(it) }
     ): TotpChallengeOutcome {
-        val outcome = checkPinOrTotp(context, dao, candidate, nowUtcMs, elapsedRealtimeMs)
+        val outcome = checkPinOrTotp(context, dao, candidate, nowUtcMs, elapsedRealtimeMs, secretUnwrapper)
         if (outcome.authorized) {
             // The owner just proved who they are, so a key invalidated by a new fingerprint may be replaced.
             com.omnimonitor.app.core.security.AppLockGuard.resetOwnerBiometricKeyIfInvalidated()
@@ -35,44 +38,35 @@ object TotpVerificationService {
         dao: LockDao,
         candidate: String,
         nowUtcMs: Long,
-        elapsedRealtimeMs: Long
+        elapsedRealtimeMs: Long,
+        secretUnwrapper: (TotpConfigEntity) -> ByteArray
     ): TotpChallengeOutcome {
-        if (ParentCommandEngine.hasLocalParentPin(context)) {
-            val pinRes = ParentCommandEngine.verifyLocalParentPinWithGuard(context, candidate, nowUtcMs)
-            if (pinRes.authorized) {
-                return TotpChallengeOutcome(authorized = true, message = pinRes.message)
-            }
-            if (pinRes.lockoutUntilUtc > nowUtcMs) {
-                return TotpChallengeOutcome(authorized = false, message = pinRes.message)
-            }
-            val cfg = dao.getTotpConfig()
-            if (cfg == null || !cfg.enabled) {
-                val trimmed = candidate.trim()
-                if ('-' in trimmed || trimmed.length > 8) {
-                    val matched = dao.getUnusedRecoveryCodes().firstOrNull { TotpEngine.matchesRecoveryCode(trimmed, it) }
-                    if (matched != null) {
-                        dao.markRecoveryCodeUsed(matched.id, nowUtcMs)
-                        dao.insertLockEvent(
-                            LockEventEntity(
-                                timestampUtc = nowUtcMs,
-                                elapsedRealtimeMs = elapsedRealtimeMs,
-                                bootId = "runtime",
-                                ruleId = null,
-                                packageName = null,
-                                userSerial = null,
-                                eventType = "RECOVERY_CODE_USED",
-                                detail = "Single-use recovery code #${matched.id} consumed",
-                                metadataJson = null
-                            )
-                        )
-                        return TotpChallengeOutcome(authorized = true, usedRecoveryCode = true, message = "Recovery code accepted")
-                    }
-                }
-                return TotpChallengeOutcome(authorized = false, message = pinRes.message)
-            }
+        val trimmed = candidate.trim()
+        if (!ParentCommandEngine.hasLocalParentPin(context)) {
+            return verifyAndPersist(dao, trimmed, nowUtcMs, elapsedRealtimeMs, secretUnwrapper = secretUnwrapper)
         }
-        return verifyAndPersist(dao, candidate, nowUtcMs, elapsedRealtimeMs)
+        if (looksLikeRecoveryCode(trimmed)) {
+            // A PIN has no dash and at most 8 digits, so this never counts as a wrong PIN and works while PINs are locked.
+            val outcome = verifyAndPersist(dao, trimmed, nowUtcMs, elapsedRealtimeMs, secretUnwrapper = secretUnwrapper)
+            if (outcome.authorized) ParentCommandEngine.resetLocalPinFailures(context)
+            return outcome
+        }
+        val pin = ParentCommandEngine.verifyLocalParentPinWithGuard(
+            context, trimmed, nowUtcMs, elapsedRealtimeMs, countFailure = false
+        )
+        if (pin.authorized) return TotpChallengeOutcome(authorized = true, message = pin.message)
+        val config = dao.getTotpConfig()
+        if (config != null && config.enabled && trimmed.length == config.digits) {
+            val outcome = verifyAndPersist(dao, trimmed, nowUtcMs, elapsedRealtimeMs, secretUnwrapper = secretUnwrapper)
+            if (outcome.authorized) ParentCommandEngine.resetLocalPinFailures(context)
+            if (outcome.authorized || outcome.genuineCode) return outcome
+        }
+        // Nothing matched: count one wrong PIN.
+        val counted = ParentCommandEngine.verifyLocalParentPinWithGuard(context, trimmed, nowUtcMs, elapsedRealtimeMs)
+        return TotpChallengeOutcome(authorized = false, message = counted.message)
     }
+
+    private fun looksLikeRecoveryCode(candidate: String): Boolean = '-' in candidate || candidate.length > 8
 
     /**
      * Verifies a 6/8-digit TOTP code OR a single-use 80-bit recovery code,
@@ -102,7 +96,7 @@ object TotpVerificationService {
         }
 
         // Check single-use 80-bit recovery codes BEFORE TOTP config check so recovery works even if TOTP config is missing/corrupted.
-        if ('-' in trimmed || trimmed.length > 8) {
+        if (looksLikeRecoveryCode(trimmed)) {
             val unused = dao.getUnusedRecoveryCodes()
             val matched = unused.firstOrNull { TotpEngine.matchesRecoveryCode(trimmed, it) }
             if (matched != null) {
@@ -161,10 +155,10 @@ object TotpVerificationService {
                 TotpChallengeOutcome(authorized = true, message = "TOTP accepted")
             }
             is TotpVerifyResult.ReplayRejected -> {
-                TotpChallengeOutcome(authorized = false, message = "Code already used for this 30s window (wait for next code)")
+                TotpChallengeOutcome(authorized = false, message = "Code already used for this 30s window (wait for next code)", genuineCode = true)
             }
             is TotpVerifyResult.ClockSkewHint -> {
-                TotpChallengeOutcome(authorized = false, message = "Clock skew detected (${res.deltaSteps} step). Check authenticator time.")
+                TotpChallengeOutcome(authorized = false, message = "Clock skew detected (${res.deltaSteps} step). Check authenticator time.", genuineCode = true)
             }
             is TotpVerifyResult.BruteForceLocked -> {
                 val waitSec = ((res.lockoutUntilUtc - nowUtcMs) / 1000L).coerceAtLeast(1L)

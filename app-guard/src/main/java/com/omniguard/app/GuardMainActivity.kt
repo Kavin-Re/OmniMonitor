@@ -263,9 +263,7 @@ class GuardMainActivity : ComponentActivity() {
                                                     RootShellExecutor.bootstrapSharedPhonePermissions(this@GuardMainActivity)
                                                 }
                                                 OwnerSession.open()
-                                                if (dao.getUnusedRecoveryCodes().isEmpty()) {
-                                                    OwnerSetupSecrets.createRecoveryCodes(dao)
-                                                }
+                                                OwnerSetupSecrets.ensureRecoveryCodes(dao)
                                             }
                                             if (OwnerSetupSecrets.recoveryCodes.value.isEmpty()) showSharedSetup = false
                                         }

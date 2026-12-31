@@ -552,7 +552,8 @@ object ParentCommandEngine {
         context: Context,
         candidate: String,
         nowUtcMs: Long = TrustedTimeClock.now(context = context).trustedUtcMs,
-        nowElapsedMs: Long = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        nowElapsedMs: Long = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L),
+        countFailure: Boolean = true
     ): LocalPinCheckResult {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val lockoutUntil = prefs.getLong("local_pin_lockout_until", 0L)
@@ -584,6 +585,7 @@ object ParentCommandEngine {
                 .commit()
             return LocalPinCheckResult(true, "Quick PIN accepted")
         }
+        if (!countFailure) return LocalPinCheckResult(false, "Invalid Quick PIN")
         val fails = prefs.getInt("local_pin_fails", 0) + 1
         val cooldownMs = when {
             fails >= 15 -> 2L * 3_600_000L
@@ -605,6 +607,15 @@ object ParentCommandEngine {
             "Invalid Quick PIN (attempt $fails/5)"
         }
         return LocalPinCheckResult(false, msg, nextLockUntil)
+    }
+
+    /** Any accepted code proves the owner is here, so earlier wrong PINs no longer matter. */
+    fun resetLocalPinFailures(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("local_pin_fails", 0)
+            .putLong("local_pin_lockout_until", 0L)
+            .putLong("local_pin_lockout_until_elapsed", 0L)
+            .apply()
     }
 
     fun verifyLocalParentPin(context: Context, candidate: String): Boolean {

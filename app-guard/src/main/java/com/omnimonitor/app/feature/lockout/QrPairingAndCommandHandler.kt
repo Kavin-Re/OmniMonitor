@@ -72,9 +72,8 @@ object QrPairingAndCommandHandler {
             // Zero-friction: also initialize Keystore-wrapped TOTP config + recovery codes if not already configured
             if (dao.getTotpConfig() == null) {
                 val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
-                    val (_, recoveryEntities) = TotpEngine.generateRecoveryCodes(6)
-                    dao.clearRecoveryCodes()
-                    dao.insertRecoveryCodes(recoveryEntities)
+                    // Written-down codes stay valid. New ones wait in the console for the owner to save.
+                    OwnerSetupSecrets.ensureRecoveryCodes(dao)
                     dao.upsertTotpConfig(
                         TotpConfigEntity(
                             id = 1,
@@ -214,6 +213,7 @@ object QrPairingAndCommandHandler {
                     )
                 }
             }
+            OwnerSetupSecrets.ensureRecoveryCodes(dao)
             return QrFamilyOutcome.Paired("TOTP", secret, "Imported TOTP secret from QR.")
         }
 

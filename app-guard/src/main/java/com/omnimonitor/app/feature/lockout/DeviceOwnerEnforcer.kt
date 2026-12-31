@@ -13,6 +13,11 @@ enum class DeviceOwnerTier {
 }
 
 object DeviceOwnerEnforcer {
+    /** The class keeps its own package in every flavor, so a shorthand relative to the application id is wrong. */
+    fun provisioningCommand(context: Context): String =
+        "adb shell dpm set-device-owner " +
+            ComponentName(context, OmniDeviceAdminReceiver::class.java).flattenToString()
+
     private const val PREFS = "omnimonitor_do_prefs"
     private const val KEY_TIER = "do_tier"
     private const val KEY_BG_SALT = "master_bg_salt"

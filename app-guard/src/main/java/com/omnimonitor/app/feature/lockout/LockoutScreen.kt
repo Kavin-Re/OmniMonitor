@@ -1013,7 +1013,7 @@ fun LockoutRoute(
                                                 pinConfigured = true
                                                 // Whoever set the PIN is the owner, so show them the codes without asking again.
                                                 OwnerSession.open()
-                                                withContext(Dispatchers.IO) { OwnerSetupSecrets.createRecoveryCodes(dao) }
+                                                withContext(Dispatchers.IO) { OwnerSetupSecrets.ensureRecoveryCodes(dao) }
                                             } else if (!pinConfigured) {
                                                 statusMessage = "Enter at least 4 digits for the Quick PIN."
                                                 return@launch
@@ -2133,7 +2133,7 @@ fun LockoutRoute(
                             )
                         }
                         Text(
-                            text = "Hard Lock (Device Owner, optional): adb shell dpm set-device-owner ${context.packageName}/.feature.lockout.OmniDeviceAdminReceiver (then turn Developer Options OFF).",
+                            text = "Hard Lock (Device Owner, optional): ${DeviceOwnerEnforcer.provisioningCommand(context)} (then turn Developer Options OFF).",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2222,7 +2222,7 @@ fun LockoutRoute(
                                     }
                                 } else {
                                     Text(
-                                        "Provision once via PC ADB (remove Google/Samsung accounts, Dual Apps & secondary users first):\nadb shell dpm set-device-owner ${context.packageName}/.feature.lockout.OmniDeviceAdminReceiver",
+                                        "Provision once via PC ADB (remove Google/Samsung accounts, Dual Apps & secondary users first):\n${DeviceOwnerEnforcer.provisioningCommand(context)}",
                                         fontFamily = FontFamily.Monospace,
                                         style = MaterialTheme.typography.bodySmall
                                     )

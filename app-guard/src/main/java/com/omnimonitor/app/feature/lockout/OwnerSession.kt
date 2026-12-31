@@ -101,9 +101,14 @@ object OwnerSetupSecrets {
                 1, true, false, "SHA1", 6, 30, TotpEngine.KEYSTORE_ALIAS, encrypted, iv, result.step, 0, 0L, nowUtcMs
             )
         )
-        createRecoveryCodes(dao)
+        ensureRecoveryCodes(dao)
         _pendingTotpSecret.value = null
         return true
+    }
+
+    /** Creates codes only when none are left, so codes that the owner already wrote down keep working. */
+    suspend fun ensureRecoveryCodes(dao: LockDao) {
+        if (dao.getUnusedRecoveryCodes().isEmpty()) createRecoveryCodes(dao)
     }
 
     /** Replaces all recovery codes and keeps the plain text for the owner to save. */

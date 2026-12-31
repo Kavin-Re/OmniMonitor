@@ -68,6 +68,8 @@ object GameLockoutCoordinator {
     var lockedRuleByPackage: Map<String, String> = emptyMap()
         private set
 
+    private var callYieldLoggedFor: String? = null
+
     @Volatile
     private var lastTickElapsedMs: Long = 0L
 
@@ -270,21 +272,24 @@ object GameLockoutCoordinator {
         return safeMin
     }
 
-    fun isCallActive(context: Context): Boolean {
+    /**
+     * True when a call is on screen or ringing and must not be covered. An open microphone alone is not enough:
+     * in-game voice chat and a call left running behind a game also use MODE_IN_COMMUNICATION.
+     */
+    fun isCallActive(context: Context, foregroundPkg: String?): Boolean {
         val callState = runCatching {
             val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
             @Suppress("DEPRECATION")
             tm?.callState ?: android.telephony.TelephonyManager.CALL_STATE_IDLE
         }.getOrDefault(android.telephony.TelephonyManager.CALL_STATE_IDLE)
-
         val audioMode = runCatching {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
             am?.mode ?: android.media.AudioManager.MODE_NORMAL
         }.getOrDefault(android.media.AudioManager.MODE_NORMAL)
-        val inCallByAudio = audioMode == android.media.AudioManager.MODE_IN_CALL ||
-            audioMode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
-            audioMode == android.media.AudioManager.MODE_RINGTONE
-        return ProtectedPackageGuard.shouldYieldOverlayForCallState(callState) || inCallByAudio
+        val dialer = runCatching {
+            context.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
+        }.getOrNull()
+        return ProtectedPackageGuard.shouldYieldForCall(callState, audioMode, foregroundPkg, dialer)
     }
 
     fun getHumanAppLabel(context: Context?, packageName: String): String {
@@ -840,7 +845,7 @@ object GameLockoutCoordinator {
 
             val suppressNudges = !isInteractive || isKeyguardLocked || isScheduledLock ||
                 SharedAppSessionManager.getActiveAdultSession(context, nowElapsed) != null ||
-                isCallActive(context)
+                isCallActive(context, foregroundPkg)
 
             if (!suppressNudges && tickResult.warningMinutesLeft != null && tickResult.triggeringPackage != null) {
                 dispatchWarningOnce(
@@ -908,7 +913,7 @@ object GameLockoutCoordinator {
                         "${sleepSchedule.name} — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}"
                     } else null
                     enforcedThisTick[targetPkg] = rule.ruleId
-                    enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc, customReason)
+                    enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc, customReason, foregroundPkg)
                 }
             }
         }
@@ -982,28 +987,34 @@ object GameLockoutCoordinator {
         ruleId: String,
         packageName: String,
         nowUtc: Long,
-        reasonOverride: String? = null
+        reasonOverride: String? = null,
+        foregroundPkg: String? = packageName
     ) {
         val dao = AppDatabase.getInstance(context).lockDao()
         val userSerial = ReinstallGuard.currentUserSerial(context)
         val isWebGame = packageName.startsWith("webgame:")
 
-        if (isCallActive(context)) {
-            dao.insertLockEvent(
-                LockEventEntity(
-                    timestampUtc = nowUtc,
-                    elapsedRealtimeMs = SystemClock.elapsedRealtime(),
-                    bootId = "runtime",
-                    ruleId = ruleId,
-                    packageName = packageName,
-                    userSerial = userSerial,
-                    eventType = "OVERLAY_YIELDED_CALL_ACTIVE",
-                    detail = "Auto-yielded during active/ringing phone call",
-                    metadataJson = null
+        if (isCallActive(context, foregroundPkg)) {
+            // One row per call, not one per tick.
+            if (callYieldLoggedFor != packageName) {
+                callYieldLoggedFor = packageName
+                dao.insertLockEvent(
+                    LockEventEntity(
+                        timestampUtc = nowUtc,
+                        elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                        bootId = "runtime",
+                        ruleId = ruleId,
+                        packageName = packageName,
+                        userSerial = userSerial,
+                        eventType = "OVERLAY_YIELDED_CALL_ACTIVE",
+                        detail = "Auto-yielded during active/ringing phone call",
+                        metadataJson = null
+                    )
                 )
-            )
+            }
             return
         }
+        callYieldLoggedFor = null
 
         val enforcementDetail: String
         if (!isWebGame && DeviceOwnerEnforcer.isDeviceOwner(context)) {
