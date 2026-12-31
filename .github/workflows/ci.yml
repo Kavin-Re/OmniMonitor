@@ -23,4 +23,21 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run unit tests, lint & debug build
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon
+        run: >
+          ./gradlew --no-daemon
+          testDebugUnitTest lintDebug
+          :app-guard:testSharedPhoneDebugUnitTest :app-guard:testFamilyDebugUnitTest
+          :app-guard:lintSharedPhoneDebug :app-guard:lintFamilyDebug
+          assembleDebug
+
+      - name: Check that both guard flavors were tested
+        run: |
+          for flavor in SharedPhone Family; do
+            ls app-guard/build/test-results/test${flavor}DebugUnitTest/TEST-*.xml > /dev/null
+          done
+
+      - name: Test the Magisk boot script
+        run: sh magisk-omniguard/test/service_test.sh
+
+      - name: Build release variants
+        run: ./gradlew --no-daemon assembleRelease

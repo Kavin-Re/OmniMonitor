@@ -34,6 +34,20 @@ android {
         }
     }
 
+    // The keystore stays outside the repository. Without these variables the release build is unsigned.
+    val releaseKeystore = System.getenv("OMNI_KEYSTORE")
+    if (!releaseKeystore.isNullOrBlank()) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("OMNI_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("OMNI_KEY_ALIAS")
+                keyPassword = System.getenv("OMNI_KEY_PASSWORD")
+            }
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("release")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
