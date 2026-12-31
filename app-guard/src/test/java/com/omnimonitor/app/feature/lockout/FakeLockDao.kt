@@ -68,6 +68,16 @@ class FakeLockDao(private var totpConfig: TotpConfigEntity? = null) : LockDao {
     }
     override suspend fun getUsageJournal(ruleId: String, cycleKey: String) =
         journal.filter { it.ruleId == ruleId && it.cycleKey == cycleKey }.sortedByDescending { it.recordedAtUtc }.take(5000)
+    override suspend fun getUsageByMinute(ruleId: String, day: String) =
+        journal.filter { it.ruleId == ruleId && it.cycleKey.startsWith(day) }
+            .groupBy { listOf(it.packageName, it.userSerial, it.source, it.recordedAtUtc / 60_000L) }.values
+            .map { rows ->
+                rows.minBy { it.id }.copy(
+                    cycleKey = rows.minOf { it.cycleKey }, bootId = rows.minOf { it.bootId },
+                    startElapsedMs = rows.minOf { it.startElapsedMs }, endElapsedMs = rows.maxOf { it.endElapsedMs },
+                    deltaMs = rows.sumOf { it.deltaMs }, recordedAtUtc = rows.maxOf { it.recordedAtUtc }
+                )
+            }.sortedBy { it.recordedAtUtc }
     override suspend fun pruneOldUsageJournal(cutoffUtc: Long) { journal.removeAll { it.recordedAtUtc < cutoffUtc } }
 
     override suspend fun insertLockEvent(event: LockEventEntity): Long {

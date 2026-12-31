@@ -346,7 +346,7 @@ object GameLockoutCoordinator {
     @Volatile private var lastTimerLabel: String? = null
     @Volatile private var lastTimerInGrace: Boolean = false
     @Volatile private var lastTimerEndMs: Long = 0L
-    @Volatile private var lastWidgetUpdatedMinuteKey: String? = null
+    @Volatile private var lastWidgetState: String? = null
 
     fun cancelLiveCountdownNotification(context: Context?) {
         lastTimerLabel = null
@@ -636,6 +636,7 @@ object GameLockoutCoordinator {
         if (enabledRules.isEmpty()) {
             _liveBanner.value = null
             limitedAppVisible = false
+            refreshWidgetOnChange(context, "off")
             cancelLiveCountdownNotification(context)
             publishAndReconcile(context, dao, DesiredLockState())
             return
@@ -710,6 +711,8 @@ object GameLockoutCoordinator {
         // One countdown is shown for all rules: the one that ends first.
         var countdown: LiveCountdown? = null
 
+        var launchPrompt: LaunchPrompt? = null
+        var chooserShown = false
         var sawLimitedApp = activeWebGameTag != null
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
@@ -736,6 +739,10 @@ object GameLockoutCoordinator {
             val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             val studySprintActive = validTimers.any { it.timerType == "STUDY_SPRINT" }
             val allowance = GrantsLedger.allowance(context, rule, nowUtc)
+            if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
+                val usedMinutes = (currentUsage?.usedMs ?: 0L) / 60_000L
+                refreshWidgetOnChange(context, "$cycleKey|$usedMinutes|${allowance.effectiveBudgetMs}|${allowance.lockNow}")
+            }
             if (hasActivePass && !studySprintActive && !allowance.lockNow) continue // Not locked: left out of policyInputs.
 
             val cooldownActive = validTimers.any { it.timerType == "COOLDOWN" }
@@ -770,7 +777,8 @@ object GameLockoutCoordinator {
                 scheduledLock = isScheduledLock,
                 lockNow = allowance.lockNow
             )
-            var effectiveVisiblePackages = visiblePackages
+            // Nobody plays while the launch dialog covers the game, even if its window is still listed.
+            var effectiveVisiblePackages = visiblePackages - setOfNotNull(GameLaunchPromptManager.packageBehindPrompt(nowElapsed))
             // Handle per-device Count-Only targets (e.g. YouTube tracked in SessionTimeline without closing/locking).
             val countOnlyActive = effectiveVisiblePackages.filter { pkg ->
                 (pkg in members || (sharedModeActive && pkg.startsWith("webgame:"))) &&
@@ -792,13 +800,6 @@ object GameLockoutCoordinator {
                         if (accumulated >= 30_000L) {
                             countOnlyAccMsByPkg[key] = 0L
                             countOnlyWindowStartByPkg[key] = nowElapsed
-                            val countSource = if (countPkg.startsWith("webgame:") && urlMatch != null) {
-                                UsageSessionAggregator.encodeSource(
-                                    base = "COUNT_ONLY",
-                                    browserLabel = getHumanAppLabel(context, urlMatch.browserPackage),
-                                    domain = urlMatch.matchedDomain
-                                )
-                            } else "COUNT_ONLY"
                             dao.insertUsageJournal(
                                 LockUsageJournalEntity(
                                     ruleId = rule.ruleId,
@@ -809,7 +810,7 @@ object GameLockoutCoordinator {
                                     startElapsedMs = startMs,
                                     endElapsedMs = nowElapsed,
                                     deltaMs = accumulated,
-                                    source = countSource,
+                                    source = journalSource(context, "COUNT_ONLY", countPkg, urlMatch),
                                     recordedAtUtc = nowUtc
                                 )
                             )
@@ -862,6 +863,7 @@ object GameLockoutCoordinator {
                                 putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, zeroBudget)
                             }
                             BlockerLauncher.launch(context, chooserIntent)
+                            chooserShown = true
                             val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
                             effectiveVisiblePackages = effectiveVisiblePackages.filterNot { pkg ->
                                 SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
@@ -901,19 +903,7 @@ object GameLockoutCoordinator {
                     updated.copy(saveGraceUsed = true)
                 } else updated
                 dao.upsertPoolUsage(withGraceFlag)
-                val minKey = "$cycleKey:${withGraceFlag.usedMs / 60_000L}"
-                if (lastWidgetUpdatedMinuteKey != minKey) {
-                    lastWidgetUpdatedMinuteKey = minKey
-                    com.omniguard.app.GuardWidgetProvider.requestUpdate(context)
-                }
                 tickResult.triggeringPackage?.let { trigPkg ->
-                    val tickSource = if (trigPkg.startsWith("webgame:") && urlMatch != null) {
-                        UsageSessionAggregator.encodeSource(
-                            base = "TICK",
-                            browserLabel = getHumanAppLabel(context, urlMatch.browserPackage),
-                            domain = urlMatch.matchedDomain
-                        )
-                    } else "TICK"
                     dao.insertUsageJournal(
                         LockUsageJournalEntity(
                             ruleId = rule.ruleId,
@@ -924,40 +914,10 @@ object GameLockoutCoordinator {
                             startElapsedMs = (nowElapsed - deltaMs).coerceAtLeast(0L),
                             endElapsedMs = nowElapsed,
                             deltaMs = deltaMs,
-                            source = tickSource,
+                            source = journalSource(context, "TICK", trigPkg, urlMatch),
                             recordedAtUtc = nowUtc
                         )
                     )
-                    if (!drillModeEnabled &&
-                        rule.ruleId == DEFAULT_GAMES_POOL_ID &&
-                        tickResult.action != EnforcementAction.LOCKED_BUDGET_EXHAUSTED &&
-                        tickResult.action != EnforcementAction.LOCKED_SESSION_COOLDOWN &&
-                        tickResult.action != EnforcementAction.SAVE_GRACE_ACTIVE &&
-                        GameLaunchPromptManager.shouldShowLaunchPrompt(
-                            context = context,
-                            packageName = trigPkg,
-                            remainingBudgetMs = remainingMsForShared,
-                            isScheduledLock = isScheduledLock,
-                            nowElapsedMs = nowElapsed
-                        )
-                    ) {
-                        GameLaunchPromptManager.markAcknowledged(trigPkg, nowElapsed)
-                        val remMin = (remainingMsForShared / 60_000L).toInt().coerceAtLeast(1)
-                        val budgetMin = (effectiveBudgetMs / 60_000L).toInt().coerceAtLeast(remMin)
-                        val promptIntent = Intent(context, LockedAppActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            putExtra(LockedAppActivity.EXTRA_RULE_ID, rule.ruleId)
-                            putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, trigPkg)
-                            putExtra(LockedAppActivity.EXTRA_LAUNCH_PROMPT, true)
-                            putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, remMin)
-                            putExtra(LockedAppActivity.EXTRA_BUDGET_MINUTES, budgetMin)
-                            putExtra(LockedAppActivity.EXTRA_REASON, "$remMin min remaining today")
-                        }
-                        BlockerLauncher.launch(context, promptIntent)
-                    }
-                }
-                if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
-                    runCatching { DailyWrapUpNotifier.maybePostWrapUp(context, dao, rule.ruleId, cycleKey, nowUtc) }
                 }
             } else if (tickResult.resetContinuousSession) {
                 runtimeByRule[rule.ruleId] = runtime.copy(sessionMs = 0L)
@@ -1014,6 +974,19 @@ object GameLockoutCoordinator {
                 persistCooldownTimer(dao, burstRule, nowUtc, nowElapsed)
             }
 
+            val opened = tickResult.triggeringPackage
+            // A game beside or behind the app in use was not opened just now.
+            if (rule.ruleId == DEFAULT_GAMES_POOL_ID && !suppressNudges && !drillModeEnabled && canShowChooser &&
+                !tickResult.pauseCounting && tickResult.action != EnforcementAction.SAVE_GRACE_ACTIVE &&
+                opened != null && (opened == foregroundPkg || foregroundPkg == null || opened == activeWebGameTag) &&
+                opened !in UrlBarGamingWatcher.pictureInPicturePackages &&
+                GameLaunchPromptManager.shouldShowLaunchPrompt(
+                    context, opened, tickResult.remainingBudgetMs, isScheduledLock, nowElapsed
+                )
+            ) {
+                launchPrompt = LaunchPrompt(opened, tickResult.remainingBudgetMs, effectiveBudgetMs)
+            }
+
             val isLocked = tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
                 tickResult.action == EnforcementAction.LOCKED_SESSION_COOLDOWN ||
                 (isScheduledLock && tickResult.triggeringPackage != null) ||
@@ -1048,17 +1021,63 @@ object GameLockoutCoordinator {
         val desired = LockStateEngine.computeDesired(policyInputs, rulesLockedThisTick, enforcedThisTick)
         publishAndReconcile(context, dao, desired)
 
-        if (foregroundPkg == null || foregroundPkg == context.packageName || foregroundPkg == openedPkg) return
-        openedPkg = foregroundPkg
-        val limited = policyInputs.any { foregroundPkg in it.members && foregroundPkg !in it.exemptMembers }
-        if (mindfulPauseEnabled && !drillModeEnabled && limited && canShowChooser &&
-            foregroundPkg !in desired.packages && isInteractive && !isKeyguardLocked && !isCallActive(context, foregroundPkg)
-        ) {
-            showMindfulPause(context, foregroundPkg)
+        // Decided after all rules, so that a dialog never replaces the lock screen of another rule.
+        val prompt = launchPrompt?.takeIf { it.packageName !in desired.packages && enforcedThisTick.isEmpty() && !chooserShown }
+        if (foregroundPkg != null && foregroundPkg != context.packageName && foregroundPkg != openedPkg) {
+            openedPkg = foregroundPkg
+            val limited = policyInputs.any { foregroundPkg in it.members && foregroundPkg !in it.exemptMembers }
+            if (mindfulPauseEnabled && !drillModeEnabled && limited && canShowChooser &&
+                foregroundPkg !in desired.packages && isInteractive && !isKeyguardLocked && !isCallActive(context, foregroundPkg)
+            ) {
+                // One dialog per opening. The pause also shows the time that is left.
+                prompt?.let { GameLaunchPromptManager.markAcknowledged(it.packageName, nowElapsed) }
+                showMindfulPause(context, foregroundPkg, prompt)
+                return
+            }
+        }
+        prompt?.let { showLaunchPrompt(context, it, nowElapsed) }
+    }
+
+    private class LaunchPrompt(val packageName: String, val remainingMs: Long, val budgetMs: Long) {
+        fun putInto(intent: Intent) {
+            intent.putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, (remainingMs / 60_000L).toInt())
+            intent.putExtra(LockedAppActivity.EXTRA_BUDGET_MINUTES, (budgetMs / 60_000L).toInt())
         }
     }
 
-    private fun showMindfulPause(context: Context, packageName: String) {
+    private fun showLaunchPrompt(context: Context, prompt: LaunchPrompt, nowElapsed: Long) {
+        // Marked before the start, so a start that Android drops is not tried again on every tick.
+        GameLaunchPromptManager.markAcknowledged(prompt.packageName, nowElapsed)
+        BlockerLauncher.launchOptional(
+            context,
+            Intent(context, LockedAppActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(LockedAppActivity.EXTRA_RULE_ID, DEFAULT_GAMES_POOL_ID)
+                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, prompt.packageName)
+                putExtra(LockedAppActivity.EXTRA_LAUNCH_PROMPT, true)
+                putExtra(LockedAppActivity.EXTRA_REASON, "Time left today")
+                prompt.putInto(this)
+            }
+        )
+    }
+
+    /** Where the time was spent, for the usage view. */
+    private fun journalSource(context: Context, base: String, packageName: String, page: UrlMatchObservation?): String =
+        UsageSessionAggregator.encodeSource(
+            base = base,
+            browserLabel = page?.takeIf { packageName.startsWith("webgame:") }?.let { getHumanAppLabel(context, it.browserPackage) },
+            domain = page?.matchedDomain,
+            isPip = packageName in UrlBarGamingWatcher.pictureInPicturePackages
+        )
+
+    /** The widget shows whole minutes, so it is drawn again only when one of its numbers changes. */
+    private fun refreshWidgetOnChange(context: Context, shown: String) {
+        if (shown == lastWidgetState) return
+        lastWidgetState = shown
+        com.omniguard.app.GuardWidgetProvider.requestUpdate(context)
+    }
+
+    private fun showMindfulPause(context: Context, packageName: String, timeLeft: LaunchPrompt?) {
         BlockerLauncher.launch(
             context,
             Intent(context, LockedAppActivity::class.java).apply {
@@ -1066,6 +1085,7 @@ object GameLockoutCoordinator {
                 putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
                 putExtra(LockedAppActivity.EXTRA_REASON, "Take a 10-second breath")
                 putExtra(LockedAppActivity.EXTRA_MINDFUL_PAUSE, true)
+                timeLeft?.putInto(this)
             }
         )
     }
@@ -1106,6 +1126,7 @@ object GameLockoutCoordinator {
         foregroundCursor = ForegroundEventCursor()
         openedPkg = null
         lastObservedForegroundPkg = null
+        lastWidgetState = null
     }
 
     /** Returns how many suspensions and picture-in-picture changes were undone. */

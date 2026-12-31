@@ -282,7 +282,7 @@ object SharedAppSessionManager {
         return targetKey in visiblePackages
     }
 
-    private fun isTransientSystemOrIme(pkg: String, selfPackage: String): Boolean {
+    internal fun isTransientSystemOrIme(pkg: String, selfPackage: String): Boolean {
         return pkg == selfPackage ||
             pkg == "com.omniguard.app" ||
             pkg == "com.omniguard.shared" ||

@@ -35,6 +35,8 @@ class GuardStateRule : ExternalResource() {
         OwnerSetupSecrets.markRecoveryCodesSaved()
         SharedAppSessionManager.endAdultSession(null)
         SharedAppSessionManager.clearChildSession()
+        GameLaunchPromptManager.resetForTest()
+        DailyWrapUpNotifier.resetForTest()
         ProtectionHeartbeat.resetForTest()
         ScheduleAndBurstEngine.clearBurstHistory()
         BlockerLauncher.onLockScreenVisible(true) // Drops a check that is still waiting.
@@ -42,6 +44,7 @@ class GuardStateRule : ExternalResource() {
         resetCoordinator()
         setStatic(UrlBarGamingWatcher, "installedBrowsers", emptySet<String>())
         UrlBarGamingWatcher.interactiveWindowPackages = emptySet()
+        UrlBarGamingWatcher.pictureInPicturePackages = emptySet()
         clearFlow(UrlBarGamingWatcher, "_lastMatch")
         setStatic(TrustedTimeClock, "appContext", null)
         clearFileProviderPaths()

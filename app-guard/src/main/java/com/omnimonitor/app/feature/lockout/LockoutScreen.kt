@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,7 @@ import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
 import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import com.omniguard.app.GuardMonitorService
+import com.omniguard.app.GuardWidgetProvider
 import com.omnimonitor.app.core.resilience.OemCompatibilityRegistry
 import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.qr.QrScannerDialog
@@ -81,12 +83,16 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val READINESS_CHECKS = 5
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LockoutRoute(
     usageAccessGranted: Boolean,
     modifier: Modifier = Modifier,
     initialTabIndex: Int = 0,
+    openUsage: Boolean = false,
+    navigationRequest: Int = 0,
     onOpenDevices: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -111,7 +117,10 @@ fun LockoutRoute(
     val liveBanner by GameLockoutCoordinator.liveBanner.collectAsState()
     val liveServiceRunning by GuardMonitorService.isRunning.collectAsState()
 
-    var selectedTab by remember(initialTabIndex) { mutableIntStateOf(initialTabIndex) }
+    // A second link to the same place counts too, so each one has its own number.
+    var selectedTab by rememberSaveable(initialTabIndex, navigationRequest) { mutableIntStateOf(initialTabIndex) }
+    var usageOpen by rememberSaveable(navigationRequest) { mutableStateOf(openUsage) }
+    var usageToday by remember { mutableStateOf<UsageBreakdownReport?>(null) }
     val safeModeActive = remember { com.omnimonitor.app.core.resilience.SelfCrashGuard.safeModeActive }
     val sharedOnly = com.omniguard.app.BuildConfig.SHARED_PHONE_ONLY
     val tabs = if (sharedOnly) {
@@ -218,6 +227,9 @@ fun LockoutRoute(
         com.omnimonitor.app.core.datastore.DataPlanPreferences.getAppExperienceModeSync(context) ==
             com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
     }
+    var launchPromptEnabled by remember { mutableStateOf(GameLaunchPromptManager.isEnabled(context)) }
+    var wrapUpEnabled by remember { mutableStateOf(DailyWrapUpNotifier.isEnabled(context)) }
+    var widgetFeedback by remember { mutableStateOf<String?>(null) }
     var showTechDiagnostics by remember { mutableStateOf(!isFocusFirstMode) }
 
     /** Some makers leave out a settings page. The main page always exists. */
@@ -225,6 +237,30 @@ fun LockoutRoute(
         runCatching { context.startActivity(intent) }.onFailure {
             runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             statusMessage = "This phone has no direct page for that. Search for it in Settings."
+        }
+    }
+
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        access = LiveAccess.read(context)
+        statusMessage = if (granted) "Notifications are on." else "Notifications stay off. You can allow them here at any time."
+    }
+
+    /** Android's own question when it can still be asked, otherwise the settings page. */
+    fun allowNotifications() {
+        val activity = context as? Activity
+        if (NotificationAccess.canAsk(activity)) {
+            NotificationAccess.markAsked(context)
+            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openSettings(NotificationAccess.settingsIntent(context))
+        }
+    }
+
+    fun pinWidget() {
+        widgetFeedback = if (GuardWidgetProvider.requestPin(context)) {
+            "Confirm in the window of your home screen."
+        } else {
+            "This home screen does not let apps add widgets. Touch and hold an empty spot on it, choose Widgets, then OmniGuard."
         }
     }
 
@@ -246,6 +282,8 @@ fun LockoutRoute(
             totpConfig = dao.getTotpConfig()
             noUnlockNeeded = OwnerAuth.needsNoUnlock(context, dao)
             val nowUtc = TrustedTimeClock.now().trustedUtcMs
+            usageToday = UsageSessionAggregator.today(dao, defaultRule, nowUtc)
+            GuardWidgetProvider.requestUpdate(context)
             ruleUsage = dao.observeRules().first().associate { it.ruleId to FocusStreakTracker.load(dao, it, nowUtc) }
             val a11yExpected = ParentCommandEngine.hasLocalParentPin(context) || defaultRule.enabled || SelfProtection.isGuarding(context)
             healthStatus = ProtectionHealthMonitor.evaluate(
@@ -393,6 +431,11 @@ fun LockoutRoute(
                 autoSetChildAfterScan = false
             }
         )
+    }
+
+    if (usageOpen) {
+        UsageTimeScreen(onBack = { usageOpen = false }, modifier = modifier)
+        return
     }
 
     Column(
@@ -569,7 +612,9 @@ fun LockoutRoute(
             }
         }
 
-        val pendingChecks = listOf(!liveUsageGranted, !liveServiceRunning, !ignoringBatteryOpt, !canDrawOverlays).count { it }
+        val pendingChecks = listOf(
+            !liveUsageGranted, !liveServiceRunning, !ignoringBatteryOpt, !canDrawOverlays, !access.notifications
+        ).count { it }
         if (pendingChecks > 0) {
             item {
                 GroupedSection {
@@ -581,7 +626,7 @@ fun LockoutRoute(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Guard Readiness (${4 - pendingChecks}/4)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Guard Readiness (${READINESS_CHECKS - pendingChecks}/$READINESS_CHECKS)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
                                 if (readinessExpanded) "Tap to collapse setup checks" else "1-tap Fix Next, or tap to review all checks",
                                 style = MaterialTheme.typography.bodySmall,
@@ -601,6 +646,7 @@ fun LockoutRoute(
                                         GameLockoutCoordinator.startEnforcementService(context)
                                         statusMessage = "Live guard started."
                                     }
+                                    else -> allowNotifications()
                                 }
                             }) { Text("Fix Next") }
                             StatusPill(text = "$pendingChecks Pending", tone = StatusTone.WARNING)
@@ -638,6 +684,21 @@ fun LockoutRoute(
                                         GameLockoutCoordinator.startEnforcementService(context)
                                         statusMessage = "Live guard started."
                                     }) { Text("Start Guard") }
+                                }
+                            }
+                            if (!access.notifications) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Notifications are off, so time warnings, the live timer and the daily wrap-up stay hidden.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(onClick = { allowNotifications() }) { Text("Allow Notifications") }
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -752,6 +813,65 @@ fun LockoutRoute(
                                 Text("Live Status: ${liveBanner!!.action.name}", fontWeight = FontWeight.Bold)
                                 Text("${liveBanner!!.packageName} • ${liveBanner!!.remainingBudgetMs / 60_000L}m left")
                             }
+                        }
+                    }
+                }
+
+                item {
+                    UsageTimeCard(usageToday) {
+                        OutlinedButton(onClick = { usageOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("See When & Where")
+                        }
+                    }
+                }
+
+                item {
+                    GroupedSection(title = "Time Reminders") {
+                        SwitchRow(
+                            checked = launchPromptEnabled,
+                            onCheckedChange = { on ->
+                                gate.require("Change the dialog on game launch") {
+                                    launchPromptEnabled = on
+                                    GameLaunchPromptManager.setEnabled(context, on)
+                                }
+                            }
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Show remaining time dialog on game launch")
+                                if (!canDrawOverlays && !liveA11yEnabled) {
+                                    Text(
+                                        "Needs the overlay permission or the Browser/App Watcher.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        SwitchRow(
+                            checked = wrapUpEnabled,
+                            onCheckedChange = { on ->
+                                gate.require("Change the daily wrap-up") {
+                                    wrapUpEnabled = on
+                                    DailyWrapUpNotifier.setEnabled(context, on)
+                                    if (on && !access.notifications) allowNotifications()
+                                }
+                            }
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Daily wrap-up notification")
+                                Text(
+                                    if (access.notifications) "A quiet summary after ${DailyWrapUpNotifier.FIRST_HOUR}:00."
+                                    else "Notifications are off, so it cannot appear.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        OutlinedButton(onClick = { pinWidget() }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Add Home Screen Widget")
+                        }
+                        widgetFeedback?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

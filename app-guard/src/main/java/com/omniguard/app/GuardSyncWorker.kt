@@ -14,6 +14,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.feature.lockout.DailyWrapUpNotifier
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.FamilyInbox
 import com.omnimonitor.app.feature.lockout.FamilyOutbox
@@ -39,6 +40,7 @@ class GuardSyncWorker(
             WifiP2pSyncManager.flushNow(applicationContext)
         }
         runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
+        runCatching { DailyWrapUpNotifier.check(applicationContext) }
         runCatching { FamilyInbox.syncWithRelay(applicationContext) }
         return Result.success()
     }

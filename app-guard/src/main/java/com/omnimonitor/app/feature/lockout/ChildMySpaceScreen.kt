@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,7 +83,9 @@ fun ChildMySpaceScreen(
     settings: DataPlanSettings,
     onSelectThemeMode: (OmniThemeMode) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
-    onParentUnlocked: () -> Unit
+    onParentUnlocked: () -> Unit,
+    openUsage: Boolean = false,
+    navigationRequest: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -102,6 +105,7 @@ fun ChildMySpaceScreen(
     var borrowedToday by remember { mutableStateOf(false) }
     var usageBreakdown by remember { mutableStateOf(UsageBreakdownReport(0L, emptyList(), emptyList(), emptyMap())) }
     var recentUsages by remember { mutableStateOf<List<com.omnimonitor.app.core.database.entity.LockPoolUsageEntity>>(emptyList()) }
+    var usageOpen by rememberSaveable(navigationRequest) { mutableStateOf(openUsage) }
     var selectedFilterPkg by remember { mutableStateOf<String?>(null) }
     var showAllSessions by remember { mutableStateOf(false) }
     LaunchedEffect(mainRule) {
@@ -113,8 +117,7 @@ fun ChildMySpaceScreen(
                 todayCycleKey = cKey
                 val usage = FocusStreakTracker.load(dao, r, nowUtc)
                 usedMs = usage.today?.usedMs ?: 0L
-                val journal = dao.getUsageJournal(r.ruleId, cKey)
-                usageBreakdown = UsageSessionAggregator.aggregate(journal)
+                usageBreakdown = UsageSessionAggregator.today(dao, r, nowUtc)
                 val allowance = GrantsLedger.allowance(context, r, nowUtc)
                 holidayGraceMin = allowance.holidayGraceMinutes
                 borrowAdjMin = allowance.adjustmentMinutes
@@ -239,6 +242,11 @@ fun ChildMySpaceScreen(
                 TextButton(onClick = { showParentDoor = false }) { Text("Cancel") }
             }
         )
+    }
+
+    if (usageOpen) {
+        UsageTimeScreen(onBack = { usageOpen = false })
+        return
     }
 
     val tabItems = listOf(
@@ -463,6 +471,7 @@ fun ChildMySpaceScreen(
                                         }
                                     }
                                 }
+                                TextButton(onClick = { usageOpen = true }) { Text("See when & where, last 7 days") }
                                 if (usageBreakdown.appSummaries.size >= 2) {
                                     val totalAppMs = usageBreakdown.appSummaries.sumOf { it.totalMs }.coerceAtLeast(1L)
                                     val sliceColors = listOf(
@@ -598,7 +607,7 @@ fun ChildMySpaceScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                             Text(
-                                                "$startStr – $endStr • ${sess.timeOfDay}",
+                                                "$startStr – $endStr • ${sess.whereLabel}",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )

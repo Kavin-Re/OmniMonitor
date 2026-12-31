@@ -117,21 +117,40 @@ class LockedAppActivity : ComponentActivity() {
         super.onResume()
         BlockerLauncher.onLockScreenVisible(true)
         if (isSelfTest) LockSelfTest.onLockScreenShown()
+        if (isLaunchPromptState) GameLaunchPromptManager.onPromptVisible(pkgNameState)
         // A lock screen in half of the display leaves the locked app usable in the other half.
-        if (isInMultiWindowMode) goHome()
+        if (isInMultiWindowMode) leaveSplitScreen()
     }
 
     override fun onPause() {
         BlockerLauncher.onLockScreenVisible(false)
+        GameLaunchPromptManager.onPromptHidden()
         super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Left with the Home gesture, the recent apps or the power button. An old dialog must not wait in the background.
+        if (isLaunchPromptState && !isFinishing && !isChangingConfigurations) {
+            GameLaunchPromptManager.markDeclined(pkgNameState)
+            finish()
+        }
+    }
+
+    private fun leaveSplitScreen() {
+        // The launch dialog locks nothing, so it does not take the other app away either.
+        if (isLaunchPromptState) continueToApp() else goHome()
+    }
+
+    private fun continueToApp() {
+        GameLaunchPromptManager.markAcknowledged(pkgNameState)
+        finish()
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
         super.onMultiWindowModeChanged(isInMultiWindowMode)
-        if (isInMultiWindowMode) {
-            goHome()
-        }
+        if (isInMultiWindowMode) leaveSplitScreen()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -196,6 +215,17 @@ class LockedAppActivity : ComponentActivity() {
                         delay(1_000L)
                         countdownSec--
                     }
+                }
+
+                if (isLaunchPromptState) {
+                    LaunchPromptScreen(
+                        appLabel = appLabel,
+                        appIcon = appIconBitmap,
+                        timeLeft = TimeLeft(sharedRemainingMin, launchBudgetMinState),
+                        onKeepFocus = ::goHome,
+                        onContinue = ::continueToApp
+                    )
+                    return@OmniMonitorTheme
                 }
 
                 // Locks that come from no rule, such as protected settings pages, carry no rule id.
@@ -308,6 +338,12 @@ class LockedAppActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
+
+                        if (isMindfulPause && intentState?.hasExtra(EXTRA_REMAINING_MINUTES) == true) {
+                            Spacer(Modifier.height(10.dp))
+                            val left = TimeLeft(sharedRemainingMin, launchBudgetMinState)
+                            StatusPill(text = "${left.short} left ${left.ofLimit}", tone = left.tone)
+                        }
 
                         explanation?.let { (lock, opensAgain) ->
                             Spacer(Modifier.height(10.dp))
@@ -584,29 +620,6 @@ class LockedAppActivity : ComponentActivity() {
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("Use Browser Normally (New Tab)") }
                                 }
-                            } else if (isLaunchPromptState) {
-                                Text(
-                                    text = "${sharedRemainingMin}m remaining today (of ${launchBudgetMinState}m daily limit)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { goHome() },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Keep Focus") }
-                                    Button(
-                                        onClick = {
-                                            GameLaunchPromptManager.markAcknowledged(pkgName)
-                                            finish()
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Continue (${sharedRemainingMin}m)") }
-                                }
                             } else if (isMindfulPause) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -837,6 +850,7 @@ class LockedAppActivity : ComponentActivity() {
     }
 
     private fun goHome() {
+        if (isLaunchPromptState) GameLaunchPromptManager.markDeclined(pkgNameState)
         val home = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK

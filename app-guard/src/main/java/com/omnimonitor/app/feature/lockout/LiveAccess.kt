@@ -11,6 +11,7 @@ data class LiveAccess(
     val watcher: Boolean,
     val overlay: Boolean,
     val unrestrictedBattery: Boolean,
+    val notifications: Boolean,
     val deviceAdmin: Boolean,
     val deviceOwner: Boolean
 ) {
@@ -23,6 +24,7 @@ data class LiveAccess(
             overlay = Settings.canDrawOverlays(context),
             unrestrictedBattery = context.getSystemService(PowerManager::class.java)
                 ?.isIgnoringBatteryOptimizations(context.packageName) ?: true,
+            notifications = NotificationAccess.isOn(context),
             deviceAdmin = SelfProtection.isAdminActive(context),
             deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(context)
         )

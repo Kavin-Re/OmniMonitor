@@ -25,7 +25,7 @@ class LivePermissionTest {
         ShadowSettings.setCanDrawOverlays(false)
         compose.setContent { LockoutRoute(usageAccessGranted = false) }
         compose.waitForIdle()
-        fun ready() = (0..4).single { compose.onAllNodesWithText("Guard Readiness ($it/4)").fetchSemanticsNodes().isNotEmpty() }
+        fun ready() = (0..5).single { compose.onAllNodesWithText("Guard Readiness ($it/5)").fetchSemanticsNodes().isNotEmpty() }
         val before = ready()
         ShadowSettings.setCanDrawOverlays(true)
         compose.mainClock.advanceTimeBy(LiveAccess.RECHECK_MS + 500)

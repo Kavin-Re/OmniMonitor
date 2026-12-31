@@ -86,6 +86,7 @@ class FakeLockDaoContractTest {
             "recent" to dao.getRecentPoolUsages("r"),
             "cycle" to dao.observeCycleUsage("2026-12-09").first().toSet(),
             "journal" to dao.getUsageJournal("r", "c").map { it.recordedAtUtc },
+            "by minute" to dao.getUsageByMinute("r", "c").map { it.copy(id = 0) },
             "events" to dao.observeLockEvents(1).first().map { it.eventType },
             "events between" to dao.getLockEventsBetween(20L, 30L).map { it.eventType },
             "timers" to dao.getActiveTimers(),

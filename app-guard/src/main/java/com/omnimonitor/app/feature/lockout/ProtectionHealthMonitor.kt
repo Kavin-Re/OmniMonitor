@@ -71,12 +71,7 @@ object ProtectionHealthMonitor {
         val um = context.getSystemService(Context.USER_SERVICE) as? UserManager
         val userCount = runCatching { um?.userProfiles?.size ?: 1 }.getOrDefault(1)
         val coverageLimited = userCount > 1
-        val notifGranted = if (Build.VERSION.SDK_INT >= 33) {
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.POST_NOTIFICATIONS
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        } else true
+        val notifGranted = NotificationAccess.isOn(context)
         if (!notifGranted) {
             degraded += "NOTIFICATIONS_DISABLED"
         }

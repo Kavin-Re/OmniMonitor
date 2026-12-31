@@ -17,6 +17,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.feature.lockout.AccessibilityKeeper
+import com.omnimonitor.app.feature.lockout.DailyWrapUpNotifier
+import com.omnimonitor.app.feature.lockout.GameLaunchPromptManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.OwnerWindow
 import com.omnimonitor.app.feature.lockout.PackageChangeReceiver
@@ -55,6 +57,7 @@ class GuardMonitorService : Service() {
                     screenInteractive = false
                     GameLockoutCoordinator.onScreenOff()
                     SharedAppSessionManager.onScreenOff(applicationContext)
+                    GameLaunchPromptManager.onScreenOff()
                     OwnerWindow.close()
                 }
                 Intent.ACTION_SCREEN_ON,
@@ -166,6 +169,7 @@ class GuardMonitorService : Service() {
                     wasAccessibilityEnabled = a11yNow
                     runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
                     runCatching { WindDownReminder.check(applicationContext) }
+                    runCatching { DailyWrapUpNotifier.check(applicationContext) }
                     val pauseMs = if (screenInteractive) {
                         GameLockoutCoordinator.nextTickDelayMs(applicationContext, UrlBarGamingWatcherService.instance != null)
                     } else 30_000L

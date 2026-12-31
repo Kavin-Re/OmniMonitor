@@ -68,6 +68,10 @@ object UrlBarGamingWatcher {
     @Volatile
     var interactiveWindowPackages: Set<String> = emptySet()
 
+    /** Apps that only have a small floating video window. */
+    @Volatile
+    var pictureInPicturePackages: Set<String> = emptySet()
+
     @Volatile
     var blockYoutubeShortsEnabled: Boolean = false
 
@@ -146,6 +150,7 @@ object UrlBarGamingWatcher {
     fun onServiceStopped() {
         _isRunning.value = false
         interactiveWindowPackages = emptySet()
+        pictureInPicturePackages = emptySet()
         _lastMatch.value = null
     }
 
@@ -443,9 +448,14 @@ class UrlBarGamingWatcherService : AccessibilityService() {
      * from an app sends one from the launcher, which this service does not always look at.
      */
     internal fun refreshVisiblePackages(): List<AccessibilityNodeInfo> = runCatching {
-        val roots = windows.mapNotNull { it.root }
-        UrlBarGamingWatcher.interactiveWindowPackages = roots.mapNotNullTo(mutableSetOf()) { it.packageName?.toString() }
-        roots
+        val shown = windows.mapNotNull { window -> window.root?.let { window.isInPictureInPictureMode to it } }
+        fun packagesOf(floating: Boolean) =
+            shown.filter { it.first == floating }.mapNotNullTo(mutableSetOf()) { it.second.packageName?.toString() }
+        val fullSize = packagesOf(floating = false)
+        val floating = packagesOf(floating = true)
+        UrlBarGamingWatcher.interactiveWindowPackages = fullSize + floating
+        UrlBarGamingWatcher.pictureInPicturePackages = floating - fullSize
+        shown.map { it.second }
     }.getOrDefault(emptyList())
 
     /** Only the browser's own windows count: in split screen the app beside it may show an address too. */

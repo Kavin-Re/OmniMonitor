@@ -1,5 +1,6 @@
 package com.omniguard.app
 
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -80,6 +81,8 @@ import kotlinx.coroutines.withContext
 class GuardMainActivity : ComponentActivity() {
     private var deepLinkStatus by mutableStateOf<String?>(null)
     private var initialTabIndexState by mutableIntStateOf(0)
+    private var openUsageState by mutableStateOf(false)
+    private var navigationRequestState by mutableIntStateOf(0)
     private val deviceAdminRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         OwnerSession.onPickerResult()
     }
@@ -138,6 +141,8 @@ class GuardMainActivity : ComponentActivity() {
                                 !ParentCommandEngine.hasLocalParentPin(this@GuardMainActivity)
                         )
                     }
+                    // The widget and the wrap-up lead to the usage view, not to a setup that was never finished.
+                    LaunchedEffect(navigationRequestState) { if (openUsageState) showSharedSetup = false }
                     Column(modifier = Modifier.fillMaxSize()) {
                         deepLinkStatus?.let { msg ->
                             Card(
@@ -167,7 +172,9 @@ class GuardMainActivity : ComponentActivity() {
                             onToggleDynamicColor = { enabled ->
                                 scope.launch(Dispatchers.IO) { prefs.setUseDynamicColor(enabled) }
                             },
-                            onParentUnlocked = { policyRestricted = readPolicyRestricted() }
+                            onParentUnlocked = { policyRestricted = readPolicyRestricted() },
+                            openUsage = openUsageState,
+                            navigationRequest = navigationRequestState
                         )
                     } else if (showSharedSetup) {
                         var quickPin by remember { mutableStateOf("") }
@@ -311,7 +318,9 @@ class GuardMainActivity : ComponentActivity() {
                     } else {
                         LockoutRoute(
                             usageAccessGranted = usageAccessGranted,
-                            initialTabIndex = initialTabIndexState
+                            initialTabIndex = initialTabIndexState,
+                            openUsage = openUsageState,
+                            navigationRequest = navigationRequestState
                         )
                     }
                     }
@@ -322,6 +331,7 @@ class GuardMainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
@@ -352,8 +362,13 @@ class GuardMainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        when (intent?.getStringExtra("navigate_to")?.lowercase()) {
-            "lockout", "overview" -> initialTabIndexState = 0
+        val target = intent?.getStringExtra(EXTRA_NAVIGATE_TO)?.lowercase()
+        if (target != null) {
+            navigationRequestState++
+            openUsageState = target == ROUTE_USAGE
+        }
+        when (target) {
+            "lockout", "overview", ROUTE_USAGE -> initialTabIndexState = 0
             "apps", "games" -> initialTabIndexState = 1
             "rules" -> initialTabIndexState = 2
             "guard" -> initialTabIndexState = 3
@@ -378,5 +393,15 @@ class GuardMainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_NAVIGATE_TO = "navigate_to"
+        const val ROUTE_USAGE = "usage"
+
+        /** Opens "How Time Was Spent". */
+        fun usageIntent(context: Context): Intent = Intent(context, GuardMainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(EXTRA_NAVIGATE_TO, ROUTE_USAGE)
     }
 }

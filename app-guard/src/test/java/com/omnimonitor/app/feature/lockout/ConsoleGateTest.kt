@@ -131,7 +131,7 @@ class ConsoleGateTest {
             "showA11yPrePrompt", "OwnerSession.clear()", "markRecoveryCodesSaved", "cancelTotpSetup",
             "confirmTotpSetup", "includeYoutube = it", "includeSpotify = it", "useShuffledKeypad", "sharedPinInput",
             "shuffledDigits", "expandedRuleApps = !", "setPrimaryClip", "shareTokenLink", "showTechDiagnostics = !",
-            "showAdbSheet = !", "showComputerSetup = !", "adminRequest.launch(", "copy(\"", "confirmRemoval = false }", "confirmChildSwitch = false }", "showMoreControls = !", "applySignedParentCommand"
+            "showAdbSheet = !", "showComputerSetup = !", "adminRequest.launch(", "copy(\"", "confirmRemoval = false }", "confirmChildSwitch = false }", "showMoreControls = !", "usageOpen = ", "allowNotifications()", "pinWidget()", "applySignedParentCommand"
         )
         val folder = File("src/main/java/com/omnimonitor/app/feature/lockout")
         val source = File(folder, "LockoutScreen.kt").readText().substringBefore("fun LockoutScreen(") +

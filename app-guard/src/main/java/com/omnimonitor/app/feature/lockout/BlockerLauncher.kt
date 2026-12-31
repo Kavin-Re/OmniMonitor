@@ -56,6 +56,20 @@ object BlockerLauncher {
         return route
     }
 
+    /**
+     * Opens a dialog that only informs. When Android does not allow it, the app below stays as it is: nobody is sent
+     * Home because a message could not be shown.
+     */
+    fun launchOptional(context: Context, intent: Intent): Boolean {
+        val service = UrlBarGamingWatcherService.instance
+        val starterContext = when {
+            Settings.canDrawOverlays(context) -> context
+            service != null -> service
+            else -> return false
+        }
+        return runCatching { starter(starterContext, intent) }.isSuccess
+    }
+
     private fun startWithOptions(context: Context, intent: Intent) {
         if (Build.VERSION.SDK_INT >= 34) {
             val options = ActivityOptions.makeBasic().apply {
