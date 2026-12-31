@@ -16,6 +16,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -24,6 +25,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class UnlockAndCallTest {
+    @get:Rule
+    val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val now = 1_800_000_000_000L
     private lateinit var db: AppDatabase
@@ -33,7 +37,6 @@ class UnlockAndCallTest {
     fun setUp() {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         dao = db.lockDao()
-        OwnerSetupSecrets.markRecoveryCodesSaved()
         ParentCommandEngine.setLocalParentPin(context, "4829")
     }
 

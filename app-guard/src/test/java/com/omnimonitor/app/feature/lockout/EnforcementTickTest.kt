@@ -11,10 +11,10 @@ import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
 import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -25,6 +25,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class EnforcementTickTest {
+    @get:Rule
+    val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val game = "com.example.racer"
     private val now = 1_800_000_000_000L
@@ -34,8 +37,6 @@ class EnforcementTickTest {
     @Before
     fun setUp() = runBlocking {
         android.os.SystemClock.setCurrentTimeMillis(now)
-        GameLockoutCoordinator.resetReconcilerForTest()
-        GameLockoutCoordinator.drillModeEnabled = false
         PrivilegedShellExecutor.testExecutor = ShellCommandExecutor { commands += it; 0 to "" }
         shadowOf(context.packageManager).installPackage(
             PackageInfo().apply {
@@ -50,13 +51,6 @@ class EnforcementTickTest {
         for (id in listOf("sleep", "study")) GameLockoutCoordinator.setScheduleEnabled(context, id, false)
         dao.upsertSuspension(LockSuspensionEntity(game, 0, rule.ruleId, 1L, false, null, "SUSPENDED"))
         commands.clear()
-    }
-
-    @After
-    fun tearDown() {
-        PrivilegedShellExecutor.testExecutor = null
-        AppDatabase.getInstance(context).close()
-        AppDatabase::class.java.declaredFields.first { it.name == "INSTANCE" }.apply { isAccessible = true }.set(null, null)
     }
 
     private fun useUpBudget() = runBlocking {

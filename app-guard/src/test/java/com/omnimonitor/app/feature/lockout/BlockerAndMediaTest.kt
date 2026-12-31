@@ -15,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,6 +27,9 @@ import org.robolectric.shadows.ShadowSettings
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class BlockerAndMediaTest {
+    @get:Rule
+    val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val covered = mutableListOf<String>()
     private val realStarter = BlockerLauncher.starter
@@ -34,7 +38,6 @@ class BlockerAndMediaTest {
     @Before
     fun setUp() {
         ShadowSettings.setCanDrawOverlays(true)
-        BlockerLauncher.onLockScreenVisible(false)
         BlockerLauncher.fallback = { covered += it; true }
     }
 
@@ -119,30 +122,25 @@ class BlockerAndMediaTest {
     fun aGuestVisit_leavesTheOwnersListExactlyAsItWas() = runBlocking {
         val dao = AppDatabase.getInstance(context).lockDao()
         androidx.work.WorkManager.initialize(context, androidx.work.Configuration.Builder().build())
-        try {
-            val pool = GameLockoutCoordinator.ensureDefaultGamesPool(context)
-            dao.upsertRule(pool.copy(enabled = false))
-            GameLockoutCoordinator.setScheduleEnabled(context, "sleep", false)
-            val user = ReinstallGuard.currentUserSerial(context)
-            dao.upsertMember(LockRuleMemberEntity(pool.ruleId, "com.google.android.youtube", user, "abc", "MANUAL_INCLUDE", false))
-            dao.upsertMember(LockRuleMemberEntity(pool.ruleId, "org.schabi.newpipe", user, null, "MANUAL_EXCLUDE", true))
-            val before = dao.getMembersForRule(pool.ruleId).toSet()
+        val pool = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+        dao.upsertRule(pool.copy(enabled = false))
+        GameLockoutCoordinator.setScheduleEnabled(context, "sleep", false)
+        val user = ReinstallGuard.currentUserSerial(context)
+        dao.upsertMember(LockRuleMemberEntity(pool.ruleId, "com.google.android.youtube", user, "abc", "MANUAL_INCLUDE", false))
+        dao.upsertMember(LockRuleMemberEntity(pool.ruleId, "org.schabi.newpipe", user, null, "MANUAL_EXCLUDE", true))
+        val before = dao.getMembersForRule(pool.ruleId).toSet()
 
-            GuestVisitManager.startGuestVisit(context, dao, 60, 1_800_000_000_000L, 1_000L)
-            assertTrue(dao.getMembersForRule(pool.ruleId).none { it.packageName == "org.schabi.newpipe" && it.excluded })
-            assertTrue(dao.getRule(pool.ruleId)!!.enabled)
-            GuestVisitManager.startGuestVisit(context, dao, 120, 1_800_000_000_000L, 1_000L)
-            // Something the owner adds during the visit must survive it.
-            val added = LockRuleMemberEntity(pool.ruleId, "com.example.added", user, null, "MANUAL_INCLUDE", false)
-            dao.upsertMember(added)
+        GuestVisitManager.startGuestVisit(context, dao, 60, 1_800_000_000_000L, 1_000L)
+        assertTrue(dao.getMembersForRule(pool.ruleId).none { it.packageName == "org.schabi.newpipe" && it.excluded })
+        assertTrue(dao.getRule(pool.ruleId)!!.enabled)
+        GuestVisitManager.startGuestVisit(context, dao, 120, 1_800_000_000_000L, 1_000L)
+        // Something the owner adds during the visit must survive it.
+        val added = LockRuleMemberEntity(pool.ruleId, "com.example.added", user, null, "MANUAL_INCLUDE", false)
+        dao.upsertMember(added)
 
-            GuestVisitManager.endGuestVisit(context, dao)
-            assertEquals(before + added, dao.getMembersForRule(pool.ruleId).toSet())
-            assertFalse(dao.getRule(pool.ruleId)!!.enabled)
-            assertFalse(GameLockoutCoordinator.sleepSchedule.enabled)
-        } finally {
-            AppDatabase.getInstance(context).close()
-            AppDatabase::class.java.declaredFields.first { it.name == "INSTANCE" }.apply { isAccessible = true }.set(null, null)
-        }
+        GuestVisitManager.endGuestVisit(context, dao)
+        assertEquals(before + added, dao.getMembersForRule(pool.ruleId).toSet())
+        assertFalse(dao.getRule(pool.ruleId)!!.enabled)
+        assertFalse(GameLockoutCoordinator.sleepSchedule.enabled)
     }
 }

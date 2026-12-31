@@ -17,7 +17,6 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.omnimonitor.app.core.database.AppDatabase
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -31,7 +30,10 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class ConsoleGateTest {
-    @get:Rule
+    @get:Rule(order = 0)
+    val state = GuardStateRule()
+
+    @get:Rule(order = 1)
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val context: Context = ApplicationProvider.getApplicationContext()
@@ -39,15 +41,7 @@ class ConsoleGateTest {
 
     @Before
     fun setUp() {
-        OwnerSession.clear()
         ParentCommandEngine.setLocalParentPin(context, "482913")
-    }
-
-    @After
-    fun tearDown() {
-        OwnerSession.clear()
-        // Not closed: the screen under test is still collecting from it.
-        AppDatabase::class.java.declaredFields.first { it.name == "INSTANCE" }.apply { isAccessible = true }.set(null, null)
     }
 
     private fun showGate(): OwnerGateState {

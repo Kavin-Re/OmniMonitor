@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.ComponentName
-import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.omniguard.app.PrivilegedShellExecutor
 import com.omnimonitor.app.core.database.AppDatabase
@@ -13,13 +12,13 @@ import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.UsageTransition
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -29,21 +28,16 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class MonitoringLoopTest {
+    @get:Rule
+    val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val t0 = 1_800_000_000_000L
     private val minute = 60_000L
 
     @Before
     fun setUp() {
-        ProtectionHeartbeat.resetForTest()
         PrivilegedShellExecutor.testExecutor = ShellCommandExecutor { 0 to "" }
-    }
-
-    @After
-    fun tearDown() {
-        PrivilegedShellExecutor.testExecutor = null
-        AppDatabase.getInstance(context).close()
-        AppDatabase::class.java.declaredFields.first { it.name == "INSTANCE" }.apply { isAccessible = true }.set(null, null)
     }
 
     private class Phone {

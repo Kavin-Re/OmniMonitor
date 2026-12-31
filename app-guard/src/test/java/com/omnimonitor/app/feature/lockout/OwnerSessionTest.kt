@@ -15,6 +15,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -23,6 +24,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class OwnerSessionTest {
+    @get:Rule
+    val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private lateinit var db: AppDatabase
     private lateinit var dao: LockDao
@@ -31,14 +35,10 @@ class OwnerSessionTest {
     fun setUp() {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         dao = db.lockDao()
-        OwnerSession.clear()
-        OwnerSetupSecrets.cancelTotpSetup()
-        OwnerSetupSecrets.markRecoveryCodesSaved()
     }
 
     @After
     fun tearDown() {
-        OwnerSession.clear()
         db.close()
     }
 

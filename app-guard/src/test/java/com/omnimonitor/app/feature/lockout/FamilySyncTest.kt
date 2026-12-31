@@ -15,12 +15,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -31,6 +31,9 @@ import org.robolectric.shadows.ShadowSettings
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class FamilySyncTest {
+    @get:Rule
+    val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val now = 1_800_000_000_000L
     private val secret = ByteArray(20) { (it + 1).toByte() }
@@ -39,16 +42,8 @@ class FamilySyncTest {
     @Before
     fun setUp() {
         android.os.SystemClock.setCurrentTimeMillis(now)
-        GameLockoutCoordinator.resetReconcilerForTest()
         PrivilegedShellExecutor.testExecutor = ShellCommandExecutor { 0 to "" }
         ParentCommandEngine.setPairedSecretBase32(context, TotpEngine.encodeBase32(secret))
-    }
-
-    @After
-    fun tearDown() {
-        PrivilegedShellExecutor.testExecutor = null
-        AppDatabase.getInstance(context).close()
-        AppDatabase::class.java.declaredFields.first { it.name == "INSTANCE" }.apply { isAccessible = true }.set(null, null)
     }
 
     private fun command(seq: Long, type: ParentCommandType = ParentCommandType.LOCK_NOW, minutes: Int = 30) =

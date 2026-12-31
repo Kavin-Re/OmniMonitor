@@ -10,12 +10,12 @@ import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -24,6 +24,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class GrantsLedgerTest {
+    @get:Rule
+    val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val now = 1_800_000_000_000L
     private val day = 86_400_000L
@@ -34,16 +37,7 @@ class GrantsLedgerTest {
     @Before
     fun setUp() {
         android.os.SystemClock.setCurrentTimeMillis(now)
-        GameLockoutCoordinator.resetReconcilerForTest()
-        GameLockoutCoordinator.drillModeEnabled = false
         PrivilegedShellExecutor.testExecutor = ShellCommandExecutor { 0 to "" }
-    }
-
-    @After
-    fun tearDown() {
-        PrivilegedShellExecutor.testExecutor = null
-        AppDatabase.getInstance(context).close()
-        AppDatabase::class.java.declaredFields.first { it.name == "INSTANCE" }.apply { isAccessible = true }.set(null, null)
     }
 
     private fun pool(): LockRuleEntity = runBlocking {

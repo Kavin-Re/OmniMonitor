@@ -12,12 +12,12 @@ import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,6 +26,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class GuardBackupTest {
+    @get:Rule
+    val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val pass = "correct horse".toCharArray()
     private val db get() = AppDatabase.getInstance(context)
@@ -33,16 +36,9 @@ class GuardBackupTest {
 
     @Before
     fun setUp() = runBlocking {
-        GameLockoutCoordinator.resetReconcilerForTest()
         PrivilegedShellExecutor.testExecutor = ShellCommandExecutor { 0 to "" }
         GameLockoutCoordinator.ensureDefaultGamesPool(context)
         setBudget(45)
-    }
-
-    @After
-    fun tearDown() {
-        PrivilegedShellExecutor.testExecutor = null
-        AppDatabase.replaceWhileClosed { }
     }
 
     private suspend fun setBudget(minutes: Int) =
