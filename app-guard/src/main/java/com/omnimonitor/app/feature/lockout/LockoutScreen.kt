@@ -39,7 +39,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,6 +48,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -654,10 +654,13 @@ fun LockoutRoute(
                     }
                     val trackColor = MaterialTheme.colorScheme.surfaceVariant
                     GroupedSection {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        SwitchRow(
+                            checked = mainRule?.enabled == true,
+                            onCheckedChange = { on ->
+                                gate.require(if (on) "Turn on the game limit" else "Pause the game limit") {
+                                    scope.launch { applyQuickPreset(budgetMin.toInt(), on) }
+                                }
+                            }
                         ) {
                             Box(
                                 modifier = Modifier.size(72.dp),
@@ -691,14 +694,6 @@ fun LockoutRoute(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Switch(
-                                checked = mainRule?.enabled == true,
-                                onCheckedChange = { on ->
-                                    gate.require(if (on) "Turn on the game limit" else "Pause the game limit") {
-                                        scope.launch { applyQuickPreset(budgetMin.toInt(), on) }
-                                    }
-                                }
-                            )
                         }
 
                         val streak = FocusStreakTracker.compute(usages, mainRule?.dailyBudgetMs ?: 0L)
@@ -746,18 +741,13 @@ fun LockoutRoute(
 
                 item {
                     GroupedSection(title = "Quick Toggles") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            SwitchRow(checked = sleepEnabled, onCheckedChange = { on ->
+                                gate.require(if (on) "Turn on Night Quiet" else "Turn off Night Quiet") {
+                                    sleepEnabled = on
+                                    GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
+                                }
+                            }) {
                                 Text(GameLockoutCoordinator.sleepSchedule.name)
-                                Switch(checked = sleepEnabled, onCheckedChange = { on ->
-                                    gate.require(if (on) "Turn on Night Quiet" else "Turn off Night Quiet") {
-                                        sleepEnabled = on
-                                        GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
-                                    }
-                                })
                             }
                             var holidayGraceOn by remember { mutableStateOf(false) }
                             LaunchedEffect(Unit) {
@@ -767,78 +757,83 @@ fun LockoutRoute(
                                         .holidayGraceMinutes > 0
                                 }
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            SwitchRow(
+                                checked = holidayGraceOn,
+                                onCheckedChange = { enabled ->
+                                    gate.require("Change Holiday Grace") {
+                                        val mins = if (enabled) 30 else 0
+                                        scope.launch(Dispatchers.IO) {
+                                            val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                                            GrantsLedger.setHolidayGrace(
+                                                context, rule, mins, TrustedTimeClock.now(context = context).trustedUtcMs, "owner"
+                                            )
+                                        }
+                                        holidayGraceOn = enabled
+                                        if (deviceRole == DeviceRole.ADULT_PARENT) {
+                                            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+                                            if (!b32.isNullOrBlank()) {
+                                                val tok = ParentCommandEngine.signCommand(
+                                                    TotpEngine.decodeBase32(b32),
+                                                    ParentCommandType.SET_HOLIDAY_GRACE,
+                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                    mins,
+                                                    ParentCommandEngine.nextParentSequence(context),
+                                                    TrustedTimeClock.now().trustedUtcMs
+                                                ).toTokenString()
+                                                FamilyOutbox.send(context, tok)
+                                            }
+                                        }
+                                        statusMessage = if (enabled) "Holiday Grace (+30m a day) enabled for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "Holiday Grace turned off."
+                                    }
+                                }
                             ) {
                                 Text("Holiday Grace (+30m extra)")
-                                Switch(
-                                    checked = holidayGraceOn,
-                                    onCheckedChange = { enabled ->
-                                        gate.require("Change Holiday Grace") {
-                                            val mins = if (enabled) 30 else 0
-                                            scope.launch(Dispatchers.IO) {
-                                                val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
-                                                GrantsLedger.setHolidayGrace(
-                                                    context, rule, mins, TrustedTimeClock.now(context = context).trustedUtcMs, "owner"
-                                                )
-                                            }
-                                            holidayGraceOn = enabled
-                                            if (deviceRole == DeviceRole.ADULT_PARENT) {
-                                                val b32 = ParentCommandEngine.getPairedSecretBase32(context)
-                                                if (!b32.isNullOrBlank()) {
-                                                    val tok = ParentCommandEngine.signCommand(
-                                                        TotpEngine.decodeBase32(b32),
-                                                        ParentCommandType.SET_HOLIDAY_GRACE,
-                                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                        mins,
-                                                        ParentCommandEngine.nextParentSequence(context),
-                                                        TrustedTimeClock.now().trustedUtcMs
-                                                    ).toTokenString()
-                                                    FamilyOutbox.send(context, tok)
-                                                }
-                                            }
-                                            statusMessage = if (enabled) "Holiday Grace (+30m a day) enabled for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "Holiday Grace turned off."
-                                        }
-                                    }
-                                )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            SwitchRow(
+                                checked = mindfulPauseEnabled,
+                                onCheckedChange = { on ->
+                                    gate.require("Change the mindful pause") {
+                                        mindfulPauseEnabled = on
+                                        GameLockoutCoordinator.setMindfulPauseEnabled(context, on)
+                                    }
+                                }
                             ) {
                                 Text("10s Mindful Pause Before Games")
-                                Switch(
-                                    checked = mindfulPauseEnabled,
-                                    onCheckedChange = { on ->
-                                        gate.require("Change the mindful pause") {
-                                            mindfulPauseEnabled = on
-                                            GameLockoutCoordinator.setMindfulPauseEnabled(context, on)
-                                        }
-                                    }
-                                )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            SwitchRow(
+                                checked = gamingDomainPackEnabled,
+                                onCheckedChange = { on ->
+                                    gate.require("Change web game blocking") {
+                                        WebGameBlocking.setEnabled(context, on)
+                                    }
+                                }
                             ) {
                                 Text("Block Web Games in Browsers")
-                                Switch(
-                                    checked = gamingDomainPackEnabled,
-                                    onCheckedChange = { on ->
-                                        gate.require("Change web game blocking") {
-                                            WebGameBlocking.setEnabled(context, on)
+                            }
+                            SwitchRow(
+                                checked = vpnDnsSinkholeActive,
+                                onCheckedChange = { enable ->
+                                    gate.require(if (enable) "Turn on the DNS sinkhole" else "Turn off the DNS sinkhole") {
+                                        if (enable) {
+                                            WebGameBlocking.setSinkholeEnabled(context, true)
+                                            val prep = android.net.VpnService.prepare(context)
+                                            if (prep != null) {
+                                                vpnPrepareLauncher.launch(prep)
+                                            } else {
+                                                val vpnIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
+                                                    action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
+                                                }
+                                                androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
+                                            }
+                                        } else {
+                                            val stopIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
+                                                action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_STOP
+                                            }
+                                            WebGameBlocking.setSinkholeEnabled(context, false)
+                                            context.startService(stopIntent)
                                         }
                                     }
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                }
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Local DNS Sinkhole (In-App WebViews)")
@@ -853,31 +848,6 @@ fun LockoutRoute(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Switch(
-                                    checked = vpnDnsSinkholeActive,
-                                    onCheckedChange = { enable ->
-                                        gate.require(if (enable) "Turn on the DNS sinkhole" else "Turn off the DNS sinkhole") {
-                                            if (enable) {
-                                                WebGameBlocking.setSinkholeEnabled(context, true)
-                                                val prep = android.net.VpnService.prepare(context)
-                                                if (prep != null) {
-                                                    vpnPrepareLauncher.launch(prep)
-                                                } else {
-                                                    val vpnIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
-                                                        action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
-                                                    }
-                                                    androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
-                                                }
-                                            } else {
-                                                val stopIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
-                                                    action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_STOP
-                                                }
-                                                WebGameBlocking.setSinkholeEnabled(context, false)
-                                                context.startService(stopIntent)
-                                            }
-                                        }
-                                    }
-                                )
                             }
                             if (!isChildLocked) {
                                 OutlinedButton(onClick = {
@@ -913,76 +883,56 @@ fun LockoutRoute(
                                 text = if (pinConfigured) "Quick PIN active" else "No Quick PIN set yet",
                                 tone = if (pinConfigured) StatusTone.GOOD else StatusTone.WARNING
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            SwitchRow(checked = includeYoutube, onCheckedChange = { includeYoutube = it }) {
                                 Text("Include YouTube in Shared Lock", style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = includeYoutube, onCheckedChange = { includeYoutube = it })
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            SwitchRow(checked = includeSpotify, onCheckedChange = { includeSpotify = it }) {
                                 Text("Include Spotify in Shared Lock", style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = includeSpotify, onCheckedChange = { includeSpotify = it })
                             }
                             var countOnlyYoutube by remember {
                                 mutableStateOf(GameLockoutCoordinator.isCountOnlyYoutubeEnabled(context))
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            SwitchRow(
+                                checked = countOnlyYoutube,
+                                onCheckedChange = { on ->
+                                    gate.require("Change how YouTube is counted") {
+                                        countOnlyYoutube = on
+                                        GameLockoutCoordinator.setCountOnlyYoutubeEnabled(context, on)
+                                        statusMessage = if (on) {
+                                            "YouTube set to Count-Only on this device (never closed/locked)."
+                                        } else {
+                                            "YouTube set to normal quota enforcement."
+                                        }
+                                    }
+                                }
                             ) {
                                 Text(
                                     "Count YouTube in session time, but never close/lock it",
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Switch(
-                                    checked = countOnlyYoutube,
-                                    onCheckedChange = { on ->
-                                        gate.require("Change how YouTube is counted") {
-                                            countOnlyYoutube = on
-                                            GameLockoutCoordinator.setCountOnlyYoutubeEnabled(context, on)
-                                            statusMessage = if (on) {
-                                                "YouTube set to Count-Only on this device (never closed/locked)."
-                                            } else {
-                                                "YouTube set to normal quota enforcement."
-                                            }
-                                        }
-                                    }
-                                )
                             }
                             var blockShorts by remember {
                                 mutableStateOf(UrlBarGamingWatcher.loadShortsBlockingPref(context))
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            SwitchRow(
+                                checked = blockShorts,
+                                onCheckedChange = { on ->
+                                    gate.require("Change Shorts blocking") {
+                                        blockShorts = on
+                                        UrlBarGamingWatcher.setShortsBlockingEnabled(context, on)
+                                        statusMessage = if (on) {
+                                            "YouTube Shorts guard enabled (App + Browser /shorts/)."
+                                        } else {
+                                            "YouTube Shorts guard disabled."
+                                        }
+                                    }
+                                }
                             ) {
                                 Text(
                                     "Block YouTube Shorts (App + Browser)",
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f)
-                                )
-                                Switch(
-                                    checked = blockShorts,
-                                    onCheckedChange = { on ->
-                                        gate.require("Change Shorts blocking") {
-                                            blockShorts = on
-                                            UrlBarGamingWatcher.setShortsBlockingEnabled(context, on)
-                                            statusMessage = if (on) {
-                                                "YouTube Shorts guard enabled (App + Browser /shorts/)."
-                                            } else {
-                                                "YouTube Shorts guard disabled."
-                                            }
-                                        }
-                                    }
                                 )
                             }
                             OutlinedTextField(
@@ -996,19 +946,14 @@ fun LockoutRoute(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            SwitchRow(
+                                checked = useShuffledKeypad,
+                                onCheckedChange = {
+                                    useShuffledKeypad = it
+                                    if (it) shuffledDigits = (0..9).shuffled()
+                                }
                             ) {
                                 Text("Shuffled keypad (anti-shoulder-surfing)", style = MaterialTheme.typography.bodySmall)
-                                Switch(
-                                    checked = useShuffledKeypad,
-                                    onCheckedChange = {
-                                        useShuffledKeypad = it
-                                        if (it) shuffledDigits = (0..9).shuffled()
-                                    }
-                                )
                             }
                             if (useShuffledKeypad) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1162,10 +1107,18 @@ fun LockoutRoute(
                 }
                 items(filteredGames, key = { it.packageName }) { game ->
                     GroupedSection {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        SwitchRow(
+                            checked = game.includedInPool,
+                            onCheckedChange = { include ->
+                                gate.require("Change which apps are limited") {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, game.packageName, include)
+                                        }
+                                        refreshState()
+                                    }
+                                }
+                            }
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(game.label, fontWeight = FontWeight.Medium)
@@ -1174,19 +1127,6 @@ fun LockoutRoute(
                                 } else game.packageName
                                 Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Switch(
-                                checked = game.includedInPool,
-                                onCheckedChange = { include ->
-                                    gate.require("Change which apps are limited") {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, game.packageName, include)
-                                            }
-                                            refreshState()
-                                        }
-                                    }
-                                }
-                            )
                         }
                     }
                 }
@@ -1197,14 +1137,13 @@ fun LockoutRoute(
                 item {
                     GroupedSection(title = "Focus Schedules") {
                             var sleepLabel by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.name) }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            SwitchRow(checked = sleepEnabled, onCheckedChange = { on ->
+                                gate.require(if (on) "Turn on Night Quiet" else "Turn off Night Quiet") {
+                                    sleepEnabled = on
+                                    GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
+                                }
+                            }) {
                                 Text(sleepLabel)
-                                Switch(checked = sleepEnabled, onCheckedChange = { on ->
-                                    gate.require(if (on) "Turn on Night Quiet" else "Turn off Night Quiet") {
-                                        sleepEnabled = on
-                                        GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
-                                    }
-                                })
                             }
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1229,14 +1168,13 @@ fun LockoutRoute(
                                     )
                                 }
                             }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            SwitchRow(checked = studyEnabled, onCheckedChange = { on ->
+                                gate.require(if (on) "Turn on Study Lockout" else "Turn off Study Lockout") {
+                                    studyEnabled = on
+                                    GameLockoutCoordinator.setScheduleEnabled(context, "study", on)
+                                }
+                            }) {
                                 Text("Study Lockout (09:00–12:00)")
-                                Switch(checked = studyEnabled, onCheckedChange = { on ->
-                                    gate.require(if (on) "Turn on Study Lockout" else "Turn off Study Lockout") {
-                                        studyEnabled = on
-                                        GameLockoutCoordinator.setScheduleEnabled(context, "study", on)
-                                    }
-                                })
                             }
                     }
                 }
@@ -1279,10 +1217,18 @@ fun LockoutRoute(
                     var expandedRuleApps by remember(rule.ruleId) { mutableStateOf(false) }
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            SwitchRow(
+                                checked = rule.enabled,
+                                onCheckedChange = { on ->
+                                    gate.require(if (on) "Turn on ${rule.name}" else "Turn off ${rule.name}") {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                dao.upsertRule(rule.copy(enabled = on, updatedAtUtc = System.currentTimeMillis()))
+                                            }
+                                            refreshState()
+                                        }
+                                    }
+                                }
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(rule.name, fontWeight = FontWeight.SemiBold)
@@ -1291,19 +1237,6 @@ fun LockoutRoute(
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
-                                Switch(
-                                    checked = rule.enabled,
-                                    onCheckedChange = { on ->
-                                        gate.require(if (on) "Turn on ${rule.name}" else "Turn off ${rule.name}") {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    dao.upsertRule(rule.copy(enabled = on, updatedAtUtc = System.currentTimeMillis()))
-                                                }
-                                                refreshState()
-                                            }
-                                        }
-                                    }
-                                )
                             }
                             if (rule.ruleId != GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1347,23 +1280,14 @@ fun LockoutRoute(
                 }
                 item {
                     var grayscaleWindDown by remember { mutableStateOf(false) }
+                    val canUseShell by produceState(false) {
+                        value = withContext(Dispatchers.IO) { PrivilegedShellExecutor.isAvailable() }
+                    }
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Focus Sprints, Wind-Down & Earn Time", fontWeight = FontWeight.SemiBold)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Grayscale Wind-Down")
-                                    Text(
-                                        "Turns the display grey. Needs root or Shizuku.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(
+                            if (canUseShell) {
+                                SwitchRow(
                                     checked = grayscaleWindDown,
                                     onCheckedChange = { on ->
                                         gate.require("Change grayscale") {
@@ -1376,7 +1300,16 @@ fun LockoutRoute(
                                             }
                                         }
                                     }
-                                )
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Grayscale Wind-Down")
+                                        Text(
+                                            "Turns the display grey. Needs root or Shizuku.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
                             Text("Study Sprint Allowlist (pauses distracting apps):", style = MaterialTheme.typography.bodySmall)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1583,14 +1516,13 @@ fun LockoutRoute(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!isChildLocked) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                SwitchRow(checked = drillMode, onCheckedChange = { on ->
+                                    gate.require(if (on) "Turn on Practice Mode" else "Turn off Practice Mode") {
+                                        drillMode = on
+                                        GameLockoutCoordinator.drillModeEnabled = on
+                                    }
+                                }) {
                                     Text("Practice Mode (No Real Lock)")
-                                    Switch(checked = drillMode, onCheckedChange = { on ->
-                                        gate.require(if (on) "Turn on Practice Mode" else "Turn off Practice Mode") {
-                                            drillMode = on
-                                            GameLockoutCoordinator.drillModeEnabled = on
-                                        }
-                                    })
                                 }
                             }
                             if (healthStatus != null && healthStatus!!.protectionDegraded) {
@@ -2143,22 +2075,17 @@ fun LockoutRoute(
                             }) { Text("Wi-Fi / BLE Sync") }
                         }
                         var relayEnabled by remember { mutableStateOf(RemoteRelayClient.isEnabled(context)) }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        SwitchRow(
+                            checked = relayEnabled,
+                            onCheckedChange = { on ->
+                                gate.require("Change away-from-home sync") {
+                                    RemoteRelayClient.setEnabled(context, on)
+                                    relayEnabled = on
+                                    statusMessage = if (on) "Encrypted away-from-home relay enabled." else "Local Wi-Fi / BLE / QR only."
+                                }
+                            }
                         ) {
                             Text("Away-from-Home Sync (Encrypted Relay)", style = MaterialTheme.typography.bodySmall)
-                            Switch(
-                                checked = relayEnabled,
-                                onCheckedChange = { on ->
-                                    gate.require("Change away-from-home sync") {
-                                        RemoteRelayClient.setEnabled(context, on)
-                                        relayEnabled = on
-                                        statusMessage = if (on) "Encrypted away-from-home relay enabled." else "Local Wi-Fi / BLE / QR only."
-                                    }
-                                }
-                            )
                         }
                         Text(
                             text = "Hard Lock (Device Owner, optional): ${DeviceOwnerEnforcer.provisioningCommand(context)} (then turn Developer Options OFF).",

@@ -27,7 +27,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
@@ -60,6 +59,7 @@ import com.omnimonitor.app.feature.lockout.ParentCommandEngine
 import com.omnimonitor.app.feature.lockout.QrFamilyOutcome
 import com.omnimonitor.app.feature.lockout.QrPairingAndCommandHandler
 import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
+import com.omnimonitor.app.feature.lockout.SwitchRow
 import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -216,13 +216,11 @@ class GuardMainActivity : ComponentActivity() {
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                SwitchRow(checked = includeYoutube, onCheckedChange = { includeYoutube = it }) {
                                     Text("Include YouTube (App + Browser)")
-                                    Switch(checked = includeYoutube, onCheckedChange = { includeYoutube = it })
                                 }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                SwitchRow(checked = includeSpotify, onCheckedChange = { includeSpotify = it }) {
                                     Text("Include Spotify")
-                                    Switch(checked = includeSpotify, onCheckedChange = { includeSpotify = it })
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf(30, 60, 90).forEach { m ->

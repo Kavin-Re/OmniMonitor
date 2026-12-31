@@ -37,7 +37,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -278,6 +277,7 @@ fun ChildMySpaceScreen(
                         .fillMaxWidth()
                         .combinedClickable(
                             onClick = {},
+                            onLongClickLabel = "Open Primary Phone access",
                             onLongClick = { showParentDoor = true }
                         )
                 ) {
@@ -937,17 +937,12 @@ fun ChildMySpaceScreen(
                                     )
                                 }
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                            SwitchRow(
+                                checked = settings.useDynamicColor,
+                                onCheckedChange = onToggleDynamicColor,
+                                enabled = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
                             ) {
                                 Text("Wallpaper Accent Colors", style = MaterialTheme.typography.bodyMedium)
-                                Switch(
-                                    checked = settings.useDynamicColor,
-                                    onCheckedChange = onToggleDynamicColor,
-                                    enabled = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-                                )
                             }
                         }
                     }
@@ -962,7 +957,11 @@ fun ChildMySpaceScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .combinedClickable(onClick = {}, onLongClick = { showParentDoor = true })
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClickLabel = "Open Primary Phone access",
+                            onLongClick = { showParentDoor = true }
+                        )
                 )
             }
         }
