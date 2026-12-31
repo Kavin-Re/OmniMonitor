@@ -9,7 +9,7 @@ import android.widget.RemoteViews
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.LockPolicyEngine
-import com.omnimonitor.app.feature.lockout.ParentCommandEngine
+import com.omnimonitor.app.feature.lockout.GrantsLedger
 import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,13 +26,13 @@ class GuardWidgetProvider : AppWidgetProvider() {
             try {
                 withTimeoutOrNull(7_000L) {
                     val dao = AppDatabase.getInstance(context).lockDao()
-                    val rule = dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
-                    val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                    val cKey = LockPolicyEngine.computeCycleKey(nowUtc, rule?.zoneId ?: "UTC", rule?.resetHour ?: 4)
-                    val usedMs = rule?.let { dao.getPoolUsage(it.ruleId, cKey)?.usedMs } ?: 0L
-                    val graceMin = ParentCommandEngine.getHolidayGraceMinutes(context)
-                    val budgetMin = ((rule?.dailyBudgetMs ?: (90 * 60_000L)) / 60_000L) + graceMin
-                    val leftMin = (budgetMin - (usedMs / 60_000L)).coerceAtLeast(0L)
+                    val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                    val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
+                    val allowance = GrantsLedger.allowance(context, rule, nowUtc)
+                    val usedMs = dao.getPoolUsage(rule.ruleId, allowance.cycleKey)?.usedMs ?: 0L
+                    val budgetMin = allowance.effectiveBudgetMs / 60_000L
+                    val leftMin = allowance.remainingMs(usedMs) / 60_000L
+                    val status = if (allowance.lockNow) "Locked by the Primary Phone" else "${leftMin}m left of ${budgetMin}m"
                     val openIntent = PendingIntent.getActivity(
                         context,
                         7101,
@@ -44,7 +44,7 @@ class GuardWidgetProvider : AppWidgetProvider() {
                     for (widgetId in appWidgetIds) {
                         val views = RemoteViews(context.packageName, R.layout.guard_widget).apply {
                             setTextViewText(R.id.widget_title, "OmniGuard Focus")
-                            setTextViewText(R.id.widget_status, "${leftMin}m left of ${budgetMin}m")
+                            setTextViewText(R.id.widget_status, status)
                             setOnClickPendingIntent(R.id.widget_root, openIntent)
                         }
                         appWidgetManager.updateAppWidget(widgetId, views)

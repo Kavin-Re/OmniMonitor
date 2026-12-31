@@ -252,8 +252,8 @@ object GameLockoutCoordinator {
 
     suspend fun grantEarnedTimeMinutes(context: Context, minutes: Int, reason: String = "earn_time"): Int {
         val safeMin = minutes.coerceIn(1, 60)
-        val current = ParentCommandEngine.getHolidayGraceMinutes(context)
-        ParentCommandEngine.setHolidayGraceMinutes(context, current + safeMin)
+        val rule = ensureDefaultGamesPool(context)
+        GrantsLedger.addEarnedTime(context, rule, safeMin, TrustedTimeClock.now(context = context).trustedUtcMs, reason)
         incrementGrantEpoch(context)
         val dao = AppDatabase.getInstance(context).lockDao()
         dao.insertLockEvent(
@@ -658,26 +658,21 @@ object GameLockoutCoordinator {
             val validTimers = activeTimers.filter { it.timerKey !in expiredKeys }
             val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             val studySprintActive = validTimers.any { it.timerType == "STUDY_SPRINT" }
-            if (hasActivePass && !studySprintActive) continue // Not locked: left out of policyInputs.
+            val allowance = GrantsLedger.allowance(context, rule, nowUtc)
+            if (hasActivePass && !studySprintActive && !allowance.lockNow) continue // Not locked: left out of policyInputs.
 
             val cooldownActive = validTimers.any { it.timerType == "COOLDOWN" }
             val gapSinceActive = if (lastGameActiveElapsedMs > 0L) (nowElapsed - lastGameActiveElapsedMs) else 0L
-            val holidayGraceMs = if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
-                ParentCommandEngine.getHolidayGraceMinutes(context) * 60_000L
-            } else 0L
-            val borrowAdjMs = if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
-                ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, cycleKey) * 60_000L
-            } else 0L
-            val effectiveBudgetMs = (rule.dailyBudgetMs + holidayGraceMs + borrowAdjMs).coerceAtLeast(0L)
+            val effectiveBudgetMs = allowance.effectiveBudgetMs
             val effectiveRule = if (effectiveBudgetMs != rule.dailyBudgetMs) {
                 rule.copy(dailyBudgetMs = effectiveBudgetMs)
             } else rule
 
             val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
-            val isScheduledLock = isSleepNow ||
+            val isScheduledLock = allowance.lockNow || isSleepNow ||
                 ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc) ||
                 studySprintActive
-            val remainingMsForShared = (effectiveBudgetMs - (currentUsage?.usedMs ?: 0L)).coerceAtLeast(0L)
+            val remainingMsForShared = allowance.remainingMs(currentUsage?.usedMs ?: 0L)
             val sharedModeActive = SharedAppSessionManager.isSharedModeActive(context)
             policyInputs += RuleLockInput(
                 ruleId = rule.ruleId,
@@ -695,7 +690,8 @@ object GameLockoutCoordinator {
                 hasActivePass = hasActivePass,
                 studySprintActive = studySprintActive,
                 cooldownActive = cooldownActive,
-                scheduledLock = isScheduledLock
+                scheduledLock = isScheduledLock,
+                lockNow = allowance.lockNow
             )
             var effectiveVisiblePackages = visiblePackages
             // Handle per-device Count-Only targets (e.g. YouTube tracked in SessionTimeline without closing/locking).
@@ -909,9 +905,11 @@ object GameLockoutCoordinator {
                 rulesLockedThisTick += rule.ruleId
                 val targetPkg = tickResult.triggeringPackage ?: foregroundPkg
                 if (!drillModeEnabled && targetPkg != null) {
-                    val customReason = if (isSleepNow) {
-                        "${sleepSchedule.name} — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}"
-                    } else null
+                    val customReason = when {
+                        allowance.lockNow -> "Locked by the Primary Phone"
+                        isSleepNow -> "${sleepSchedule.name} — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}"
+                        else -> null
+                    }
                     enforcedThisTick[targetPkg] = rule.ruleId
                     enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc, customReason, foregroundPkg)
                 }
@@ -1221,12 +1219,10 @@ object GameLockoutCoordinator {
         val dao = AppDatabase.getInstance(context).lockDao()
         val userSerial = ReinstallGuard.currentUserSerial(context)
         val nowUtc = TrustedTimeClock.now().trustedUtcMs
+        val allowances = dao.getEnabledRules().associate { it.ruleId to GrantsLedger.allowance(context, it, nowUtc) }
         for (pkg in changedPkgs) {
             val signer = ReinstallGuard.getSignerSha256(context, pkg)
             val identity = PackageIdentityKey(userSerial, pkg, signer)
-            val defaultCycle = LockPolicyEngine.computeCycleKey(nowUtc, ZoneId.systemDefault().id, 4)
-            val extraMs = (ParentCommandEngine.getHolidayGraceMinutes(context) +
-                ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, defaultCycle)) * 60_000L
             val scheduledLocked = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc) ||
                 ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
             val decision = ReinstallGuard.handlePackageReinstalled(
@@ -1234,7 +1230,8 @@ object GameLockoutCoordinator {
                 identity = identity,
                 bootId = "sync",
                 nowUtcMs = nowUtc,
-                extraBudgetByRuleMs = mapOf(DEFAULT_GAMES_POOL_ID to extraMs),
+                extraBudgetByRuleMs = allowances.mapValues { it.value.extraMinutes * 60_000L },
+                lockNowRuleIds = allowances.filterValues { it.lockNow }.keys,
                 scheduledLocked = scheduledLocked
             ) { ruleId ->
                 val rule = dao.getRule(ruleId)
@@ -1254,88 +1251,19 @@ object GameLockoutCoordinator {
         }
     }
 
+    /** Entry point for tokens that arrive without a screen, such as the relay or a pasted command. */
     suspend fun applySignedParentCommand(context: Context, token: String): String {
-        val secretB32 = ParentCommandEngine.getPairedSecretBase32(context)
-            ?: return "This phone is not paired with a Primary Phone secret yet."
-        val secretBytes = TotpEngine.decodeBase32(secretB32)
-        val nowUtc = TrustedTimeClock.now().trustedUtcMs
-        val lastSeq = ParentCommandEngine.getLastAcceptedChildSequence(context)
-
-        return when (val res = ParentCommandEngine.verifyToken(secretBytes, token, nowUtc, lastSeq)) {
-            is CommandVerifyResult.Rejected -> "Command rejected: ${res.reason}"
-            is CommandVerifyResult.Valid -> {
-                val cmd = res.command
-                ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
-                val dao = AppDatabase.getInstance(context).lockDao()
-                when (cmd.type) {
-                    ParentCommandType.SET_BUDGET -> {
-                        val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
-                        dao.upsertRule(rule.copy(dailyBudgetMs = cmd.valueMinutes * 60_000L, enabled = true, updatedAtUtc = nowUtc))
-                    }
-                    ParentCommandType.GRANT_PASS -> {
-                        dao.upsertTimer(TimedPassAndFriction.createTimedPass(cmd.ruleId, cmd.valueMinutes, nowUtc, "parent_cmd"))
-                        releaseAllLocks(context)
-                    }
-                    ParentCommandType.LOCK_NOW -> {
-                        val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
-                        dao.upsertRule(rule.copy(dailyBudgetMs = 0L, enabled = true, updatedAtUtc = nowUtc))
-                    }
-                    ParentCommandType.UNLOCK_ALL -> {
-                        val rule = dao.getRule(cmd.ruleId) ?: ensureDefaultGamesPool(context)
-                        dao.upsertRule(rule.copy(enabled = false, updatedAtUtc = nowUtc))
-                        releaseAllLocks(context)
-                    }
-                    ParentCommandType.SET_HOLIDAY_GRACE -> {
-                        ParentCommandEngine.setHolidayGraceMinutes(context, cmd.valueMinutes)
-                    }
-                    ParentCommandType.RELEASE_DEVICE_OWNER -> {
-                        DeviceOwnerEnforcer.releaseChildHardening(
-                            context,
-                            clearDeviceOwner = cmd.valueMinutes == 1
-                        )
-                    }
-                    ParentCommandType.START_GUEST_VISIT -> {
-                        GuestVisitManager.startGuestVisit(context, dao, cmd.valueMinutes, nowUtc)
-                    }
-                    ParentCommandType.END_GUEST_VISIT -> {
-                        GuestVisitManager.endGuestVisit(context, dao)
-                    }
-                    ParentCommandType.SET_ROLE_CHILD -> {
-                        ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
-                        activateChildProtectionDefaults(context)
-                        startEnforcementService(context)
-                    }
-                    ParentCommandType.OTA_UPDATE -> {
-                        dao.insertLockEvent(
-                            LockEventEntity(
-                                timestampUtc = nowUtc,
-                                elapsedRealtimeMs = SystemClock.elapsedRealtime(),
-                                bootId = "runtime",
-                                ruleId = cmd.ruleId,
-                                packageName = context.packageName,
-                                userSerial = null,
-                                eventType = "OTA_REQUESTED",
-                                detail = "Remote OTA signal received (ver=${cmd.valueMinutes})",
-                                metadataJson = null
-                            )
-                        )
-                    }
-                }
-                dao.insertLockEvent(
-                    LockEventEntity(
-                        timestampUtc = nowUtc,
-                        elapsedRealtimeMs = SystemClock.elapsedRealtime(),
-                        bootId = "runtime",
-                        ruleId = cmd.ruleId,
-                        packageName = null,
-                        userSerial = null,
-                        eventType = "PARENT_COMMAND_APPLIED",
-                        detail = "${cmd.type.name} (${cmd.valueMinutes}m) seq=${cmd.sequence}",
-                        metadataJson = null
-                    )
-                )
-                "Applied Parent Command: ${cmd.type.name} (${cmd.valueMinutes}m)"
-            }
+        val outcome = QrPairingAndCommandHandler.handleScannedPayload(
+            context = context,
+            dao = AppDatabase.getInstance(context).lockDao(),
+            rawPayload = token,
+            nowUtcMs = TrustedTimeClock.now(context = context).trustedUtcMs,
+            ownerAuthorized = false
+        )
+        return when (outcome) {
+            is QrFamilyOutcome.CommandApplied -> outcome.message
+            is QrFamilyOutcome.Rejected -> "Command rejected: ${outcome.reason}"
+            else -> "This is not a parent command."
         }
     }
 

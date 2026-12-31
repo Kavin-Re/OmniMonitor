@@ -4,10 +4,14 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.omnimonitor.app.core.database.dao.GrantDao
 import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.dao.MeshDao
 import com.omnimonitor.app.core.database.entity.DeviceMeshPeerEntity
 import com.omnimonitor.app.core.database.entity.LockEventEntity
+import com.omnimonitor.app.core.database.entity.LockGrantEntity
 import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 import com.omnimonitor.app.core.database.entity.LockRuleMemberEntity
@@ -32,16 +36,33 @@ import com.omnimonitor.app.core.database.entity.TotpRecoveryCodeEntity
         TotpRecoveryCodeEntity::class,
         LockUsageJournalEntity::class,
         DeviceMeshPeerEntity::class,
-        MeshOutboxEntity::class
+        MeshOutboxEntity::class,
+        LockGrantEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun lockDao(): LockDao
     abstract fun meshDao(): MeshDao
+    abstract fun grantDao(): GrantDao
 
     companion object {
+        const val DB_NAME = "omniguard.db"
+
+        /** Adds the grants ledger. The old holiday grace and borrowed minutes are moved in by GrantsLedger. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `lock_grants` (`grantId` TEXT NOT NULL, `ruleId` TEXT NOT NULL, " +
+                        "`type` TEXT NOT NULL, `minutes` INTEGER NOT NULL, `cycleKey` TEXT, " +
+                        "`startsAtUtc` INTEGER NOT NULL, `expiresAtUtc` INTEGER NOT NULL, `source` TEXT NOT NULL, " +
+                        "`active` INTEGER NOT NULL, PRIMARY KEY(`grantId`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lock_grants_ruleId_active` ON `lock_grants` (`ruleId`, `active`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -50,8 +71,8 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "omniguard.db"
-                ).build().also { INSTANCE = it }
+                    DB_NAME
+                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
             }
         }
     }

@@ -30,6 +30,15 @@ object LockPolicyEngine {
         return "${cycleDate}_H${safeHour}_${zone.id}"
     }
 
+    /** When the cycle containing [trustedUtcMs] ends, which is the next daily reset. */
+    fun nextResetUtcMs(trustedUtcMs: Long, zoneId: String, resetHour: Int): Long {
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.of("UTC") }
+        val safeHour = resetHour.coerceIn(0, 23)
+        val zoned = Instant.ofEpochMilli(trustedUtcMs).atZone(zone)
+        val resetDate = if (zoned.hour < safeHour) zoned.toLocalDate() else zoned.toLocalDate().plusDays(1)
+        return resetDate.atTime(safeHour, 0).atZone(zone).toInstant().toEpochMilli()
+    }
+
     /**
      * Single gate for all rule mutations (tightening is instant; loosening requires authGranted = true).
      */

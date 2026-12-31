@@ -736,7 +736,14 @@ fun LockoutRoute(
                                     }
                                 })
                             }
-                            var holidayGraceOn by remember { mutableStateOf(ParentCommandEngine.getHolidayGraceMinutes(context) > 0) }
+                            var holidayGraceOn by remember { mutableStateOf(false) }
+                            LaunchedEffect(Unit) {
+                                holidayGraceOn = withContext(Dispatchers.IO) {
+                                    val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                                    GrantsLedger.allowance(context, rule, TrustedTimeClock.now(context = context).trustedUtcMs)
+                                        .holidayGraceMinutes > 0
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -748,7 +755,12 @@ fun LockoutRoute(
                                     onCheckedChange = { enabled ->
                                         gate.require("Change Holiday Grace") {
                                             val mins = if (enabled) 30 else 0
-                                            ParentCommandEngine.setHolidayGraceMinutes(context, mins)
+                                            scope.launch(Dispatchers.IO) {
+                                                val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                                                GrantsLedger.setHolidayGrace(
+                                                    context, rule, mins, TrustedTimeClock.now(context = context).trustedUtcMs, "owner"
+                                                )
+                                            }
                                             holidayGraceOn = enabled
                                             if (deviceRole == DeviceRole.ADULT_PARENT) {
                                                 val b32 = ParentCommandEngine.getPairedSecretBase32(context)
@@ -765,7 +777,7 @@ fun LockoutRoute(
                                                     WifiP2pSyncManager.triggerImmediateFlush(context)
                                                 }
                                             }
-                                            statusMessage = if (enabled) "Holiday Grace (+30m) enabled." else "Holiday Grace turned off."
+                                            statusMessage = if (enabled) "Holiday Grace (+30m a day) enabled for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "Holiday Grace turned off."
                                         }
                                     }
                                 )
@@ -854,7 +866,10 @@ fun LockoutRoute(
                                 OutlinedButton(onClick = {
                                     gate.require("Unlock all apps") {
                                         scope.launch {
-                                            val count = withContext(Dispatchers.IO) { GameLockoutCoordinator.releaseAllLocks(context) }
+                                            val count = withContext(Dispatchers.IO) {
+                                                GrantsLedger.endLockNow(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
+                                                GameLockoutCoordinator.releaseAllLocks(context)
+                                            }
                                             statusMessage = "Unlocked all ($count entries restored)."
                                             refreshState()
                                         }
@@ -1508,7 +1523,7 @@ fun LockoutRoute(
                                             scope.launch {
                                                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                 withContext(Dispatchers.IO) {
-                                                    dao.upsertTimer(TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, nowUtc, "runtime"))
+                                                    GrantsLedger.startPass(context, TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, nowUtc, "runtime"))
                                                     GameLockoutCoordinator.releaseAllLocks(context)
                                                 }
                                                 statusMessage = "15-min pass active."
@@ -1520,7 +1535,7 @@ fun LockoutRoute(
                                             scope.launch {
                                                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                 withContext(Dispatchers.IO) {
-                                                    dao.upsertTimer(TimedPassAndFriction.createBreakGlassTimer(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, nowUtc, "runtime"))
+                                                    GrantsLedger.startPass(context, TimedPassAndFriction.createBreakGlassTimer(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, nowUtc, "runtime"))
                                                     GameLockoutCoordinator.releaseAllLocks(context)
                                                 }
                                                 statusMessage = "24h Break-Glass started."

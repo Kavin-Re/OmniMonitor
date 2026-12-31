@@ -385,7 +385,7 @@ class LockedAppActivity : ComponentActivity() {
                                                 if (res.authorized) {
                                                     val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "chooser_unlock")
                                                     withContext(Dispatchers.IO) {
-                                                        dao.upsertTimer(pass)
+                                                        GrantsLedger.startPass(applicationContext, pass)
                                                         GameLockoutCoordinator.releaseAllLocks(applicationContext)
                                                     }
                                                     SharedAppSessionManager.startChildCountedSession(pkgName)
@@ -602,7 +602,7 @@ class LockedAppActivity : ComponentActivity() {
                                                 if (outcome.authorized) {
                                                     val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "runtime")
                                                     withContext(Dispatchers.IO) {
-                                                        dao.upsertTimer(pass)
+                                                        GrantsLedger.startPass(applicationContext, pass)
                                                         GameLockoutCoordinator.releaseAllLocks(applicationContext)
                                                         GameLockoutCoordinator.tickEnforcement(applicationContext)
                                                     }
@@ -638,7 +638,7 @@ class LockedAppActivity : ComponentActivity() {
                                                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                         val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "owner_biometric")
                                                         withContext(Dispatchers.IO) {
-                                                            dao.upsertTimer(pass)
+                                                            GrantsLedger.startPass(applicationContext, pass)
                                                             GameLockoutCoordinator.releaseAllLocks(applicationContext)
                                                         }
                                                         finish()

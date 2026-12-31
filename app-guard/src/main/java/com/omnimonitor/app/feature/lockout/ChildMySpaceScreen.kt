@@ -96,10 +96,10 @@ fun ChildMySpaceScreen(
     var usedMs by remember { mutableLongStateOf(0L) }
     var streakDays by remember { mutableIntStateOf(0) }
     var streakSavedMin by remember { mutableLongStateOf(0L) }
-    var holidayGraceMin by remember { mutableIntStateOf(ParentCommandEngine.getHolidayGraceMinutes(context)) }
+    var holidayGraceMin by remember { mutableIntStateOf(0) }
     var borrowAdjMin by remember { mutableIntStateOf(0) }
     var todayCycleKey by remember { mutableStateOf("") }
-    var tomorrowCycleKey by remember { mutableStateOf("") }
+    var lockNow by remember { mutableStateOf(false) }
     var borrowedToday by remember { mutableStateOf(false) }
     var usageBreakdown by remember { mutableStateOf(UsageBreakdownReport(0L, emptyList(), emptyList(), emptyMap())) }
     var recentUsages by remember { mutableStateOf<List<com.omnimonitor.app.core.database.entity.LockPoolUsageEntity>>(emptyList()) }
@@ -111,20 +111,16 @@ fun ChildMySpaceScreen(
                 val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 val cKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
-                val tKey = runCatching {
-                    java.time.LocalDate.parse(cKey).plusDays(1).toString()
-                }.getOrElse {
-                    LockPolicyEngine.computeCycleKey(nowUtc + 26 * 3_600_000L, r.zoneId, r.resetHour)
-                }
                 todayCycleKey = cKey
-                tomorrowCycleKey = tKey
                 val usage = dao.getPoolUsage(r.ruleId, cKey)
                 usedMs = usage?.usedMs ?: 0L
                 val journal = dao.getUsageJournal(r.ruleId, cKey)
                 usageBreakdown = UsageSessionAggregator.aggregate(journal)
-                holidayGraceMin = ParentCommandEngine.getHolidayGraceMinutes(context)
-                borrowAdjMin = ParentCommandEngine.getCycleBudgetAdjustmentMinutes(context, cKey)
-                borrowedToday = ParentCommandEngine.hasBorrowedToday(context, cKey)
+                val allowance = GrantsLedger.allowance(context, r, nowUtc)
+                holidayGraceMin = allowance.holidayGraceMinutes
+                borrowAdjMin = allowance.adjustmentMinutes
+                borrowedToday = allowance.borrowedThisCycle
+                lockNow = allowance.lockNow
                 val history = dao.getRecentPoolUsages(r.ruleId, 7)
                 recentUsages = history
                 val streak = FocusStreakTracker.compute(history, r.dailyBudgetMs, currentCycleKey = cKey)
@@ -135,10 +131,10 @@ fun ChildMySpaceScreen(
         }
     }
 
-    val baseBudgetMin = (mainRule?.dailyBudgetMs ?: (90 * 60_000L)) / 60_000L
+    val baseBudgetMin = (mainRule?.dailyBudgetMs ?: (60 * 60_000L)) / 60_000L
     val budgetMin = (baseBudgetMin + holidayGraceMin + borrowAdjMin).coerceAtLeast(0L)
     val usedMin = usedMs / 60_000L
-    val leftMin = (budgetMin - usedMin).coerceAtLeast(0L)
+    val leftMin = if (lockNow) 0L else (budgetMin - usedMin).coerceAtLeast(0L)
     val inGraceNow = holidayGraceMin > 0 && usedMin >= baseBudgetMin && leftMin > 0
     val progress = if (budgetMin > 0L) (usedMin.toFloat() / budgetMin.toFloat()).coerceIn(0f, 1f) else 0f
 
@@ -872,11 +868,18 @@ fun ChildMySpaceScreen(
                                 OutlinedButton(
                                     enabled = !borrowedToday,
                                     onClick = {
-                                        val ok = ParentCommandEngine.borrowFromTomorrow(context, todayCycleKey, tomorrowCycleKey, 15)
-                                        if (ok) {
-                                            borrowedToday = true
-                                            borrowAdjMin += 15
-                                            askResult = "Borrowed +15m from tomorrow's budget (once per day)."
+                                        scope.launch {
+                                            val ok = withContext(Dispatchers.IO) {
+                                                val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                                                GrantsLedger.borrowFromTomorrow(
+                                                    context, rule, 15, TrustedTimeClock.now(context = context).trustedUtcMs
+                                                )
+                                            }
+                                            if (ok) {
+                                                borrowedToday = true
+                                                borrowAdjMin += 15
+                                                askResult = "Borrowed +15m from tomorrow's budget (once per day)."
+                                            }
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth()

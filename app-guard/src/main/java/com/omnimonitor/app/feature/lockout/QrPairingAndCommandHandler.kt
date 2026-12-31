@@ -2,6 +2,7 @@ package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
 import com.omnimonitor.app.core.database.dao.LockDao
+import com.omnimonitor.app.core.database.entity.LockEventEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import com.omnimonitor.app.core.qr.OmniQr
 
@@ -113,6 +114,10 @@ object QrPairingAndCommandHandler {
                     val cmd = res.command
                     ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
                     val msg = applyVerifiedCommand(context, dao, cmd, nowUtcMs)
+                    logEvent(
+                        dao, nowUtcMs, cmd.ruleId, "PARENT_COMMAND_APPLIED",
+                        "${cmd.type.name} (${cmd.valueMinutes}m) seq=${cmd.sequence}"
+                    )
                     QrFamilyOutcome.CommandApplied(msg)
                 }
             }
@@ -220,6 +225,15 @@ object QrPairingAndCommandHandler {
         return QrFamilyOutcome.Rejected("Unrecognized QR code format.")
     }
 
+    private suspend fun logEvent(dao: LockDao, nowUtcMs: Long, ruleId: String, type: String, detail: String) {
+        dao.insertLockEvent(
+            LockEventEntity(
+                timestampUtc = nowUtcMs, elapsedRealtimeMs = android.os.SystemClock.elapsedRealtime(), bootId = "runtime",
+                ruleId = ruleId, packageName = null, userSerial = null, eventType = type, detail = detail, metadataJson = null
+            )
+        )
+    }
+
     private suspend fun applyVerifiedCommand(
         context: Context,
         dao: LockDao,
@@ -229,29 +243,32 @@ object QrPairingAndCommandHandler {
         val rule = dao.getRule(cmd.ruleId) ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
         return when (cmd.type) {
             ParentCommandType.LOCK_NOW -> {
-                dao.upsertRule(rule.copy(dailyBudgetMs = 0L, enabled = true, updatedAtUtc = nowUtcMs))
+                GrantsLedger.lockNow(context, rule, cmd.valueMinutes, nowUtcMs, "parent")
+                if (!rule.enabled) dao.upsertRule(rule.copy(enabled = true, updatedAtUtc = nowUtcMs))
                 GameLockoutCoordinator.startEnforcementService(context)
-                "Locked immediately by Parent."
+                if (cmd.valueMinutes > 0) "Locked by Parent for ${cmd.valueMinutes}m." else "Locked by Parent until the daily reset."
             }
             ParentCommandType.GRANT_PASS -> {
                 val pass = TimedPassAndFriction.createTimedPass(rule.ruleId, cmd.valueMinutes, nowUtcMs, "parent_qr")
-                dao.upsertTimer(pass)
+                GrantsLedger.startPass(context, pass)
                 GameLockoutCoordinator.releaseAllLocks(context)
-                "Granted +${cmd.valueMinutes}m pass by Parent."
+                "Granted +${(pass.expiresAtUtc - pass.startedAtUtc) / 60_000L}m pass by Parent."
             }
             ParentCommandType.SET_BUDGET -> {
+                GrantsLedger.endLockNow(context, rule.ruleId)
                 dao.upsertRule(rule.copy(dailyBudgetMs = cmd.valueMinutes * 60_000L, enabled = true, updatedAtUtc = nowUtcMs))
                 GameLockoutCoordinator.startEnforcementService(context)
                 "Daily budget updated to ${cmd.valueMinutes}m."
             }
             ParentCommandType.UNLOCK_ALL -> {
+                GrantsLedger.endLockNow(context, rule.ruleId)
                 dao.upsertRule(rule.copy(enabled = false, updatedAtUtc = nowUtcMs))
                 GameLockoutCoordinator.releaseAllLocks(context)
                 "Focus guard paused by Parent."
             }
             ParentCommandType.SET_HOLIDAY_GRACE -> {
-                ParentCommandEngine.setHolidayGraceMinutes(context, cmd.valueMinutes)
-                if (cmd.valueMinutes > 0) "Holiday Grace (+${cmd.valueMinutes}m) enabled." else "Holiday Grace turned off."
+                GrantsLedger.setHolidayGrace(context, rule, cmd.valueMinutes, nowUtcMs, "parent")
+                if (cmd.valueMinutes > 0) "Holiday Grace (+${cmd.valueMinutes}m a day) enabled for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "Holiday Grace turned off."
             }
             ParentCommandType.RELEASE_DEVICE_OWNER -> {
                 val ok = DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = cmd.valueMinutes == 1)
@@ -272,6 +289,7 @@ object QrPairingAndCommandHandler {
                 "Switched to Personal (Child) mode by Primary Phone."
             }
             ParentCommandType.OTA_UPDATE -> {
+                logEvent(dao, nowUtcMs, cmd.ruleId, "OTA_REQUESTED", "Remote OTA signal received (ver=${cmd.valueMinutes})")
                 "OTA update signal acknowledged."
             }
         }

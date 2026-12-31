@@ -15,7 +15,9 @@ data class RuleLockInput(
     val hasActivePass: Boolean,
     val studySprintActive: Boolean,
     val cooldownActive: Boolean,
-    val scheduledLock: Boolean
+    val scheduledLock: Boolean,
+    /** A parent asked for a lock now. It wins over a pass, the schedule and any budget left. */
+    val lockNow: Boolean = false
 )
 
 /** The set of packages that should be locked, each with the rule that locks it. */
@@ -26,6 +28,7 @@ data class DesiredLockState(val ruleByPackage: Map<String, String> = emptyMap())
 /** Decides lock state from policy only, so it is the same on the launcher as inside the locked app. */
 object LockStateEngine {
     fun isRuleLocked(input: RuleLockInput): Boolean {
+        if (input.lockNow) return true
         if (input.hasActivePass && !input.studySprintActive) return false
         if (input.studySprintActive || input.scheduledLock || input.cooldownActive) return true
         if (input.usedMs < input.effectiveBudgetMs) return false

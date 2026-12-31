@@ -64,6 +64,7 @@ object ReinstallGuard {
         nowUtcMs: Long = System.currentTimeMillis(),
         extraBudgetByRuleMs: Map<String, Long> = emptyMap(),
         scheduledLocked: Boolean = false,
+        lockNowRuleIds: Set<String> = emptySet(),
         cycleKeyProvider: suspend (ruleId: String) -> String
     ): ReinstallDecision {
         val members = dao.getMembersByPackage(identity.packageName, identity.userSerial)
@@ -81,6 +82,10 @@ object ReinstallGuard {
             }
             val rule = dao.getRule(member.ruleId) ?: continue
             if (!rule.enabled) continue
+            if (rule.ruleId in lockNowRuleIds) {
+                matchingRuleIds += rule.ruleId
+                continue
+            }
             val ruleTimers = activeTimers.filter { it.ruleId == rule.ruleId }
             val hasPass = ruleTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             if (hasPass) continue
@@ -106,6 +111,7 @@ object ReinstallGuard {
         nowUtcMs: Long = System.currentTimeMillis(),
         extraBudgetByRuleMs: Map<String, Long> = emptyMap(),
         scheduledLocked: Boolean = false,
+        lockNowRuleIds: Set<String> = emptySet(),
         elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
         cycleKeyProvider: suspend (String) -> String
     ): ReinstallDecision {
@@ -115,6 +121,7 @@ object ReinstallGuard {
             nowUtcMs = nowUtcMs,
             extraBudgetByRuleMs = extraBudgetByRuleMs,
             scheduledLocked = scheduledLocked,
+            lockNowRuleIds = lockNowRuleIds,
             cycleKeyProvider = cycleKeyProvider
         )
         if (decision.shouldRelock) {

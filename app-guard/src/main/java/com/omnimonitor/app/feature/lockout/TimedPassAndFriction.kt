@@ -3,6 +3,7 @@ package com.omnimonitor.app.feature.lockout
 import com.omnimonitor.app.core.database.entity.LockTimerEntity
 
 object TimedPassAndFriction {
+    val PASS_MINUTES = 1..240
     const val BREAK_GLASS_DURATION_MS = 86_400_000L // 24 hours
     const val ASYMMETRIC_HOLD_REQUIRED_MS = 10_000L
     const val REQUIRED_LOOSENING_PHRASE = "I CHOOSE TO LOOSEN THIS RULE"
@@ -17,7 +18,7 @@ object TimedPassAndFriction {
         bootId: String,
         nowElapsedMs: Long = safeElapsed()
     ): LockTimerEntity {
-        val boundedMs = durationMinutes.coerceIn(5, 120) * 60_000L
+        val boundedMs = durationMinutes.coerceIn(PASS_MINUTES) * 60_000L
         return LockTimerEntity(
             timerKey = "$ruleId:PASS:$nowUtcMs",
             ruleId = ruleId,
