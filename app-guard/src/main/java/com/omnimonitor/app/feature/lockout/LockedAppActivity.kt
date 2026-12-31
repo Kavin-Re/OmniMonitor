@@ -81,6 +81,7 @@ import kotlinx.coroutines.withContext
  * Protected with FLAG_SECURE so TOTP inputs and recovery codes cannot be captured by screenshots.
  */
 class LockedAppActivity : ComponentActivity() {
+    private var intentState by mutableStateOf<Intent?>(null)
     private var ruleIdState by mutableStateOf(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
     private var pkgNameState by mutableStateOf("unknown")
     private var reasonState by mutableStateOf("Daily time budget reached")
@@ -90,6 +91,7 @@ class LockedAppActivity : ComponentActivity() {
     private var sharedZeroBudgetState by mutableStateOf(false)
 
     private fun applyIntentExtras(intent: Intent?) {
+        intentState = intent
         ruleIdState = intent?.getStringExtra(EXTRA_RULE_ID) ?: GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID
         pkgNameState = intent?.getStringExtra(EXTRA_PACKAGE_NAME) ?: "unknown"
         reasonState = intent?.getStringExtra(EXTRA_REASON) ?: "Daily time budget reached"
@@ -152,7 +154,7 @@ class LockedAppActivity : ComponentActivity() {
                 var showPassScanner by remember { mutableStateOf(false) }
                 var askQrToken by remember { mutableStateOf<String?>(null) }
                 var askMinutes by remember { mutableIntStateOf(15) }
-                var countdownSec by remember { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
+                var countdownSec by remember(intentState) { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
                 val sem = LocalOmniSemanticColors.current
 
                 val context = LocalContext.current
@@ -174,7 +176,7 @@ class LockedAppActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(isMindfulPause) {
+                LaunchedEffect(intentState) {
                     while (countdownSec > 0) {
                         delay(1_000L)
                         countdownSec--

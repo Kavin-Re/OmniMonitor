@@ -3,6 +3,8 @@ package com.omnimonitor.app.feature.lockout
 import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
+import android.app.usage.UsageEvents.Event
+import android.app.usage.UsageStatsManager
 import android.content.Intent
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
@@ -60,6 +62,7 @@ class RuleRuntimeTest {
     fun tearDown() {
         UrlBarGamingWatcher.interactiveWindowPackages = emptySet()
         GameLockoutCoordinator.resetReconcilerForTest()
+        GameLockoutCoordinator.setMindfulPauseEnabled(context, false)
         SharedAppSessionManager.endAdultSession(null)
         PrivilegedShellExecutor.testExecutor = null
         BlockerLauncher.starter = originalStarter
@@ -164,5 +167,38 @@ class RuleRuntimeTest {
         setBoot(2)
         assertNull(SharedAppSessionManager.getActiveAdultSession(context))
         assertTrue(SharedAppSessionManager.isSharedModeActive(context))
+    }
+
+    private var nextEventMs = System.currentTimeMillis() - 1_000L
+
+    private suspend fun open(pkg: String) {
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        shadowOf(context.getSystemService(UsageStatsManager::class.java))
+            .addEvent(pkg, nextEventMs, Event.ACTIVITY_RESUMED)
+        nextEventMs += 10
+        GameLockoutCoordinator.tickEnforcement(context)
+    }
+
+    @Test
+    fun mindfulPauseIsShownOncePerOpening() = runBlocking {
+        GameLockoutCoordinator.setMindfulPauseEnabled(context, true)
+        open("com.example.launcher")
+        assertTrue(launched.isEmpty())
+        open("game.a")
+        assertEquals(1, launched.size)
+        assertEquals("game.a", launched[0].getStringExtra(LockedAppActivity.EXTRA_PACKAGE_NAME))
+        assertTrue(launched[0].getBooleanExtra(LockedAppActivity.EXTRA_MINDFUL_PAUSE, false))
+        open(context.packageName)
+        open("game.a")
+        assertEquals(1, launched.size)
+        open("com.example.launcher")
+        open("game.a")
+        assertEquals(2, launched.size)
+    }
+
+    @Test
+    fun noMindfulPauseWhenTheSwitchIsOff() = runBlocking {
+        open("game.a")
+        assertTrue(launched.isEmpty())
     }
 }

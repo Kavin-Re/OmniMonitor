@@ -97,6 +97,9 @@ object GameLockoutCoordinator {
     @Volatile
     private var lastObservedForegroundPkg: String? = null
 
+    /** The app opened last, not counting our own screens, so leaving the mindful pause is not a new opening. */
+    private var openedPkg: String? = null
+
     @Volatile
     var sleepSchedule: LockScheduleWindow = LockScheduleWindow(
         id = "sleep",
@@ -948,7 +951,29 @@ object GameLockoutCoordinator {
                 isTwoPhone = ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED
             )
         } ?: cancelLiveCountdownNotification(context)
-        publishAndReconcile(context, dao, LockStateEngine.computeDesired(policyInputs, rulesLockedThisTick, enforcedThisTick))
+        val desired = LockStateEngine.computeDesired(policyInputs, rulesLockedThisTick, enforcedThisTick)
+        publishAndReconcile(context, dao, desired)
+
+        if (foregroundPkg == null || foregroundPkg == context.packageName || foregroundPkg == openedPkg) return
+        openedPkg = foregroundPkg
+        val limited = policyInputs.any { foregroundPkg in it.members && foregroundPkg !in it.exemptMembers }
+        if (mindfulPauseEnabled && !drillModeEnabled && limited && canShowChooser &&
+            foregroundPkg !in desired.packages && isInteractive && !isKeyguardLocked && !isCallActive(context, foregroundPkg)
+        ) {
+            showMindfulPause(context, foregroundPkg)
+        }
+    }
+
+    private fun showMindfulPause(context: Context, packageName: String) {
+        BlockerLauncher.launch(
+            context,
+            Intent(context, LockedAppActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, packageName)
+                putExtra(LockedAppActivity.EXTRA_REASON, "Take a 10-second breath")
+                putExtra(LockedAppActivity.EXTRA_MINDFUL_PAUSE, true)
+            }
+        )
     }
 
     /** Publishes the desired state to the watchers, then undoes every lock that state no longer asks for. */
@@ -983,6 +1008,7 @@ object GameLockoutCoordinator {
         reconciler = null
         lastTickElapsedMs = 0L
         foregroundCursor = ForegroundEventCursor()
+        openedPkg = null
     }
 
     /** Returns how many suspensions and picture-in-picture changes were undone. */
