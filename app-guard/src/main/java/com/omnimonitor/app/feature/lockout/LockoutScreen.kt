@@ -401,13 +401,13 @@ fun LockoutRoute(
         )
     }
 
-    LazyColumn(
+    Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Game Lockout & Focus", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             val subtitle = when (effectiveRole) {
                 DeviceRole.CHILD_MANAGED -> "PERSONAL SPACE • Protected by Focus Guard"
@@ -421,14 +421,19 @@ fun LockoutRoute(
             )
         }
 
-        // Pill Tab Bar
-        item {
-            SegmentedPillTabs(
-                tabs = tabs,
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it }
-            )
-        }
+        // Pinned Pill Tab Bar so switching tabs works regardless of scroll position
+        SegmentedPillTabs(
+            tabs = tabs,
+            selectedIndex = selectedTab,
+            onSelect = { selectedTab = it }
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
 
         if (statusMessage != null) {
             item {
@@ -2209,6 +2214,7 @@ fun LockoutRoute(
                 }
             }
         }
+    }
     }
 }
 
