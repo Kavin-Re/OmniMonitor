@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.SensorManager
 import android.net.ConnectivityManager
-import android.os.BatteryManager
 import android.os.Process
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.shizuku.ShizukuBridge
@@ -36,13 +35,12 @@ object ApiCapabilityChecker {
         )
 
         // 4. Battery Current (uA)
-        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        val currentUa = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        val currentUa = com.omnimonitor.app.telemetry.battery.BatteryTelemetry(context).sample().currentMicroAmps
         items += ApiDiagnosticItem(
             name = "Battery Current (uA)",
             category = "Battery",
-            state = if (currentUa != Int.MIN_VALUE) CapabilityState.AVAILABLE else CapabilityState.RESTRICTED,
-            detail = if (currentUa != Int.MIN_VALUE) "Live reading: $currentUa uA" else "Hardware current property unsupported"
+            state = if (currentUa != null) CapabilityState.AVAILABLE else CapabilityState.RESTRICTED,
+            detail = if (currentUa != null) "Live reading: $currentUa uA" else "Hardware current property unsupported"
         )
 
         // 5. CPU Standard Mode
