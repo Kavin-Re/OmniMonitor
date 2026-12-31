@@ -239,9 +239,13 @@ class MainAppFixesTest {
         watch.value = true
         settle()
         assertEquals(1, watchers())
+        // The status callback alone does not switch a real receiver on.
+        fun gpsRequests() = shadowOf(locations).getLocationRequests(android.location.LocationManager.GPS_PROVIDER).size
+        assertEquals(1, gpsRequests())
         watch.value = false
         settle()
         assertEquals(0, watchers())
+        assertEquals(0, gpsRequests())
         job.cancel()
     }
 

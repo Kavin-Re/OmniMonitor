@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.GnssStatus
+import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
@@ -124,11 +126,19 @@ class GnssTelemetry(private val context: Context) {
                 trySend(list)
             }
         }
+        // The status callback alone does not switch the receiver on: without a request it stays silent on a real phone.
+        val keepReceiverOn = object : LocationListener {
+            override fun onLocationChanged(location: Location) {}
+            override fun onProviderDisabled(provider: String) { trySend(emptyList()) }
+            override fun onProviderEnabled(provider: String) {}
+        }
         try {
             lm.registerGnssStatusCallback(callback, Handler(Looper.getMainLooper()))
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, keepReceiverOn, Looper.getMainLooper())
         } catch (_: Exception) {
         }
         awaitClose {
+            runCatching { lm.removeUpdates(keepReceiverOn) }
             try {
                 lm.unregisterGnssStatusCallback(callback)
             } catch (_: Exception) {

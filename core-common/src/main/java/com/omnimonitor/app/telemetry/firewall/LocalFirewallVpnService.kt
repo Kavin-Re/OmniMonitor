@@ -164,6 +164,8 @@ class LocalFirewallVpnService : VpnService() {
     private fun newBuilder(plan: TunnelPlan): Builder? {
         val builder = Builder()
             .setSession("OmniMonitor Firewall")
+            // Otherwise Android calls every network metered while the VPN is up, and holds back updates and backups on Wi-Fi.
+            .setMetered(false)
             .addAddress("10.0.0.2", 32)
             .addAddress("fd00:1::2", 128)
         when (plan) {
