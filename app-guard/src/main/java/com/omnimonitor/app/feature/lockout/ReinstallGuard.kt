@@ -166,7 +166,9 @@ class PackageChangeReceiver : BroadcastReceiver() {
                 }
                 if (decision.shouldRelock) {
                     if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
-                        DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(pkg), true)
+                        LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
+                            context, dao, decision.matchingRuleIds.first(), pkg, userSerial, nowUtc
+                        )
                     } else if (PrivilegedShellExecutor.isAvailable()) {
                         LockoutEnforcer.suspendPackageWithJournal(
                             context = context,

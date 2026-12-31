@@ -55,17 +55,23 @@ object LockoutEnforcer {
             false
         }
 
-        dao.upsertSuspension(
-            LockSuspensionEntity(
-                packageName = packageName,
-                userSerial = userSerial,
-                ruleId = ruleId,
-                suspendedAtUtc = nowUtc,
-                priorFlagSuspended = priorSuspended,
-                restoredAtUtc = null,
-                status = if (verifiedSuspended) "SUSPENDED" else "FAILED"
+        // An active row describes a suspension that is still in place. Keep it: a later attempt would record
+        // our own suspension as the prior state, or replace the row with FAILED and forget to undo it.
+        val alreadyJournaled = dao.getActiveSuspensions()
+            .any { it.packageName == packageName && it.userSerial == userSerial }
+        if (!alreadyJournaled) {
+            dao.upsertSuspension(
+                LockSuspensionEntity(
+                    packageName = packageName,
+                    userSerial = userSerial,
+                    ruleId = ruleId,
+                    suspendedAtUtc = nowUtc,
+                    priorFlagSuspended = priorSuspended,
+                    restoredAtUtc = null,
+                    status = if (verifiedSuspended) "SUSPENDED" else "FAILED"
+                )
             )
-        )
+        }
         dao.insertLockEvent(
             LockEventEntity(
                 timestampUtc = nowUtc,
@@ -80,6 +86,36 @@ object LockoutEnforcer {
             )
         )
         return verifiedSuspended
+    }
+
+    /** Suspends through Device Owner and journals it, so the reconciler can release it later. */
+    suspend fun suspendAsDeviceOwnerWithJournal(
+        context: Context,
+        dao: LockDao,
+        ruleId: String,
+        packageName: String,
+        userSerial: Int,
+        nowUtc: Long
+    ): Boolean {
+        val failed = DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(packageName), true)
+        // Protected packages are skipped by the enforcer, so an empty failure list alone does not mean "suspended".
+        if (failed.isNotEmpty() || ProtectedPackageGuard.checkPackage(context, packageName).isProtected) return false
+        val alreadyJournaled = dao.getActiveSuspensions()
+            .any { it.packageName == packageName && it.userSerial == userSerial }
+        if (!alreadyJournaled) {
+            dao.upsertSuspension(
+                LockSuspensionEntity(
+                    packageName = packageName,
+                    userSerial = userSerial,
+                    ruleId = ruleId,
+                    suspendedAtUtc = nowUtc,
+                    priorFlagSuspended = false,
+                    restoredAtUtc = null,
+                    status = "SUSPENDED"
+                )
+            )
+        }
+        return true
     }
 
     suspend fun unsuspendPackageWithJournal(
@@ -146,16 +182,20 @@ object LockoutEnforcer {
     ): Boolean {
         if (uid < 0 || !SAFE_PKG.matches(packageName)) return false
         val nowUtc = System.currentTimeMillis()
-        dao.upsertPipJournal(
-            PipAppOpJournalEntity(
-                packageName = packageName,
-                uid = uid,
-                priorMode = priorMode,
-                changedAtUtc = nowUtc,
-                restoredAtUtc = null,
-                active = true
+        // On a repeated lock the current mode is already our own IGNORE, so the first journaled mode wins.
+        val alreadyJournaled = dao.getActivePipJournals().any { it.packageName == packageName && it.uid == uid }
+        if (!alreadyJournaled) {
+            dao.upsertPipJournal(
+                PipAppOpJournalEntity(
+                    packageName = packageName,
+                    uid = uid,
+                    priorMode = priorMode,
+                    changedAtUtc = nowUtc,
+                    restoredAtUtc = null,
+                    active = true
+                )
             )
-        )
+        }
         val (exit, _) = executor.run("cmd appops set --uid $uid PICTURE_IN_PICTURE ignore")
         return exit == 0
     }
@@ -163,10 +203,16 @@ object LockoutEnforcer {
     suspend fun restoreAllPipJournals(
         dao: LockDao,
         executor: ShellCommandExecutor
+    ): Int = restorePipJournals(dao, executor) { true }
+
+    suspend fun restorePipJournals(
+        dao: LockDao,
+        executor: ShellCommandExecutor,
+        shouldRestore: (String) -> Boolean
     ): Int {
         var restored = 0
         val nowUtc = System.currentTimeMillis()
-        for (entry in dao.getActivePipJournals()) {
+        for (entry in dao.getActivePipJournals().filter { shouldRestore(it.packageName) }) {
             val modeStr = when (entry.priorMode) {
                 0 -> "allow"
                 1 -> "ignore"

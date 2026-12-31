@@ -63,6 +63,11 @@ object GameLockoutCoordinator {
     @Volatile
     var currentlyLockedPackages: Set<String> = emptySet()
 
+    /** The rule that locks each package in [currentlyLockedPackages], so a pass is granted for the right rule. */
+    @Volatile
+    var lockedRuleByPackage: Map<String, String> = emptyMap()
+        private set
+
     @Volatile
     private var lastTickElapsedMs: Long = 0L
 
@@ -573,7 +578,7 @@ object GameLockoutCoordinator {
         val enabledRules = dao.getEnabledRules()
         if (enabledRules.isEmpty()) {
             _liveBanner.value = null
-            NotificationSnoozeRegistry.snoozedPackages = emptySet()
+            publishAndReconcile(context, dao, DesiredLockState())
             return
         }
 
@@ -618,8 +623,12 @@ object GameLockoutCoordinator {
             nowElapsedMs = nowElapsed,
             activeWebTarget = activeWebGameTag
         )
-        val snoozedSet = mutableSetOf<String>()
-        val lockedNowSet = mutableSetOf<String>()
+        val policyInputs = mutableListOf<RuleLockInput>()
+        val rulesLockedThisTick = mutableSetOf<String>()
+        val enforcedThisTick = mutableMapOf<String, String>()
+        val canShowChooser = Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isServiceEnabled(context)
+        val adultSessionTarget = SharedAppSessionManager.getActiveAdultSession(context, nowElapsed)
+            ?.let { SharedAppSessionManager.canonicalTargetKey(it.targetKey) }
 
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
@@ -644,7 +653,7 @@ object GameLockoutCoordinator {
             val validTimers = activeTimers.filter { it.timerKey !in expiredKeys }
             val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             val studySprintActive = validTimers.any { it.timerType == "STUDY_SPRINT" }
-            if (hasActivePass && !studySprintActive) continue
+            if (hasActivePass && !studySprintActive) continue // Not locked: left out of policyInputs.
 
             val cooldownActive = validTimers.any { it.timerType == "COOLDOWN" }
             val gapSinceActive = if (lastGameActiveElapsedMs > 0L) (nowElapsed - lastGameActiveElapsedMs) else 0L
@@ -665,6 +674,24 @@ object GameLockoutCoordinator {
                 studySprintActive
             val remainingMsForShared = (effectiveBudgetMs - (currentUsage?.usedMs ?: 0L)).coerceAtLeast(0L)
             val sharedModeActive = SharedAppSessionManager.isSharedModeActive(context)
+            policyInputs += RuleLockInput(
+                ruleId = rule.ruleId,
+                members = members,
+                exemptMembers = members.filterTo(mutableSetOf()) { pkg ->
+                    isCountOnlyTarget(context, pkg) ||
+                        // Shared apps are handled by the chooser, which offers an Adult Session even at 0m.
+                        (sharedModeActive && SharedAppSessionManager.isSharedTarget(pkg) &&
+                            (SharedAppSessionManager.canonicalTargetKey(pkg) == adultSessionTarget ||
+                                (canShowChooser && !cooldownActive)))
+                },
+                usedMs = currentUsage?.usedMs ?: 0L,
+                effectiveBudgetMs = effectiveBudgetMs,
+                saveGraceUsed = currentUsage?.saveGraceUsed ?: false,
+                hasActivePass = hasActivePass,
+                studySprintActive = studySprintActive,
+                cooldownActive = cooldownActive,
+                scheduledLock = isScheduledLock
+            )
             var effectiveVisiblePackages = visiblePackages
             // Handle per-device Count-Only targets (e.g. YouTube tracked in SessionTimeline without closing/locking).
             val countOnlyActive = effectiveVisiblePackages.filter { pkg ->
@@ -874,13 +901,13 @@ object GameLockoutCoordinator {
                 (isScheduledLock && tickResult.triggeringPackage != null) ||
                 launchBurstTriggered
             if (isLocked) {
-                snoozedSet += members
-                lockedNowSet += members
+                rulesLockedThisTick += rule.ruleId
                 val targetPkg = tickResult.triggeringPackage ?: foregroundPkg
                 if (!drillModeEnabled && targetPkg != null) {
                     val customReason = if (isSleepNow) {
                         "${sleepSchedule.name} — resumes at ${formatMinuteOfDay(sleepSchedule.endMinuteOfDay)}"
                     } else null
+                    enforcedThisTick[targetPkg] = rule.ruleId
                     enforceLockOnPackage(context, rule.ruleId, targetPkg, nowUtc, customReason)
                 }
             }
@@ -890,8 +917,64 @@ object GameLockoutCoordinator {
             .putLong("continuous_session_ms", continuousSessionMs)
             .putLong("last_game_active_elapsed_ms", lastGameActiveElapsedMs)
             .apply()
-        NotificationSnoozeRegistry.snoozedPackages = snoozedSet
-        currentlyLockedPackages = lockedNowSet
+        publishAndReconcile(context, dao, LockStateEngine.computeDesired(policyInputs, rulesLockedThisTick, enforcedThisTick))
+    }
+
+    /** Publishes the desired state to the watchers, then undoes every lock that state no longer asks for. */
+    private suspend fun publishAndReconcile(context: Context, dao: LockDao, desired: DesiredLockState) {
+        NotificationSnoozeRegistry.snoozedPackages = desired.packages
+        lockedRuleByPackage = desired.ruleByPackage
+        currentlyLockedPackages = desired.packages
+        // Practice mode shows what would be locked but must not leave anything suspended.
+        reconcileSuspensions(context, dao, if (drillModeEnabled) emptySet() else desired.packages)
+    }
+
+    private var reconciler: SuspensionReconciler? = null
+
+    private fun reconcilerFor(context: Context, dao: LockDao): SuspensionReconciler =
+        reconciler ?: context.applicationContext.let { app ->
+            SuspensionReconciler(
+                releaser = PlatformSuspensionReleaser(app, dao),
+                isInstalled = { pkg ->
+                    try {
+                        app.packageManager.getApplicationInfo(pkg, 0)
+                        true
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        false
+                    }
+                }
+            ).also { reconciler = it }
+        }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun resetReconcilerForTest() {
+        reconciler = null
+        lastTickElapsedMs = 0L
+    }
+
+    /** Returns how many suspensions and picture-in-picture changes were undone. */
+    private suspend fun reconcileSuspensions(
+        context: Context,
+        dao: LockDao,
+        desiredLocked: Set<String>,
+        ignoreBackoff: Boolean = false
+    ): Int {
+        val worker = reconcilerFor(context, dao)
+        val released = worker.reconcile(
+            dao = dao,
+            desiredLocked = desiredLocked,
+            nowUtc = System.currentTimeMillis(),
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            ignoreBackoff = ignoreBackoff
+        )
+        return released.size + worker.restorePip(
+            dao = dao,
+            desiredLocked = desiredLocked,
+            executor = PrivilegedShellExecutor,
+            executorAvailable = PrivilegedShellExecutor::isAvailable,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            ignoreBackoff = ignoreBackoff
+        )
     }
 
     private suspend fun enforceLockOnPackage(
@@ -924,21 +1007,10 @@ object GameLockoutCoordinator {
 
         val enforcementDetail: String
         if (!isWebGame && DeviceOwnerEnforcer.isDeviceOwner(context)) {
-            val failed = DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(packageName), true)
-            if (failed.isEmpty()) {
-                dao.upsertSuspension(
-                    com.omnimonitor.app.core.database.entity.LockSuspensionEntity(
-                        packageName = packageName,
-                        userSerial = userSerial,
-                        ruleId = ruleId,
-                        suspendedAtUtc = nowUtc,
-                        priorFlagSuspended = false,
-                        restoredAtUtc = null,
-                        status = "SUSPENDED"
-                    )
-                )
-            }
-            enforcementDetail = if (failed.isEmpty()) "T2_DEVICE_OWNER_SUSPEND" else "T2_DEVICE_OWNER_FAILED"
+            val suspended = LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
+                context, dao, ruleId, packageName, userSerial, nowUtc
+            )
+            enforcementDetail = if (suspended) "T2_DEVICE_OWNER_SUSPEND" else "T2_DEVICE_OWNER_FAILED"
         } else if (!isWebGame && PrivilegedShellExecutor.isAvailable()) {
             LockoutEnforcer.suspendPackageWithJournal(
                 context = context,
@@ -1001,23 +1073,10 @@ object GameLockoutCoordinator {
 
     suspend fun releaseAllLocks(context: Context): Int {
         val dao = AppDatabase.getInstance(context).lockDao()
-        var released = 0
-        for (susp in dao.getActiveSuspensions()) {
-            if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
-                DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(susp.packageName), false)
-                dao.markSuspensionRestored(susp.packageName, susp.userSerial, System.currentTimeMillis())
-                released++
-            } else if (PrivilegedShellExecutor.isAvailable()) {
-                if (LockoutEnforcer.unsuspendPackageWithJournal(dao, susp.packageName, susp.userSerial, "runtime", PrivilegedShellExecutor)) {
-                    released++
-                }
-            } else {
-                dao.markSuspensionRestored(susp.packageName, susp.userSerial, System.currentTimeMillis())
-                released++
-            }
-        }
-        released += LockoutEnforcer.restoreAllPipJournals(dao, PrivilegedShellExecutor)
+        // Rows that cannot be released now stay active, and the next tick retries them.
+        val released = reconcileSuspensions(context, dao, desiredLocked = emptySet(), ignoreBackoff = true)
         NotificationSnoozeRegistry.snoozedPackages = emptySet()
+        lockedRuleByPackage = emptyMap()
         currentlyLockedPackages = emptySet()
         _liveBanner.value = null
         dao.insertLockEvent(
@@ -1172,7 +1231,9 @@ object GameLockoutCoordinator {
             }
             if (decision.shouldRelock) {
                 if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
-                    DeviceOwnerEnforcer.suspendPackagesNative(context, listOf(pkg), true)
+                    LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
+                        context, dao, decision.matchingRuleIds.first(), pkg, userSerial, nowUtc
+                    )
                 } else if (PrivilegedShellExecutor.isAvailable()) {
                     LockoutEnforcer.suspendPackageWithJournal(
                         context, dao, decision.matchingRuleIds.first(), pkg, userSerial, "sync", PrivilegedShellExecutor

@@ -92,8 +92,13 @@ object RootShellExecutor : ShellCommandExecutor {
  * Unified T2 executor: prefers Root (`su`) when available, else falls back to Shizuku.
  */
 object PrivilegedShellExecutor : ShellCommandExecutor {
+    /** Replaces root and Shizuku in tests. Always null in the app. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var testExecutor: ShellCommandExecutor? = null
+
     fun isAvailable(): Boolean =
-        RootShellExecutor.isRootAvailable() || ShizukuShellExecutor.isShizukuAvailable()
+        testExecutor != null || RootShellExecutor.isRootAvailable() || ShizukuShellExecutor.isShizukuAvailable()
 
     fun modeLabel(): String = when {
         RootShellExecutor.isRootAvailable() -> "Root T2 (su)"
@@ -102,6 +107,7 @@ object PrivilegedShellExecutor : ShellCommandExecutor {
     }
 
     override fun run(command: String): Pair<Int, String> {
+        testExecutor?.let { return it.run(command) }
         return if (RootShellExecutor.isRootAvailable()) {
             RootShellExecutor.run(command)
         } else {

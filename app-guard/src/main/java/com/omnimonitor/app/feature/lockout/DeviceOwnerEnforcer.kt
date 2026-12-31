@@ -112,7 +112,10 @@ object DeviceOwnerEnforcer {
         if (!isDeviceOwner(context) || packages.isEmpty()) return packages
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return packages
         val admin = ComponentName(context, OmniDeviceAdminReceiver::class.java)
-        val safePkgs = packages.filter { !ProtectedPackageGuard.checkPackage(context, it).isProtected }
+        // Releasing is always allowed: an app that became protected after it was suspended must not stay suspended.
+        val safePkgs = if (suspended) {
+            packages.filter { !ProtectedPackageGuard.checkPackage(context, it).isProtected }
+        } else packages
         if (safePkgs.isEmpty()) return emptyList()
         return runCatching {
             dpm.setPackagesSuspended(admin, safePkgs.toTypedArray(), suspended).toList()
