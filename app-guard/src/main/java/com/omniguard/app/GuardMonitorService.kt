@@ -17,7 +17,6 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.feature.lockout.AccessibilityKeeper
-import com.omnimonitor.app.feature.lockout.BleP2pSyncManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.OwnerWindow
 import com.omnimonitor.app.feature.lockout.PackageChangeReceiver
@@ -54,6 +53,7 @@ class GuardMonitorService : Service() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
+                    GameLockoutCoordinator.onScreenOff()
                     SharedAppSessionManager.onScreenOff(applicationContext)
                     OwnerWindow.close()
                 }
@@ -131,11 +131,8 @@ class GuardMonitorService : Service() {
                 }
             }
             ACTION_FLUSH_P2P -> {
-                serviceScope.launch {
-                    WifiP2pSyncManager.triggerImmediateFlush(applicationContext)
-                    runCatching { BleP2pSyncManager(applicationContext).startSyncSession(lowLatency = true) }
-                    GameLockoutCoordinator.tickEnforcement(applicationContext)
-                }
+                serviceScope.launch { WifiP2pSyncManager.flushNow(applicationContext) }
+                serviceScope.launch { GameLockoutCoordinator.tickEnforcement(applicationContext) }
             }
         }
         wake()
@@ -144,10 +141,10 @@ class GuardMonitorService : Service() {
 
     private fun startLoop() {
         if (tickJob?.isActive != true) {
-            wasAccessibilityEnabled = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isServiceEnabled(applicationContext)
+            wasAccessibilityEnabled = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isWorking(applicationContext)
             tickJob = serviceScope.launch {
                 while (isActive) {
-                    val a11yNow = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isServiceEnabled(applicationContext)
+                    val a11yNow = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isWorking(applicationContext)
                     val turnedOnAgain = AccessibilityKeeper.restoreIfStopped(applicationContext)
                     if (wasAccessibilityEnabled && !a11yNow && !turnedOnAgain &&
                         (com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext) ==

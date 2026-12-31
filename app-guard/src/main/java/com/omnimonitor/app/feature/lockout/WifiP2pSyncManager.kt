@@ -8,6 +8,9 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.omnimonitor.app.core.database.AppDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -145,7 +148,7 @@ class WifiP2pSyncManager(private val context: Context) {
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
     private var isResolving = false
     private val resolveTimeoutHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val activeInfoCallbacks = mutableListOf<Any>()
+    private val activeInfoCallbacks = java.util.concurrent.CopyOnWriteArrayList<Any>()
 
     private val running = AtomicBoolean(false)
     private var serverSocket: SSLServerSocket? = null
@@ -195,7 +198,7 @@ class WifiP2pSyncManager(private val context: Context) {
         executor.execute {
             while (running.get() && !server.isClosed) {
                 val client = runCatching { server.accept() as SSLSocket }.getOrNull() ?: continue
-                executor.execute { handleIncomingPeer(client, pairId, onState, onStatusUpdated) }
+                runInSession { handleIncomingPeer(client, pairId, onState, onStatusUpdated) }
             }
         }
 
@@ -205,8 +208,11 @@ class WifiP2pSyncManager(private val context: Context) {
                 setReferenceCounted(false)
                 acquire()
             }
+            // Known before Android confirms it, because this phone may find itself first.
+            val ownName = "Omni-$pairId-${(System.currentTimeMillis() % 10_000)}"
+            registeredServiceName = ownName
             val regInfo = NsdServiceInfo().apply {
-                serviceName = "Omni-$pairId-${(System.currentTimeMillis() % 10_000)}"
+                serviceName = ownName
                 serviceType = SERVICE_TYPE
                 port = localPort
                 setAttribute("pairId", pairId)
@@ -229,7 +235,7 @@ class WifiP2pSyncManager(private val context: Context) {
 
                 override fun onServiceFound(service: NsdServiceInfo) {
                     if (!service.serviceType.contains("_omnimonitor")) return
-                    if (service.serviceName == registeredServiceName) return
+                    if (service.serviceName == ownName || service.serviceName == registeredServiceName) return
                     resolvePeer(nsdMgr, service, pairId, onState, onStatusUpdated)
                 }
 
@@ -260,9 +266,11 @@ class WifiP2pSyncManager(private val context: Context) {
             val cb = object : NsdManager.ServiceInfoCallback {
                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
                 override fun onServiceUpdated(info: NsdServiceInfo) {
-                    val host = info.hostAddresses.firstOrNull() ?: return
+                    // A link-local IPv6 address may come without the interface it belongs to.
+                    val host = info.hostAddresses.firstOrNull { it is java.net.Inet4Address } ?: info.hostAddresses.firstOrNull() ?: return
                     val peerPair = info.attributes["pairId"]?.let { String(it, Charsets.UTF_8) }
                     if (peerPair == null || peerPair == localPairId) {
+                        if (!activeInfoCallbacks.remove(this)) return // Android reports each change of the service.
                         runCatching { nsdMgr.unregisterServiceInfoCallback(this) }
                         connectAndSync(host, info.port, localPairId, onState, onStatusUpdated)
                     }
@@ -271,7 +279,7 @@ class WifiP2pSyncManager(private val context: Context) {
                 override fun onServiceInfoCallbackUnregistered() {}
             }
             activeInfoCallbacks.add(cb)
-            nsdMgr.registerServiceInfoCallback(service, executor, cb)
+            runCatching { nsdMgr.registerServiceInfoCallback(service, NSD_CALLBACKS, cb) }
         } else {
             synchronized(resolveQueue) {
                 resolveQueue.addLast(service)
@@ -332,7 +340,7 @@ class WifiP2pSyncManager(private val context: Context) {
         onState: (P2pSyncState, String) -> Unit,
         onStatusUpdated: (String) -> Unit
     ) {
-        executor.execute {
+        runInSession {
             runCatching {
                 val expectedFp = ParentCommandEngine.getPeerCertFingerprint(context)
                 val sslCtx = if (!expectedFp.isNullOrBlank()) {
@@ -382,6 +390,14 @@ class WifiP2pSyncManager(private val context: Context) {
                     if (otherKey) "The other phone has a new sync key. Pair again to sync over Wi-Fi." else "Offline QR ready"
                 )
             }
+        }
+    }
+
+    /** Android may still report a phone while the session ends. Then there is nothing left to run it on. */
+    private fun runInSession(work: () -> Unit) {
+        try {
+            executor.execute(work)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
         }
     }
 
@@ -491,6 +507,43 @@ class WifiP2pSyncManager(private val context: Context) {
         /** The first key only allowed SHA-256, but the TLS library hashes by itself and asks for a plain signature. */
         private const val TLS_KEY_ALIAS = "omni_p2p_tls_ec_v2"
 
+        /**
+         * NsdManager reports the end of a callback on this executor after the session is over. An executor that is shut
+         * down by then throws on Android's own thread, which ends the whole app.
+         */
+        internal val NSD_CALLBACKS: java.util.concurrent.Executor = Executors.newSingleThreadExecutor { work ->
+            Thread(work, "omni-nsd").apply { isDaemon = true }
+        }
+
+        private const val FLUSH_MS = 12_000L
+        private val flushRequested = AtomicBoolean(false)
+        private val flushing = kotlinx.coroutines.sync.Mutex()
+
+        @androidx.annotation.VisibleForTesting
+        internal var flushSession: suspend (Context) -> Unit = { app ->
+            val wifi = WifiP2pSyncManager(app)
+            runCatching { BleP2pSyncManager(app).startSyncSession(lowLatency = true) }
+            try {
+                wifi.startSyncSession(onState = { _, _ -> })
+                kotlinx.coroutines.delay(FLUSH_MS)
+            } finally {
+                wifi.stopDiscovery()
+            }
+        }
+
+        /** Syncs over Wi-Fi and Bluetooth now. A request during a sync leads to one more round, not to a second sync beside it. */
+        suspend fun flushNow(context: Context) {
+            flushRequested.set(true)
+            if (!flushing.tryLock()) return
+            try {
+                while (flushRequested.getAndSet(false)) runCatching { flushSession(context.applicationContext) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            } finally {
+                flushing.unlock()
+            }
+        }
+
+        /** Asks the monitor service to call [flushNow], because it may run in the background. */
         fun triggerImmediateFlush(context: Context) {
             val appCtx = context.applicationContext
             runCatching {
@@ -503,14 +556,7 @@ class WifiP2pSyncManager(private val context: Context) {
                     appCtx.startService(svc)
                 }
             }.onFailure {
-                Thread {
-                    runCatching {
-                        val mgr = WifiP2pSyncManager(appCtx)
-                        mgr.startSyncSession(onState = { _, _ -> })
-                        Thread.sleep(8_000L)
-                        mgr.stopDiscovery()
-                    }
-                }.start()
+                CoroutineScope(Dispatchers.IO).launch { flushNow(appCtx) }
             }
         }
 

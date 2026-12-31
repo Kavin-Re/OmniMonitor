@@ -14,7 +14,6 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.feature.lockout.BleP2pSyncManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.FamilyInbox
 import com.omnimonitor.app.feature.lockout.FamilyOutbox
@@ -37,8 +36,7 @@ class GuardSyncWorker(
             GrantsLedger.prune(applicationContext, cutoff)
         }
         if (inputData.getBoolean("flush_p2p", false)) {
-            runCatching { WifiP2pSyncManager.triggerImmediateFlush(applicationContext) }
-            runCatching { BleP2pSyncManager(applicationContext).startSyncSession(lowLatency = true) }
+            WifiP2pSyncManager.flushNow(applicationContext)
         }
         runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
         runCatching { FamilyInbox.syncWithRelay(applicationContext) }

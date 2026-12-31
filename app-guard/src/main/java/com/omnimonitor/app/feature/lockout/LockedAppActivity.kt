@@ -456,9 +456,6 @@ class LockedAppActivity : ComponentActivity() {
                                                     val req = ParentCommandEngine.buildSignedRequest(applicationContext, 15, "Extra time for $appLabel", nowUtc)
                                                     if (req != null) {
                                                         FamilyOutbox.send(applicationContext, req)
-                                                        runCatching {
-                                                            BleP2pSyncManager(applicationContext).startSyncSession(lowLatency = true)
-                                                        }
                                                         chooserError = "Request for +15m is on its way."
                                                     }
                                                 },

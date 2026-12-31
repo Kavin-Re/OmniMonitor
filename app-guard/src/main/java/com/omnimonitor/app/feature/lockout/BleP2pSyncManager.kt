@@ -322,7 +322,8 @@ class BleP2pSyncManager(private val context: Context) {
                         return
                     }
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        gatt.requestMtu(247)
+                        // No answer comes when Android does not accept the request.
+                        if (!gatt.requestMtu(247)) gatt.discoverServices()
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         runCatching { gatt.close() }
                         if (activeGatt == gatt) activeGatt = null
