@@ -65,7 +65,7 @@ class OwnerGateState internal constructor(
         if (outcome.authorized) {
             val next = pending
             pending = null
-            next?.let { perform(it.label, it.run) }
+            next?.let { scope.launch { perform(it.label, it.run) } }
         }
         return outcome
     }

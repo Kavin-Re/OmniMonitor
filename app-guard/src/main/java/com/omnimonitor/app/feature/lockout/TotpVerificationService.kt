@@ -3,6 +3,8 @@ package com.omnimonitor.app.feature.lockout
 import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.entity.LockEventEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class TotpChallengeOutcome(
     val authorized: Boolean,
@@ -13,6 +15,8 @@ data class TotpChallengeOutcome(
 )
 
 object TotpVerificationService {
+    private val checks = Mutex()
+
     /**
      * Checks local Shared-Device Parent PIN first (if configured), then falls back to
      * RFC 6238 TOTP / single-use recovery code verification.
@@ -25,7 +29,7 @@ object TotpVerificationService {
         elapsedRealtimeMs: Long,
         secretUnwrapper: (TotpConfigEntity) -> ByteArray = { TotpEngine.unwrapSecretWithKeystore(it) }
     ): TotpChallengeOutcome {
-        val outcome = checkPinOrTotp(context, dao, candidate, nowUtcMs, elapsedRealtimeMs, secretUnwrapper)
+        val outcome = checks.withLock { checkPinOrTotp(context, dao, candidate, nowUtcMs, elapsedRealtimeMs, secretUnwrapper) }
         if (outcome.authorized) {
             if (outcome.genuineCode) TrustedTimeClock.confirmAtLeast(context, TrustedTimeClock.codeCheckTime(nowUtcMs) - 30_000L)
             // The owner just proved who they are, so a key invalidated by a new fingerprint may be replaced.
