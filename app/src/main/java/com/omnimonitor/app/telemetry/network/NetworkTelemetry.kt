@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.TrafficStats
+import android.os.Build
 import android.os.SystemClock
 import com.omnimonitor.app.core.PermissionChecker
 
@@ -34,7 +35,8 @@ class NetworkTelemetry(private val context: Context) {
     private fun readCounters(): Pair<Long, Long> {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val iface = cm?.getLinkProperties(cm.activeNetwork)?.interfaceName
-        if (!iface.isNullOrBlank() && !iface.startsWith("clat")) {
+        // The per-interface counters are public only from Android 12.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !iface.isNullOrBlank() && !iface.startsWith("clat")) {
             val rx = TrafficStats.getRxBytes(iface)
             val tx = TrafficStats.getTxBytes(iface)
             if (rx >= 0L && tx >= 0L) return rx to tx
