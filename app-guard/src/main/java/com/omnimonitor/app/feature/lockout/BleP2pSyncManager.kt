@@ -59,6 +59,22 @@ object BleChunkCodec {
     }
 }
 
+/**
+ * The chunks of one reply. A phone with a small MTU reads a chunk in several parts: the first at offset 0 and
+ * the rest at rising offsets of the same chunk.
+ */
+class BleReplyReader(chunks: List<ByteArray>) {
+    private val waiting = ArrayDeque(chunks)
+    private var current = ByteArray(0)
+
+    /** Null when [offset] lies outside the chunk. An empty answer at offset 0 means that everything was read. */
+    @Synchronized
+    fun read(offset: Int): ByteArray? {
+        if (offset == 0) current = waiting.removeFirstOrNull() ?: ByteArray(0)
+        return if (offset in 0..current.size) current.copyOfRange(offset, current.size) else null
+    }
+}
+
 class BleChunkAssembler {
     private var expectedTotal = -1
     private var lastActivityMs = 0L
@@ -133,7 +149,7 @@ class BleP2pSyncManager(private val context: Context) {
     private val seenAddresses = mutableSetOf<String>()
     private val serverAssemblers = java.util.concurrent.ConcurrentHashMap<String, BleChunkAssembler>()
     private val clientAssembler = BleChunkAssembler()
-    private val serverReplyQueues = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<ByteArray>>()
+    private val serverReplies = java.util.concurrent.ConcurrentHashMap<String, BleReplyReader>()
     private val stopRunnable = Runnable { stopSync() }
 
     fun hasBlePermissions(): Boolean {
@@ -205,8 +221,7 @@ class BleP2pSyncManager(private val context: Context) {
                                 val outbound = runBlocking { FamilyOutbox.nextFrame(context, nowUtc) }
                                 val reply = P2pSyncProtocol.encodeAuthenticated(pairId, outbound, secretBytes, nowUtc)
                                 val replyChunks = BleChunkCodec.encodeChunks(reply.toByteArray(Charsets.UTF_8))
-                                val q = ArrayDeque<ByteArray>().apply { addAll(replyChunks) }
-                                serverReplyQueues[device.address] = q
+                                serverReplies[device.address] = BleReplyReader(replyChunks)
                             }
                         }
                     }
@@ -222,13 +237,10 @@ class BleP2pSyncManager(private val context: Context) {
                     characteristic: BluetoothGattCharacteristic
                 ) {
                     if (characteristic.uuid == CHAR_RX_UUID) {
-                        val q = serverReplyQueues[device.address]
-                        val wasNonEmpty = q != null && q.isNotEmpty()
-                        val nextChunk = if (wasNonEmpty) q!!.removeFirst() else ByteArray(0)
-                        if (wasNonEmpty && q!!.isEmpty()) {
-                            serverReplyQueues.remove(device.address)
-                        }
-                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, nextChunk)
+                        val reply = serverReplies[device.address]
+                        val part = if (reply != null) reply.read(offset) else ByteArray(0)
+                        val status = if (part != null) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_INVALID_OFFSET
+                        gattServer?.sendResponse(device, requestId, status, offset, part)
                     } else {
                         gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
                     }
@@ -436,7 +448,7 @@ class BleP2pSyncManager(private val context: Context) {
         gattServer = null
         serverAssemblers.clear()
         clientAssembler.reset()
-        serverReplyQueues.clear()
+        serverReplies.clear()
     }
 
     companion object {
