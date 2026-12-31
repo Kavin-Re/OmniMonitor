@@ -6,6 +6,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.notifications.NotificationTier
 import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.PostResult
 
 /**
  * Keeps the history from growing for ever. Detailed samples stay 7 days, then only hourly figures remain for
@@ -22,8 +23,10 @@ class HistoryKeeper(private val context: Context, private val db: AppDatabase) {
         if (!prefs.getBoolean(FIRST_CLEANUP_DONE, false)) {
             val announced = prefs.getLong(ANNOUNCED, 0L)
             if (announced == 0L && hasOldRows(nowUtc)) {
-                prefs.edit().putLong(ANNOUNCED, nowUtc).putLong(LAST_RUN, nowUtc).apply()
-                announce()
+                // The 7 days start when the notice was seen, so nothing is deleted without one. Until then, try daily.
+                val edit = prefs.edit().putLong(LAST_RUN, nowUtc)
+                if (announce()) edit.putLong(ANNOUNCED, nowUtc)
+                edit.apply()
                 return Outcome.WAITING_FOR_EXPORT
             }
             if (announced != 0L && nowUtc - announced < GRACE_MS) return Outcome.WAITING_FOR_EXPORT
@@ -33,8 +36,8 @@ class HistoryKeeper(private val context: Context, private val db: AppDatabase) {
         return Outcome.CLEANED
     }
 
-    private fun announce() {
-        OmniNotificationRouter.post(
+    private fun announce(): Boolean {
+        val result = OmniNotificationRouter.post(
             context = context,
             tier = NotificationTier.P2_HEADS_UP,
             dedupKey = "history_cleanup",
@@ -43,6 +46,7 @@ class HistoryKeeper(private val context: Context, private val db: AppDatabase) {
                 "${eventDays(context)} days are removed. To keep everything, export it in Settings first.",
             targetRoute = "settings"
         )
+        return result != PostResult.BLOCKED
     }
 
     private suspend fun hasOldRows(nowUtc: Long): Boolean = db.withTransaction {

@@ -70,4 +70,29 @@ class TimeRequestNotificationTest {
             .requestedPermissions.orEmpty().toSet()
         assertTrue(declared.containsAll(listOf(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.USE_BIOMETRIC)))
     }
+
+    private fun warn(key: String) =
+        OmniNotificationRouter.post(app, NotificationTier.P2_HEADS_UP, key, "Title", "Body", "dashboard")
+
+    @Test
+    fun aHiddenMessage_doesNotStartTheCooldown() {
+        OmniNotificationRouter.ensureChannels(app)
+        val manager = app.getSystemService(NotificationManager::class.java)
+        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        repeat(2) { assertEquals(PostResult.BLOCKED, warn("hidden")) }
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(manager).setNotificationsEnabled(false)
+        assertEquals(PostResult.BLOCKED, warn("hidden"))
+        shadowOf(manager).setNotificationsEnabled(true)
+
+        // Only this kind of message is switched off.
+        manager.getNotificationChannel(NotificationTier.P2_HEADS_UP.channelId).importance = NotificationManager.IMPORTANCE_NONE
+        assertEquals(PostResult.BLOCKED, warn("hidden"))
+        assertTrue(OmniNotificationRouter.canShow(app, NotificationTier.P1_ACTION_REQUIRED))
+        manager.getNotificationChannel(NotificationTier.P2_HEADS_UP.channelId).importance = NotificationManager.IMPORTANCE_DEFAULT
+
+        assertEquals(PostResult.SHOWN, warn("hidden"))
+        assertEquals(PostResult.COOLDOWN, warn("hidden"))
+        assertEquals(1, shown.size)
+    }
 }

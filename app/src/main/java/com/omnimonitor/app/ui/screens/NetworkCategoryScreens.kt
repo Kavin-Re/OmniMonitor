@@ -1,5 +1,7 @@
 package com.omnimonitor.app.ui.screens
 
+import com.omnimonitor.app.ui.components.AlertsOffNotice
+import com.omnimonitor.app.ui.components.rememberAlertsAccess
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
@@ -11,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.graphics.asImageBitmap
+import com.omnimonitor.app.ui.components.VpnSlotDialog
 import com.omnimonitor.app.ui.components.AppIconCache
 import com.omnimonitor.app.ui.components.ChartPoint
 import com.omnimonitor.app.ui.components.ScrubbableLineChart
@@ -72,6 +75,7 @@ import java.util.Locale
 fun NetworkDataScreen(state: OmniUiState) {
     val context = LocalContext.current
     val net = state.network
+    val alerts = rememberAlertsAccess()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -105,10 +109,16 @@ fun NetworkDataScreen(state: OmniUiState) {
                         val intent = Intent(context, LiveMonitorService::class.java).apply {
                             action = if (state.isLiveServiceRunning) LiveMonitorService.ACTION_STOP else LiveMonitorService.ACTION_START
                         }
-                        if (state.isLiveServiceRunning) context.startService(intent) else context.startForegroundService(intent)
+                        if (state.isLiveServiceRunning) {
+                            context.startService(intent)
+                        } else {
+                            alerts.askIfNeeded()
+                            context.startForegroundService(intent)
+                        }
                     }) {
                         Text(if (state.isLiveServiceRunning) "Stop Background Live Monitor" else "Start Background Live Monitor")
                     }
+                    if (state.isLiveServiceRunning) AlertsOffNotice(alerts)
                 }
             }
         }
@@ -163,6 +173,15 @@ fun FirewallScreen(
         }
     }
 
+    var askForVpnSlot by remember { mutableStateOf(false) }
+    if (askForVpnSlot) {
+        VpnSlotDialog(
+            filterName = "the local firewall",
+            onConfirm = { VpnService.prepare(context)?.let(vpnLauncher::launch) },
+            onDismiss = { askForVpnSlot = false }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -186,7 +205,7 @@ fun FirewallScreen(
                         } else {
                             val prep = VpnService.prepare(context)
                             if (prep != null) {
-                                vpnLauncher.launch(prep)
+                                askForVpnSlot = true
                             } else {
                                 context.startService(
                                     Intent(context, LocalFirewallVpnService::class.java).apply {

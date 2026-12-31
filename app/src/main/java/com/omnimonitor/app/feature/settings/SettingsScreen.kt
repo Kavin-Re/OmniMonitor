@@ -1,5 +1,7 @@
 package com.omnimonitor.app.feature.settings
 
+import com.omnimonitor.app.ui.components.AlertsOffNotice
+import com.omnimonitor.app.ui.components.rememberAlertsAccess
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -88,6 +90,7 @@ fun SettingsScreen(
     var backupPassphrase by remember { mutableStateOf("") }
     var backupStatus by remember { mutableStateOf<String?>(null) }
     val isFocusFirst = settings.appExperienceMode == AppExperienceMode.FOCUS_FIRST
+    val alerts = rememberAlertsAccess()
     var showTechnicalDiagnostics by remember(isFocusFirst) { mutableStateOf(!isFocusFirst) }
 
     LazyColumn(
@@ -335,6 +338,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
+                    if (enabledRecipes.isNotEmpty()) AlertsOffNotice(alerts)
                     com.omnimonitor.app.core.rules.AutomationRulesEngine.builtInRecipes.forEach { recipe ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -349,6 +353,7 @@ fun SettingsScreen(
                                 checked = recipe.id in enabledRecipes,
                                 onCheckedChange = { on ->
                                     enabledRecipes = com.omnimonitor.app.core.rules.AutomationRulesEngine.setRecipeEnabled(context, recipe.id, on)
+                                    if (on) alerts.askIfNeeded()
                                 }
                             )
                         }

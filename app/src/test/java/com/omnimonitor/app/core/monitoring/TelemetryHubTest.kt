@@ -7,6 +7,7 @@ import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.core.intelligence.IntelligenceEngine
+import com.omnimonitor.app.core.notifications.OmniNotificationRouter
 import com.omnimonitor.app.core.rules.AutomationRulesEngine
 import com.omnimonitor.app.core.timeline.TimelineRepository
 import com.omnimonitor.app.feature.dataplan.DataPlanBurnRate
@@ -49,6 +50,9 @@ class TelemetryHubTest {
     @Before
     fun setUp() {
         shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        // Cooldowns last as long as the process, so another test's battery alert would keep this one's quiet.
+        val cooldowns = OmniNotificationRouter::class.java.getDeclaredField("lastPostedByKey").apply { isAccessible = true }
+        (cooldowns.get(OmniNotificationRouter) as MutableMap<*, *>).clear()
         AutomationRulesEngine.builtInRecipes.forEach { AutomationRulesEngine.setRecipeEnabled(context, it.id, false) }
     }
 
@@ -229,5 +233,43 @@ class TelemetryHubTest {
         repeat(3) { runAt("2027-03-01T21:0$it:00") }
         assertEquals(setOf("New game installed", "Evening check-in"), notifications().toSet())
         assertEquals(2, notifications().size)
+    }
+
+    private fun allowNotifications(on: Boolean) = shadowOf(context as android.app.Application).run {
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        if (on) grantPermissions(permission) else denyPermissions(permission)
+    }
+
+    @Test
+    fun warningsNobodyCouldSee_areStillDueWhenNotificationsAreAllowed() = runBlocking {
+        prefs.updateDataPlan(1_000, 10_000, 5, warnAt80 = true, warnAt100 = true)
+        val coordinator = MonitoringCoordinator(context, prefs, db)
+        val usage = PlanUsage(LocalDate.of(2028, 6, 5), 850 * mb, null)
+        allowNotifications(false)
+        repeat(2) {
+            coordinator.checkDataPlanAlerts(usage)
+            coordinator.checkBatteryHealthAlert(81, isPlugged = true)
+        }
+        assertNull(prefs.settings.first().lastWarnedCycleKey)
+        assertTrue(notifications().isEmpty())
+        allowNotifications(true)
+        repeat(2) {
+            coordinator.checkDataPlanAlerts(usage)
+            coordinator.checkBatteryHealthAlert(81, isPlugged = true)
+        }
+        assertEquals(listOf("Battery at 81%", "Mobile data at 85%"), notifications().sorted())
+    }
+
+    @Test
+    fun recipesNobodyCouldSee_areToldOnceNotificationsAreAllowed() {
+        for (id in listOf("night_guard", "new_game_catch", "daily_checkin")) AutomationRulesEngine.setRecipeEnabled(context, id, true)
+        runAt("2028-03-01T20:00:00")
+        games["c"] = "Golf"
+        allowNotifications(false)
+        runAt("2028-03-01T22:35:00")
+        assertTrue(notifications().isEmpty())
+        allowNotifications(true)
+        repeat(3) { runAt("2028-03-01T22:4$it:00") }
+        assertEquals(listOf("Evening check-in", "New game installed", "Time to wind down"), notifications().sorted())
     }
 }

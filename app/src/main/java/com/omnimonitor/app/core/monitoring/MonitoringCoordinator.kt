@@ -13,6 +13,7 @@ import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.timeline.TimeUtils
 import com.omnimonitor.app.core.notifications.NotificationTier
 import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.PostResult
 import com.omnimonitor.app.core.rules.AutomationRulesEngine
 import java.time.ZonedDateTime
 import kotlinx.coroutines.flow.first
@@ -133,8 +134,7 @@ class MonitoringCoordinator(
             return
         }
         if (levelPercent >= 80 && !notified80PercentCharge) {
-            notified80PercentCharge = true
-            OmniNotificationRouter.post(
+            val result = OmniNotificationRouter.post(
                 context = context,
                 tier = NotificationTier.P2_HEADS_UP,
                 notificationId = 9001,
@@ -143,6 +143,7 @@ class MonitoringCoordinator(
                 body = "Unplugging at 80% reduces long-term battery wear.",
                 targetRoute = "battery"
             )
+            notified80PercentCharge = result != PostResult.BLOCKED
         }
     }
 
@@ -152,9 +153,8 @@ class MonitoringCoordinator(
         val percent = DataPlan.percentUsed(mobileBytes, plan)
         val dataSaver = "data_saver" in AutomationRulesEngine.getEnabledRecipeIds(context) && !AutomationRulesEngine.globalKillSwitch
         val threshold = DataPlan.warningDue(percent, plan, usage.cycleStart, plan.warnAt80Percent || dataSaver) ?: return
-        prefs.setLastWarned(threshold, usage.cycleStart.toString())
         val used = "You have used $percent% of your ${plan.mobileQuotaMb} MB for this billing cycle."
-        OmniNotificationRouter.post(
+        val result = OmniNotificationRouter.post(
             context = context,
             tier = NotificationTier.P2_HEADS_UP,
             notificationId = 9002,
@@ -163,6 +163,8 @@ class MonitoringCoordinator(
             body = if (dataSaver) "$used Tap to choose which apps may use mobile data." else used,
             targetRoute = if (dataSaver) "firewall" else "dataplan"
         )
+        // Blocked: nobody was warned, so the warning stays due until notifications are on.
+        if (result != PostResult.BLOCKED) prefs.setLastWarned(threshold, usage.cycleStart.toString())
     }
 
     fun queryPlanUsage(now: ZonedDateTime = ZonedDateTime.now()): PlanUsage {

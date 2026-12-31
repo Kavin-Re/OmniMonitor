@@ -301,6 +301,12 @@ class MainAppFixesTest {
             socket.getOutputStream().write("POST /api/lockout/x HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer $token\r\n\r\n".toByteArray())
             assertTrue(socket.answer().contains("501"))
         }
+    }
+
+    /** With its own server: a finished request may hold its place for a moment longer than its connection. */
+    @Test
+    fun theWebCompanionBoundsHowManyStrangersConnect() = withServer { port, _ ->
+        fun connect() = Socket(InetAddress.getByName("127.0.0.1"), port).apply { soTimeout = 15_000 }
         val idle = List(WebCompanionServer.MAX_CLIENTS) { connect() }
         connect().use { assertTrue(it.answer().contains("503")) }
         idle.forEach { it.close() }

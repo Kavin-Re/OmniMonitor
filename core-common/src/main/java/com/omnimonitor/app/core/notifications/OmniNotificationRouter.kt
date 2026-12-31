@@ -1,6 +1,7 @@
 package com.omnimonitor.app.core.notifications
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -37,6 +38,16 @@ enum class NotificationTier(
         NotificationManager.IMPORTANCE_LOW,
         "omni_group_p3"
     )
+}
+
+enum class PostResult {
+    SHOWN,
+
+    /** The same message was shown a short time ago. */
+    COOLDOWN,
+
+    /** Notifications, or this kind of them, are switched off, so nobody saw it. */
+    BLOCKED
 }
 
 /**
@@ -81,6 +92,17 @@ object OmniNotificationRouter {
         }
     }
 
+    /** False when nothing of this kind can be seen: no permission, all switched off, or only this channel. */
+    fun canShow(context: Context, tier: NotificationTier): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        ensureChannels(context)
+        return context.getSystemService(NotificationManager::class.java)
+            .getNotificationChannel(tier.channelId)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     fun shouldNotify(key: String, cooldownMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
         // A clock that was set back must not keep a warning quiet until it catches up.
         val prev = lastPostedByKey[key]?.takeIf { it <= nowMs } ?: 0L
@@ -106,14 +128,10 @@ object OmniNotificationRouter {
         actionLabel: String? = null,
         cooldownMs: Long = 30 * 60_000L,
         notificationId: Int = dedupKey.hashCode()
-    ): Boolean {
-        if (!shouldNotify(dedupKey, cooldownMs)) return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                return false
-            }
-        }
-        ensureChannels(context)
+    ): PostResult {
+        // A message that nobody can see must not start the cooldown, or it would be missing once it can be seen.
+        if (!canShow(context, tier)) return PostResult.BLOCKED
+        if (!shouldNotify(dedupKey, cooldownMs)) return PostResult.COOLDOWN
 
         val tapIntent = buildTapIntent(context, targetRoute)
         val pi = PendingIntent.getActivity(
@@ -136,9 +154,13 @@ object OmniNotificationRouter {
             builder.addAction(0, actionLabel, pi)
         }
 
-        NotificationManagerCompat.from(context).notify(notificationId, builder.build())
-        return true
+        notify(context, notificationId, builder)
+        return PostResult.SHOWN
     }
+
+    @SuppressLint("MissingPermission") // Checked in canShow.
+    private fun notify(context: Context, id: Int, builder: NotificationCompat.Builder) =
+        NotificationManagerCompat.from(context).notify(id, builder.build())
 
     private val seenRequests = object : LinkedHashMap<String, Unit>() {
         override fun removeEldestEntry(eldest: Map.Entry<String, Unit>) = size > 256
@@ -155,16 +177,11 @@ object OmniNotificationRouter {
         issuedAtUtc: Long = 0L
     ): Boolean {
         val dedupKey = "time_req_${peerId}_${sequence}_$issuedAtUtc"
+        if (!canShow(context, NotificationTier.P1_ACTION_REQUIRED)) return false
         synchronized(seenRequests) {
             if (seenRequests.put(dedupKey, Unit) != null) return false
         }
         if (!shouldNotify(dedupKey, 5_000L)) return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                return false
-            }
-        }
-        ensureChannels(context)
         val notifId = dedupKey.hashCode()
 
         val tapIntent = buildTapIntent(context, "lockout")
@@ -197,7 +214,7 @@ object OmniNotificationRouter {
                 builder.addAction(0, "Give +5m", counterPi)
             }
         }
-        NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        notify(context, notifId, builder)
         return true
     }
 }

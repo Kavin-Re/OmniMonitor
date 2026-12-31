@@ -1,5 +1,7 @@
 package com.omnimonitor.app.feature.dataplan
 
+import com.omnimonitor.app.ui.components.AlertsOffNotice
+import com.omnimonitor.app.ui.components.rememberAlertsAccess
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -52,6 +54,7 @@ fun DataPlanScreen(
         DataPlanBurnRate.compute(mobileBytes24h, settings.mobileQuotaMb, mobileCycleBytes)
     }
 
+    val alerts = rememberAlertsAccess()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -113,6 +116,7 @@ fun DataPlanScreen(
                     Text("Alert at 100% quota")
                     Switch(checked = warn100, onCheckedChange = { warn100 = it; savedFeedback = false })
                 }
+                if (warn80 || warn100) AlertsOffNotice(alerts)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -127,6 +131,7 @@ fun DataPlanScreen(
                             warn100
                         )
                         savedFeedback = true
+                        if (warn80 || warn100) alerts.askIfNeeded()
                     }) {
                         Text("Save Data Plan")
                     }

@@ -8,6 +8,7 @@ import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.notifications.NotificationTier
 import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.PostResult
 import com.omnimonitor.app.core.rules.AlertRule
 import com.omnimonitor.app.core.rules.AutomationRulesEngine
 import com.omnimonitor.app.core.rules.RuleEvalState
@@ -51,7 +52,7 @@ class RecipeRunner(
         prefs.edit().putLong(HOTSPOT_SINCE, start).apply()
         val minutes = if (start == 0L) 0.0 else (nowUtc - start) / 60_000.0
         val rule = AlertRule("hotspot_watch", "hotspot_minutes", triggerAbove = 30.0, clearBelow = 0.0, cooldownMs = 0L)
-        if (fires(rule, minutes, nowUtc)) {
+        fires(rule, minutes, nowUtc) {
             val used = sample.hotspot.tetheringBytes24h?.let { " It used ${FormatUtils.formatBytes(it)} in the last 24 hours." }.orEmpty()
             post("hotspot_watch", "Hotspot still on", "Your hotspot has been on for ${minutes.toInt()} minutes.$used", "hotspot")
         }
@@ -67,7 +68,7 @@ class RecipeRunner(
             screenIsOn() -> 1.0
             else -> 0.5
         }
-        if (fires(rule, value, now.toInstant().toEpochMilli())) {
+        fires(rule, value, now.toInstant().toEpochMilli()) {
             post("night_guard", "Time to wind down", "It is ${"%02d:%02d".format(time.hour, time.minute)}. Night Guard runs until 06:30.", "dashboard")
         }
     }
@@ -76,11 +77,12 @@ class RecipeRunner(
         val games = installedGames()
         val known = prefs.getStringSet(KNOWN_GAMES, null)
         if (known == games.keys) return
-        prefs.edit().putStringSet(KNOWN_GAMES, games.keys.toSet()).apply()
-        if (known == null) return // First run: everything installed so far counts as known.
+        fun remember() = prefs.edit().putStringSet(KNOWN_GAMES, games.keys.toSet()).apply()
+        if (known == null) return remember() // First run: everything installed so far counts as known.
         val added = games.filterKeys { it !in known }.values.sorted()
-        if (added.isEmpty()) return
-        post("new_game_${added.joinToString()}", "New game installed", "${added.joinToString()}. Review it in your Focus Pool.", "screen_time")
+        if (added.isEmpty()) return remember()
+        val told = post("new_game_${added.joinToString()}", "New game installed", "${added.joinToString()}. Review it in your Focus Pool.", "screen_time")
+        if (told) remember()
     }
 
     private suspend fun checkIn(sample: LiveSample, now: ZonedDateTime) {
@@ -88,11 +90,12 @@ class RecipeRunner(
             .firstOrNull { now.toLocalTime() >= it && now.toLocalTime() < it.plusHours(2) } ?: return
         val key = "${now.toLocalDate()} $slot"
         if (prefs.getString(LAST_CHECK_IN, null) == key) return
-        prefs.edit().putString(LAST_CHECK_IN, key).apply()
+        // Counting the day is work, and without notifications it would be repeated at every look.
+        if (!OmniNotificationRouter.canShow(context, NotificationTier.P3_QUIET_DIGEST)) return
         val end = now.toInstant().toEpochMilli()
         val day = TimelineRepository(context, db, settings).queryBetween(end - 24 * 60 * 60_000L, end)
         val data = if (sample.network.hasUsagePermission) ", ${FormatUtils.formatBytes(sample.network.mobileBytes24h)} mobile data" else ""
-        post(
+        val told = post(
             "daily_checkin_$key",
             if (slot.hour < 12) "Morning check-in" else "Evening check-in",
             "Last 24 hours: ${day.screenUnlockCount} unlocks, ${day.notificationCount} notifications$data. " +
@@ -100,23 +103,28 @@ class RecipeRunner(
             "timeline",
             NotificationTier.P3_QUIET_DIGEST
         )
+        if (told) prefs.edit().putString(LAST_CHECK_IN, key).apply()
     }
 
-    private fun fires(rule: AlertRule, value: Double, nowUtc: Long): Boolean {
+    /** Runs [tell] when the rule fires. If nobody could see the message, the rule fires again at the next look. */
+    private fun fires(rule: AlertRule, value: Double, nowUtc: Long, tell: () -> Boolean) {
         val state = RuleEvalState(prefs.getBoolean("${rule.id}_active", false), prefs.getLong("${rule.id}_fired", 0L))
         val result = AutomationRulesEngine.evaluate(rule, value, state, nowUtc)
+        if (result.fired && !tell()) return
         if (result.nextState != state) {
             prefs.edit()
                 .putBoolean("${rule.id}_active", result.nextState.active)
                 .putLong("${rule.id}_fired", result.nextState.lastTriggeredUtc)
                 .apply()
         }
-        return result.fired
     }
 
-    private fun post(key: String, title: String, body: String, route: String, tier: NotificationTier = NotificationTier.P2_HEADS_UP) {
-        OmniNotificationRouter.post(context, tier, dedupKey = key, title = title, body = body, targetRoute = route, cooldownMs = 0L)
-    }
+    /** False when notifications are off. */
+    private fun post(
+        key: String, title: String, body: String, route: String, tier: NotificationTier = NotificationTier.P2_HEADS_UP
+    ): Boolean = OmniNotificationRouter.post(
+        context, tier, dedupKey = key, title = title, body = body, targetRoute = route, cooldownMs = 0L
+    ) != PostResult.BLOCKED
 
     companion object {
         private const val HOTSPOT_SINCE = "hotspot_since"

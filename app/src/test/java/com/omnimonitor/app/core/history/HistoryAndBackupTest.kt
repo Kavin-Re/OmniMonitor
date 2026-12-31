@@ -23,9 +23,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -34,6 +36,11 @@ class HistoryAndBackupTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val db get() = AppDatabase.getInstance(context)
     private val now = 1_800_000_000_000L
+
+    private val app get() = shadowOf(context as android.app.Application)
+
+    @Before
+    fun setUp() = app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
 
     @After
     fun tearDown() {
@@ -85,6 +92,19 @@ class HistoryAndBackupTest {
         assertEquals(50L, count("MAX(avgValue) FROM metric_rollups WHERE metric = 'battery_percent'"))
         assertTrue(count("COUNT(*) FROM metric_rollups WHERE bucketMs = $DAY_MS") > 0)
         assertTrue(count("MIN(bucketStartUtc) FROM metric_rollups WHERE bucketMs = $HOUR_MS") >= later - 91 * DAY_MS)
+    }
+
+    @Test
+    fun nothingIsDeletedBeforeTheNoticeCouldBeSeen() = runBlocking {
+        fill()
+        app.denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val keeper = HistoryKeeper(context, db)
+        for (day in 0L..20L step 5) assertEquals(Outcome.WAITING_FOR_EXPORT, keeper.runIfDue(now + day * DAY_MS, 14))
+        assertEquals(5_760L, count("COUNT(*) FROM battery_samples"))
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        assertEquals(Outcome.WAITING_FOR_EXPORT, keeper.runIfDue(now + 21 * DAY_MS, 14))
+        assertEquals(Outcome.WAITING_FOR_EXPORT, keeper.runIfDue(now + 27 * DAY_MS, 14))
+        assertEquals(Outcome.CLEANED, keeper.runIfDue(now + 28 * DAY_MS, 14))
     }
 
     @Test
