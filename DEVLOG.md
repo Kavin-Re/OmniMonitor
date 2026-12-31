@@ -1058,3 +1058,14 @@ PENDING DEVICE VERIFY:
 - **Makers:** One UI's `com.samsung.accessibility` and HyperOS' App info and installer are guarded.
 - **Others:** The local VPN no longer marks Wi-Fi as metered. The GNSS page switches the receiver on.
 - **Known limit:** Chrome custom tabs show only the host, so YouTube Shorts cannot be told apart there. `PENDING DEVICE VERIFY`.
+
+### 151. Open Real-Device Findings (`P2-1`–`P2-7`) and Reports per Child Phone (`P2-13`)
+- **`P2-1` (`ForegroundEventCursor`):** A rebuild keeps the apps it knew, so an app open for more than 4 hours no longer disappears. The first read after a process start covers 24 hours.
+- **`P2-2` (`TunnelAddresses`):** The local VPN uses `100.127.0.1`, `100.127.0.2` and `fd00:127::/64`, so a router at `10.0.0.1` stays reachable.
+- **`P2-3` (`BleChunkCodec`, `SyncDeadline`):** Frames over 64 chunks use a gzipped long format with up to 4095 chunks. Older versions ignore it. Each packet keeps the session open, for at most 60 seconds. Without a negotiated MTU the smallest packet size is used.
+- **`P2-4` (`BatteryCurrent`):** Readings below 20,000 while charging or discharging are taken as mA, until the phone reports a value that can only be µA.
+- **`P2-5` (`nrArfcnToMhz`):** All three NR-ARFCN ranges of TS 38.104, plus n41 and n77.
+- **`P2-6` (`GainReading`, `GnssWatch`):** Uses the gain per band on Android 13+, with the old value for chips that do not fill it. A warning needs three suspicious readings over at least 30 seconds, and the 2-minute pause between fixes does not reset them.
+- **`P2-7`:** Guard Readiness and the web game switch say that pages inside other apps need the Local DNS Sinkhole.
+- **`P2-13` (`ChildPhone`, `ChildReports`):** `OMNI_STAT1` and `OMNI_APPS1` carry a random phone tag inside the signed pair ID field. The format keeps its fields, so old and new versions understand each other.
+- **Moto G34 (Android 15), checked by the owner on `f530d42`:** YouTube in Chrome and Brave, poki.com in Chrome, screen-off counting, and the PIN on OmniGuard's App info and accessibility pages. The changes of this entry are `PENDING DEVICE VERIFY`.
