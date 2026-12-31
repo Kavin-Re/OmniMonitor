@@ -1,6 +1,7 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -582,11 +583,15 @@ object ParentCommandEngine {
         val hashHex = sha256Hex("$saltHex:$cleaned")
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("local_parent_pin_hash", "$saltHex:$hashHex")
-            .putInt("local_pin_fails", 0)
-            .putLong("local_pin_lockout_until", 0L)
+            .clearPinLockout()
             .apply()
         return true
     }
+
+    private fun SharedPreferences.Editor.clearPinLockout() = this
+        .putInt("local_pin_fails", 0)
+        .putLong("local_pin_lockout_until", 0L)
+        .putLong("local_pin_lockout_until_elapsed", 0L)
 
     fun hasLocalParentPin(context: Context): Boolean {
         return !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -624,9 +629,7 @@ object ParentCommandEngine {
         val actual = sha256Hex("${parts[0]}:${candidate.trim()}")
         if (MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))) {
             prefs.edit()
-                .putInt("local_pin_fails", 0)
-                .putLong("local_pin_lockout_until", 0L)
-                .putLong("local_pin_lockout_until_elapsed", 0L)
+                .clearPinLockout()
                 .commit()
             return LocalPinCheckResult(true, "Quick PIN accepted")
         }
@@ -657,9 +660,7 @@ object ParentCommandEngine {
     /** Any accepted code proves the owner is here, so earlier wrong PINs no longer matter. */
     fun resetLocalPinFailures(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt("local_pin_fails", 0)
-            .putLong("local_pin_lockout_until", 0L)
-            .putLong("local_pin_lockout_until_elapsed", 0L)
+            .clearPinLockout()
             .apply()
     }
 
@@ -670,8 +671,7 @@ object ParentCommandEngine {
     fun clearLocalParentPin(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove("local_parent_pin_hash")
-            .putInt("local_pin_fails", 0)
-            .putLong("local_pin_lockout_until", 0L)
+            .clearPinLockout()
             .apply()
     }
 
