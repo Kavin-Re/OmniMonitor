@@ -156,14 +156,11 @@ fun LockoutRoute(
         if (uri != null && backupPassphrase.length >= 6) {
             scope.launch(Dispatchers.IO) {
                 val res = runCatching {
-                    val dbFile = context.getDatabasePath("omniguard.db")
-                    AppDatabase.getInstance(context).openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        java.io.FileInputStream(dbFile).use { inp ->
-                            com.omnimonitor.app.core.resilience.EncryptedBackupEngine.encryptChunked(inp, out, backupPassphrase.toCharArray())
-                        }
-                    }
-                    "Encrypted backup exported."
+                    val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("The chosen file cannot be written.")
+                    out.use { GuardBackup.of(context).export(it, backupPassphrase.toCharArray()) }
+                    val saved = context.contentResolver.openInputStream(uri) ?: error("The saved file cannot be read back.")
+                    saved.use { GuardBackup.of(context).verify(it, backupPassphrase.toCharArray()) }
+                    "Encrypted backup saved and checked."
                 }.getOrElse { "Backup export failed: ${it.message}" }
                 withContext(Dispatchers.Main) { statusMessage = res }
             }
@@ -178,21 +175,23 @@ fun LockoutRoute(
         if (uri != null && backupPassphrase.length >= 6) {
             scope.launch(Dispatchers.IO) {
                 val res = runCatching {
-                    val tmpFile = java.io.File(context.cacheDir, "restore_omniguard.tmp.db")
-                    context.contentResolver.openInputStream(uri)?.use { inp ->
-                        java.io.FileOutputStream(tmpFile).use { out ->
-                            com.omnimonitor.app.core.resilience.EncryptedBackupEngine.decryptChunked(inp, out, backupPassphrase.toCharArray())
-                        }
-                    }
-                    val dbFile = context.getDatabasePath("omniguard.db")
-                    AppDatabase.getInstance(context).close()
-                    java.io.File(dbFile.absolutePath + "-wal").delete()
-                    java.io.File(dbFile.absolutePath + "-shm").delete()
-                    tmpFile.copyTo(dbFile, overwrite = true)
-                    tmpFile.delete()
-                    "Backup restored cleanly — restart OmniGuard to reload."
-                }.getOrElse { "Backup restore failed: ${it.message}" }
-                withContext(Dispatchers.Main) { statusMessage = res }
+                    val input = context.contentResolver.openInputStream(uri) ?: error("The chosen file cannot be read.")
+                    input.use { GuardBackup.restore(context, it, backupPassphrase.toCharArray()) }
+                }
+                withContext(Dispatchers.Main) {
+                    res.onSuccess {
+                        android.widget.Toast.makeText(
+                            context,
+                            if (it.authenticatorMustBeSetUpAgain) {
+                                "Backup restored. Set up the authenticator again in Guard."
+                            } else {
+                                "Backup restored."
+                            },
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                        com.omnimonitor.app.core.resilience.ProcessRestarter.restart(context)
+                    }.onFailure { statusMessage = "Nothing was restored: ${it.message}" }
+                }
             }
         } else if (uri != null) {
             statusMessage = "Enter the backup passphrase (6+ chars) first."

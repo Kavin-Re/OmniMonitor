@@ -68,12 +68,20 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    DB_NAME
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                INSTANCE ?: build(context, DB_NAME).also { INSTANCE = it }
             }
+        }
+
+        internal fun build(context: Context, name: String): AppDatabase =
+            Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
+                .addMigrations(MIGRATION_1_2)
+                .build()
+
+        /** Closes the database and runs [block] before anyone can open it again. The next caller gets a new instance. */
+        internal fun replaceWhileClosed(block: () -> Unit) = synchronized(this) {
+            INSTANCE?.close()
+            INSTANCE = null
+            block()
         }
     }
 }
