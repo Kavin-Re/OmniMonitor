@@ -131,7 +131,7 @@ fun ChildMySpaceScreen(
     val baseBudgetMin = (mainRule?.dailyBudgetMs ?: (60 * 60_000L)) / 60_000L
     val budgetMin = (baseBudgetMin + holidayGraceMin + borrowAdjMin).coerceAtLeast(0L)
     val usedMin = usedMs / 60_000L
-    val leftMin = if (lockNow) 0L else (budgetMin - usedMin).coerceAtLeast(0L)
+    val leftMin = if (lockNow) 0L else ((budgetMin * 60_000L - usedMs) / 60_000L).coerceAtLeast(0L)
     val inGraceNow = holidayGraceMin > 0 && usedMin >= baseBudgetMin && leftMin > 0
     val progress = if (budgetMin > 0L) (usedMin.toFloat() / budgetMin.toFloat()).coerceIn(0f, 1f) else 0f
 

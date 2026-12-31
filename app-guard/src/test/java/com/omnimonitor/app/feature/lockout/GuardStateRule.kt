@@ -1,6 +1,7 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import com.omniguard.app.PrivilegedShellExecutor
 import com.omnimonitor.app.core.database.AppDatabase
@@ -39,6 +40,7 @@ class GuardStateRule : ExternalResource() {
         UrlBarGamingWatcher.interactiveWindowPackages = emptySet()
         clearFlow(UrlBarGamingWatcher, "_lastMatch")
         setStatic(TrustedTimeClock, "appContext", null)
+        clearFileProviderPaths()
         setStatic(TrustedTimeClock, "behindWallClock", false)
     }
 
@@ -64,6 +66,12 @@ class GuardStateRule : ExternalResource() {
                 is MutableSet<*> -> if (field.name == "sentWarnings") value.clear()
             }
         }
+    }
+
+    /** FileProvider remembers the folders of the first test, and every test has its own data folder. */
+    private fun clearFileProviderPaths() {
+        val cache = FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null)
+        (cache as MutableMap<*, *>).clear()
     }
 
     private fun setStatic(owner: Any, name: String, value: Any?) =

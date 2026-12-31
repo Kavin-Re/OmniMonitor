@@ -159,7 +159,9 @@ object FamilyInbox {
                     context = context,
                     sequence = outcome.request.sequence,
                     requestedMinutes = outcome.request.requestedMinutes,
-                    reason = outcome.request.reason
+                    reason = outcome.request.reason,
+                    peerId = outcome.request.pairId,
+                    issuedAtUtc = outcome.request.issuedAtUtc
                 )
                 "Time request: +${outcome.request.requestedMinutes}m (${outcome.request.reason})"
             }

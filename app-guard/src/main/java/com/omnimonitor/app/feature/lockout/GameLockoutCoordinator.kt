@@ -655,6 +655,7 @@ object GameLockoutCoordinator {
         )
         val policyInputs = mutableListOf<RuleLockInput>()
         val rulesLockedThisTick = mutableSetOf<String>()
+        var burstThisTick: Boolean? = null // One opening counts once, also for an app in several rules.
         val enforcedThisTick = mutableMapOf<String, String>()
         val canShowChooser = Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isServiceEnabled(context)
         val adultSessionTarget = SharedAppSessionManager.getActiveAdultSession(context, nowElapsed)
@@ -913,7 +914,7 @@ object GameLockoutCoordinator {
             }
 
             val launchBurstTriggered = if (foregroundPkg != null && foregroundPkg != lastObservedForegroundPkg && foregroundPkg in members) {
-                ScheduleAndBurstEngine.recordLaunchAndCheckBurst(foregroundPkg, nowElapsed)
+                burstThisTick ?: ScheduleAndBurstEngine.recordLaunchAndCheckBurst(foregroundPkg, nowElapsed).also { burstThisTick = it }
             } else false
             if (launchBurstTriggered) {
                 val burstRule = if (effectiveRule.cooldownMinutes > 0) effectiveRule else effectiveRule.copy(cooldownMinutes = 5)
@@ -1009,6 +1010,7 @@ object GameLockoutCoordinator {
         lastTickElapsedMs = 0L
         foregroundCursor = ForegroundEventCursor()
         openedPkg = null
+        lastObservedForegroundPkg = null
     }
 
     /** Returns how many suspensions and picture-in-picture changes were undone. */

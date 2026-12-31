@@ -739,6 +739,8 @@ fun LockoutRoute(
                     }
                 }
 
+                item { LockSelfTestCard() }
+
                 item {
                     GroupedSection(title = "Quick Toggles") {
                             SwitchRow(checked = sleepEnabled, onCheckedChange = { on ->
@@ -841,6 +843,8 @@ fun LockoutRoute(
                                         if (firewall.isActive && firewall.bypassedByPrivateDns) {
                                             "Private DNS is set to a provider in Android's network settings, so it goes around " +
                                                 "this filter. Set it to Automatic."
+                                        } else if (firewall.dnsSinkholePaused) {
+                                            "Paused while apps are blocked from the internet."
                                         } else {
                                             "Blocks web games & YouTube embeds inside Telegram/WhatsApp/Discord."
                                         },

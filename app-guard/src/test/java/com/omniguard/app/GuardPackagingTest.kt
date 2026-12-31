@@ -7,6 +7,8 @@ import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Rule
+import com.omnimonitor.app.feature.lockout.GuardStateRule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -16,6 +18,8 @@ import org.xmlpull.v1.XmlPullParser
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class GuardPackagingTest {
+    @get:Rule val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     @Test

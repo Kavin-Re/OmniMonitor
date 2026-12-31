@@ -24,6 +24,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -35,6 +36,8 @@ import org.robolectric.shadows.ShadowProcess
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class GuardPolicyFixesTest {
+    @get:Rule val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val dao get() = AppDatabase.getInstance(context).lockDao()
 

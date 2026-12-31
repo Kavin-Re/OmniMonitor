@@ -22,6 +22,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,6 +35,8 @@ import org.robolectric.shadows.ShadowSystemClock
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class RuleRuntimeTest {
+    @get:Rule val state = GuardStateRule()
+
     private val context: Application = ApplicationProvider.getApplicationContext()
     private val youtube = "com.google.android.youtube"
     private val spotify = "com.spotify.music"
@@ -101,6 +104,20 @@ class RuleRuntimeTest {
         tickWith("game.b", afterMs = 45_000L)
         assertNull(dao.getTimer("a:COOLDOWN"))
         assertNotNull(dao.getTimer("b:COOLDOWN"))
+    }
+
+    @Test
+    fun anAppInTwoRulesCountsEachOpeningOnce() = runBlocking {
+        addRule("c", "game.a")
+        repeat(6) {
+            open("game.a")
+            open("com.example.launcher")
+        }
+        assertNull(dao.getTimer("a:COOLDOWN"))
+        assertNull(dao.getTimer("c:COOLDOWN"))
+        open("game.a")
+        assertNotNull(dao.getTimer("a:COOLDOWN"))
+        assertNotNull(dao.getTimer("c:COOLDOWN"))
     }
 
     @Test

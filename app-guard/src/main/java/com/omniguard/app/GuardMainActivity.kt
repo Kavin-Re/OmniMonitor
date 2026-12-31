@@ -3,6 +3,7 @@ package com.omniguard.app
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -258,7 +259,10 @@ class GuardMainActivity : ComponentActivity() {
                                                     dao.upsertRule(rule.copy(dailyBudgetMs = limitMins * 60_000L, updatedAtUtc = System.currentTimeMillis()))
                                                 }
                                                 if (hasRoot) {
-                                                    RootShellExecutor.bootstrapSharedPhonePermissions(this@GuardMainActivity)
+                                                    val report = RootShellExecutor.bootstrapSharedPhonePermissions(this@GuardMainActivity)
+                                                    withContext(Dispatchers.Main) {
+                                                        Toast.makeText(this@GuardMainActivity, report, Toast.LENGTH_LONG).show()
+                                                    }
                                                 }
                                                 OwnerSession.open()
                                                 OwnerSetupSecrets.ensureRecoveryCodes(dao)

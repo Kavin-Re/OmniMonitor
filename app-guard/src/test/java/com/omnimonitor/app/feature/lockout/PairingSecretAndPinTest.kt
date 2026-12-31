@@ -23,6 +23,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -73,6 +74,8 @@ class FakeKeystoreProvider : Provider("AndroidKeyStore", 1.0, "test") {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class PairingSecretAndPinTest {
+    @get:Rule val state = GuardStateRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val prefs = context.getSharedPreferences("omnimonitor_parent_child", Context.MODE_PRIVATE)
     private val secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"

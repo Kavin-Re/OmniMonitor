@@ -32,6 +32,8 @@ import org.robolectric.shadows.ShadowSettings
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class LockScreenTest {
+    @get:Rule val state = GuardStateRule()
+
     @get:Rule
     val compose = createEmptyComposeRule()
 
