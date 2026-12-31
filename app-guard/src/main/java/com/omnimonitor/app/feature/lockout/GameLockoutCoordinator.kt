@@ -48,6 +48,8 @@ data class LiveLockoutBanner(
     val warningMinutesLeft: Int?
 )
 
+private data class LiveCountdown(val packageName: String, val remainingMs: Long, val inSaveGrace: Boolean)
+
 object GameLockoutCoordinator {
     const val DEFAULT_GAMES_POOL_ID = "games_pool_default"
 
@@ -73,14 +75,8 @@ object GameLockoutCoordinator {
     @Volatile
     private var lastTickElapsedMs: Long = 0L
 
-    @Volatile
-    private var continuousSessionMs: Long = 0L
-
-    @Volatile
-    private var lastGameActiveElapsedMs: Long = 0L
-
     private val sentWarnings = mutableSetOf<String>()
-    private val foregroundCursor = ForegroundEventCursor()
+    private var foregroundCursor = ForegroundEventCursor()
 
     /** Whether the last tick saw something with a limit. If not, the next tick may wait longer. */
     @Volatile
@@ -138,8 +134,6 @@ object GameLockoutCoordinator {
         )
         studySchedule = studySchedule.copy(enabled = prefs.getBoolean("study_enabled", false))
         mindfulPauseEnabled = prefs.getBoolean("mindful_pause_enabled", false)
-        continuousSessionMs = prefs.getLong("continuous_session_ms", 0L)
-        lastGameActiveElapsedMs = prefs.getLong("last_game_active_elapsed_ms", 0L)
     }
 
     fun setSleepWindow(context: Context, startMinuteOfDay: Int, endMinuteOfDay: Int) {
@@ -369,7 +363,7 @@ object GameLockoutCoordinator {
             .setSilent(true)
             .build()
 
-        val title = if (inSaveGrace) "Time's up — 2m to save & exit" else "$appLabel • Focus timer"
+        val title = if (inSaveGrace) "Time's up — save & exit" else "$appLabel • Focus timer"
         val builder = NotificationCompat.Builder(context, LIVE_TIMER_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
@@ -608,6 +602,7 @@ object GameLockoutCoordinator {
         if (enabledRules.isEmpty()) {
             _liveBanner.value = null
             limitedAppVisible = false
+            cancelLiveCountdownNotification(context)
             publishAndReconcile(context, dao, DesiredLockState())
             return
         }
@@ -662,6 +657,11 @@ object GameLockoutCoordinator {
         val adultSessionTarget = SharedAppSessionManager.getActiveAdultSession(context, nowElapsed)
             ?.let { SharedAppSessionManager.canonicalTargetKey(it.targetKey) }
 
+        val savedRuntime = RuleRuntimeStore.load(context, nowElapsed)
+        val runtimeByRule = savedRuntime.filterKeys { id -> enabledRules.any { it.ruleId == id } }.toMutableMap()
+        // One countdown is shown for all rules: the one that ends first.
+        var countdown: LiveCountdown? = null
+
         var sawLimitedApp = activeWebGameTag != null
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
@@ -691,7 +691,7 @@ object GameLockoutCoordinator {
             if (hasActivePass && !studySprintActive && !allowance.lockNow) continue // Not locked: left out of policyInputs.
 
             val cooldownActive = validTimers.any { it.timerType == "COOLDOWN" }
-            val gapSinceActive = if (lastGameActiveElapsedMs > 0L) (nowElapsed - lastGameActiveElapsedMs) else 0L
+            val runtime = runtimeByRule[rule.ruleId] ?: RuleRuntimeState()
             val effectiveBudgetMs = allowance.effectiveBudgetMs
             val effectiveRule = if (effectiveBudgetMs != rule.dailyBudgetMs) {
                 rule.copy(dailyBudgetMs = effectiveBudgetMs)
@@ -783,7 +783,7 @@ object GameLockoutCoordinator {
                 ) {
                     SharedGateDecision.ALLOW_ADULT_UNCOUNTED -> {
                         val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
-                        effectiveVisiblePackages = visiblePackages.filterNot { pkg ->
+                        effectiveVisiblePackages = effectiveVisiblePackages.filterNot { pkg ->
                             SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
                         }.toSet()
                     }
@@ -808,7 +808,7 @@ object GameLockoutCoordinator {
                             }
                             BlockerLauncher.launch(context, chooserIntent)
                             val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
-                            effectiveVisiblePackages = visiblePackages.filterNot { pkg ->
+                            effectiveVisiblePackages = effectiveVisiblePackages.filterNot { pkg ->
                                 SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
                             }.toSet()
                         }
@@ -827,16 +827,18 @@ object GameLockoutCoordinator {
                     isInteractive = isInteractive,
                     isKeyguardLocked = isKeyguardLocked,
                     interruptionFilter = interruptionFilter,
-                    continuousSessionMs = continuousSessionMs,
-                    gapSinceLastActiveMs = gapSinceActive,
+                    continuousSessionMs = runtime.sessionMs,
+                    gapSinceLastActiveMs = runtime.gapMs(nowElapsed),
                     cooldownActive = cooldownActive,
                     deltaMs = deltaMs
                 )
             )
 
             if (!tickResult.pauseCounting && !isScheduledLock && deltaMs > 0L) {
-                lastGameActiveElapsedMs = nowElapsed
-                continuousSessionMs = if (tickResult.resetContinuousSession) 0L else continuousSessionMs + deltaMs
+                runtimeByRule[rule.ruleId] = RuleRuntimeState(
+                    sessionMs = if (tickResult.resetContinuousSession) 0L else runtime.sessionMs + deltaMs,
+                    lastActiveElapsedMs = nowElapsed
+                )
                 val updated = LockPolicyEngine.addUnionPoolDelta(currentUsage, rule.ruleId, cycleKey, deltaMs, nowUtc)
                 val withGraceFlag = if (tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
                     updated.usedMs >= effectiveRule.dailyBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS
@@ -861,7 +863,7 @@ object GameLockoutCoordinator {
                     )
                 }
             } else if (tickResult.resetContinuousSession) {
-                continuousSessionMs = 0L
+                runtimeByRule[rule.ruleId] = runtime.copy(sessionMs = 0L)
             }
 
             if (tickResult.startCooldown && rule.cooldownMinutes > 0) {
@@ -889,23 +891,12 @@ object GameLockoutCoordinator {
 
             if (!suppressNudges && !tickResult.pauseCounting && tickResult.triggeringPackage != null) {
                 val usedTotal = (currentUsage?.usedMs ?: 0L) + deltaMs
-                val remMs = (effectiveRule.dailyBudgetMs - usedTotal).coerceAtLeast(0L)
                 val inGrace = tickResult.action == EnforcementAction.SAVE_GRACE_ACTIVE
-                val timerRemMs = if (inGrace) SessionEnforcementEngine.SAVE_GRACE_MS else remMs
-                if (timerRemMs > 0L) {
-                    updateLiveCountdownNotification(
-                        context = context,
-                        nm = nm,
-                        appLabel = getHumanAppLabel(context, tickResult.triggeringPackage),
-                        remainingMs = timerRemMs,
-                        inSaveGrace = inGrace,
-                        isTwoPhone = ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED
-                    )
-                } else {
-                    cancelLiveCountdownNotification(context)
+                val endsAtUsedMs = effectiveRule.dailyBudgetMs + if (inGrace) SessionEnforcementEngine.SAVE_GRACE_MS else 0L
+                val left = endsAtUsedMs - usedTotal
+                if (left > 0L && left < (countdown?.remainingMs ?: Long.MAX_VALUE)) {
+                    countdown = LiveCountdown(tickResult.triggeringPackage, left, inGrace)
                 }
-            } else if (suppressNudges || tickResult.pauseCounting) {
-                cancelLiveCountdownNotification(context)
             }
 
             if (tickResult.triggeringPackage != null && tickResult.action != EnforcementAction.NONE) {
@@ -946,10 +937,17 @@ object GameLockoutCoordinator {
         }
         limitedAppVisible = sawLimitedApp
         lastObservedForegroundPkg = foregroundPkg
-        context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE).edit()
-            .putLong("continuous_session_ms", continuousSessionMs)
-            .putLong("last_game_active_elapsed_ms", lastGameActiveElapsedMs)
-            .apply()
+        if (runtimeByRule != savedRuntime) RuleRuntimeStore.save(context, runtimeByRule)
+        countdown?.let {
+            updateLiveCountdownNotification(
+                context = context,
+                nm = nm,
+                appLabel = getHumanAppLabel(context, it.packageName),
+                remainingMs = it.remainingMs,
+                inSaveGrace = it.inSaveGrace,
+                isTwoPhone = ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED
+            )
+        } ?: cancelLiveCountdownNotification(context)
         publishAndReconcile(context, dao, LockStateEngine.computeDesired(policyInputs, rulesLockedThisTick, enforcedThisTick))
     }
 
@@ -984,6 +982,7 @@ object GameLockoutCoordinator {
     internal fun resetReconcilerForTest() {
         reconciler = null
         lastTickElapsedMs = 0L
+        foregroundCursor = ForegroundEventCursor()
     }
 
     /** Returns how many suspensions and picture-in-picture changes were undone. */
