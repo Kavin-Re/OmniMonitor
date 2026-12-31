@@ -1,14 +1,13 @@
 package com.omnimonitor.app.feature.lockout
 
-import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
+import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.lang.reflect.Proxy
 
 class Batch1LockoutAuthTest {
     private fun baseRule(budgetMs: Long = 600_000L, maxSessionMs: Long = 1_800_000L) = LockRuleEntity(
@@ -130,18 +129,14 @@ class Batch1LockoutAuthTest {
 
     @Test
     fun totpVerificationService_rejectsNullOrDisabledConfig() = runBlocking {
-        val fakeDao = Proxy.newProxyInstance(
-            LockDao::class.java.classLoader,
-            arrayOf(LockDao::class.java)
-        ) { _, method, _ ->
-            when (method.name) {
-                "getTotpConfig" -> null
-                "getUnusedRecoveryCodes" -> emptyList<Any>()
-                else -> null
-            }
-        } as LockDao
-
-        val outcome = TotpVerificationService.verifyAndPersist(fakeDao, "123456", 1000L, 1000L)
+        val outcome = TotpVerificationService.verifyAndPersist(FakeLockDao(), "123456", 1000L, 1000L)
         assertFalse(outcome.authorized)
+        assertEquals("TOTP not configured", outcome.message)
+
+        // Even the right code does not count while the authenticator is turned off.
+        val secret = ByteArray(20) { it.toByte() }
+        val off = TotpConfigEntity(1, false, false, "SHA1", 6, 30, "a", "x", "y", -1L, 0, 0L, 0L)
+        val code = TotpEngine.generateCodeAtTime(secret, 1L)
+        assertFalse(TotpVerificationService.verifyAndPersist(FakeLockDao(off), code, 1000L, 1000L) { secret }.authorized)
     }
 }
