@@ -593,7 +593,7 @@ object GameLockoutCoordinator {
         } else 0L
         lastTickElapsedMs = nowElapsed
 
-        val nowUtc = resolveTrustedNowAndPersistAnchor(context, nowElapsed)
+        val nowUtc = TrustedTimeClock.now(context = context, elapsedRealtimeMs = nowElapsed).trustedUtcMs
         runCatching { GuestVisitManager.isGuestVisitActive(context, dao, nowUtc, nowElapsed) }
         val pmPower = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -1265,36 +1265,6 @@ object GameLockoutCoordinator {
             is QrFamilyOutcome.Rejected -> "Command rejected: ${outcome.reason}"
             else -> "This is not a parent command."
         }
-    }
-
-    private fun resolveTrustedNowAndPersistAnchor(context: Context, nowElapsedMs: Long): Long {
-        val prefs = context.getSharedPreferences("omnimonitor_lock_state", Context.MODE_PRIVATE)
-        val bootCount = runCatching {
-            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0).toString()
-        }.getOrDefault("0")
-        val savedAnchor = if (prefs.contains("anchor_utc_ms")) {
-            MonotonicTimeAnchor(
-                anchorUtcMs = prefs.getLong("anchor_utc_ms", 0L),
-                anchorElapsedMs = prefs.getLong("anchor_elapsed_ms", 0L),
-                anchorBootId = prefs.getString("anchor_boot_id", "") ?: ""
-            )
-        } else null
-
-        val wallNow = System.currentTimeMillis()
-        val reading = TrustedTimeClock.now(
-            anchor = savedAnchor,
-            currentBootId = bootCount,
-            elapsedRealtimeMs = nowElapsedMs,
-            wallClockUtcMs = wallNow
-        )
-        if (reading.isNetworkSynced || savedAnchor == null || savedAnchor.anchorBootId != bootCount) {
-            prefs.edit()
-                .putLong("anchor_utc_ms", reading.trustedUtcMs)
-                .putLong("anchor_elapsed_ms", nowElapsedMs)
-                .putString("anchor_boot_id", bootCount)
-                .apply()
-        }
-        return reading.trustedUtcMs
     }
 
     /**

@@ -27,6 +27,7 @@ object TotpVerificationService {
     ): TotpChallengeOutcome {
         val outcome = checkPinOrTotp(context, dao, candidate, nowUtcMs, elapsedRealtimeMs, secretUnwrapper)
         if (outcome.authorized) {
+            if (outcome.genuineCode) TrustedTimeClock.confirmAtLeast(context, TrustedTimeClock.codeCheckTime(nowUtcMs) - 30_000L)
             // The owner just proved who they are, so a key invalidated by a new fingerprint may be replaced.
             com.omnimonitor.app.core.security.AppLockGuard.resetOwnerBiometricKeyIfInvalidated()
         }
@@ -129,13 +130,15 @@ object TotpVerificationService {
             ?: return TotpChallengeOutcome(authorized = false, message = "Keystore unwrap failed")
 
         val algo = if (config.algorithm == "SHA256") TotpAlgorithm.SHA256 else TotpAlgorithm.SHA1
+        // Codes follow the real time, while the lockout above stays on the trusted time that nobody can move.
+        val codeTimeUtcMs = TrustedTimeClock.codeCheckTime(nowUtcMs)
         val res = TotpEngine.verifyWithGuards(
             secret = secret,
             candidateCode = trimmed,
-            nowUtcMs = nowUtcMs,
+            nowUtcMs = codeTimeUtcMs,
             lastAcceptedStep = config.lastAcceptedStep,
             failedAttempts = config.failedAttempts,
-            lockoutUntilUtc = config.lockoutUntilUtc,
+            lockoutUntilUtc = 0L,
             periodSeconds = config.periodSeconds,
             digits = config.digits,
             algorithm = algo,
@@ -152,7 +155,7 @@ object TotpVerificationService {
                         updatedAtUtc = nowUtcMs
                     )
                 )
-                TotpChallengeOutcome(authorized = true, message = "TOTP accepted")
+                TotpChallengeOutcome(authorized = true, message = "TOTP accepted", genuineCode = true)
             }
             is TotpVerifyResult.ReplayRejected -> {
                 TotpChallengeOutcome(authorized = false, message = "Code already used for this 30s window (wait for next code)", genuineCode = true)
@@ -165,14 +168,15 @@ object TotpVerificationService {
                 TotpChallengeOutcome(authorized = false, message = "Locked for ${waitSec}s due to failed attempts")
             }
             is TotpVerifyResult.Invalid -> {
+                val lockoutUntilUtc = if (res.lockoutUntilUtc > 0L) res.lockoutUntilUtc - (codeTimeUtcMs - nowUtcMs) else 0L
                 dao.upsertTotpConfig(
                     config.copy(
                         failedAttempts = res.failedAttempts,
-                        lockoutUntilUtc = res.lockoutUntilUtc,
+                        lockoutUntilUtc = lockoutUntilUtc,
                         updatedAtUtc = nowUtcMs
                     )
                 )
-                if (res.lockoutUntilUtc > nowUtcMs) {
+                if (lockoutUntilUtc > nowUtcMs) {
                     dao.insertLockEvent(
                         LockEventEntity(
                             timestampUtc = nowUtcMs,
@@ -189,7 +193,7 @@ object TotpVerificationService {
                 }
                 TotpChallengeOutcome(
                     authorized = false,
-                    message = if (res.lockoutUntilUtc > nowUtcMs) {
+                    message = if (lockoutUntilUtc > nowUtcMs) {
                         "Invalid code (${res.failedAttempts} fails) — locked out"
                     } else {
                         "Invalid code (attempt ${res.failedAttempts})"

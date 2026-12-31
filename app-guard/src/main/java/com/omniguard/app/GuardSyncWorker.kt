@@ -17,6 +17,7 @@ import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.feature.lockout.BleP2pSyncManager
 import com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.GrantsLedger
 import com.omnimonitor.app.feature.lockout.OtaUpdateManager
 import com.omnimonitor.app.feature.lockout.RemoteRelayClient
 import com.omnimonitor.app.feature.lockout.WifiP2pSyncManager
@@ -49,6 +50,7 @@ class GuardSyncWorker(
             db.lockDao().pruneOldUsageJournal(cutoff)
             db.lockDao().pruneOldLockEvents(cutoff)
             db.meshDao().pruneSentOutbox(cutoff)
+            GrantsLedger.prune(applicationContext, cutoff)
         }
         if (inputData.getBoolean("flush_p2p", false)) {
             runCatching { WifiP2pSyncManager.triggerImmediateFlush(applicationContext) }

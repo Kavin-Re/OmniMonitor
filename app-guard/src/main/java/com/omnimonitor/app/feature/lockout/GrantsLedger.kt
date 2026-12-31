@@ -163,5 +163,5 @@ object GrantsLedger {
         }
     }
 
-    suspend fun prune(context: Context, nowUtc: Long) = grants(context).deleteExpiredBefore(nowUtc - 90L * DAY_MS)
+    suspend fun prune(context: Context, beforeUtc: Long) = grants(context).deleteExpiredBefore(beforeUtc)
 }

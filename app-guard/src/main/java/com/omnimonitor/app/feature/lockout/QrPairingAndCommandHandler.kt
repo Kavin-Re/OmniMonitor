@@ -30,6 +30,14 @@ object QrPairingAndCommandHandler {
         rawPayload: String,
         nowUtcMs: Long,
         ownerAuthorized: Boolean
+    ): QrFamilyOutcome = route(context, dao, rawPayload, TrustedTimeClock.codeCheckTime(nowUtcMs), ownerAuthorized)
+
+    private suspend fun route(
+        context: Context,
+        dao: LockDao,
+        rawPayload: String,
+        nowUtcMs: Long,
+        ownerAuthorized: Boolean
     ): QrFamilyOutcome {
         val trimmed = rawPayload.trim()
         if (trimmed.length > 8192) {
@@ -113,6 +121,7 @@ object QrPairingAndCommandHandler {
                 is CommandVerifyResult.Valid -> {
                     val cmd = res.command
                     ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
+                    TrustedTimeClock.confirmAtLeast(context, cmd.issuedAtUtc)
                     val msg = applyVerifiedCommand(context, dao, cmd, nowUtcMs)
                     logEvent(
                         dao, nowUtcMs, cmd.ruleId, "PARENT_COMMAND_APPLIED",
