@@ -76,6 +76,7 @@ import com.omnimonitor.app.core.resilience.OemCompatibilityRegistry
 import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.qr.QrScannerDialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -126,7 +127,7 @@ fun LockoutRoute(
     var discoveredGames by remember { mutableStateOf<List<DiscoveredGameApp>>(emptyList()) }
     var activeSuspensions by remember { mutableStateOf<List<LockSuspensionEntity>>(emptyList()) }
     var activePipJournals by remember { mutableStateOf<List<PipAppOpJournalEntity>>(emptyList()) }
-    var usages by remember { mutableStateOf<List<LockPoolUsageEntity>>(emptyList()) }
+    var ruleUsage by remember { mutableStateOf<Map<String, RuleUsageSummary>>(emptyMap()) }
     var totpConfig by remember { mutableStateOf<TotpConfigEntity?>(null) }
     var openGap by remember { mutableStateOf(ProtectionHeartbeat.openGap(context)) }
     var healthStatus by remember { mutableStateOf<ProtectionHealthStatus?>(null) }
@@ -236,8 +237,7 @@ fun LockoutRoute(
             totpConfig = dao.getTotpConfig()
             noUnlockNeeded = OwnerAuth.needsNoUnlock(context, dao)
             val nowUtc = TrustedTimeClock.now().trustedUtcMs
-            val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, defaultRule.zoneId, defaultRule.resetHour)
-            usages = listOfNotNull(dao.getPoolUsage(defaultRule.ruleId, cycleKey))
+            ruleUsage = dao.observeRules().first().associate { it.ruleId to FocusStreakTracker.load(dao, it, nowUtc) }
             val a11yExpected = ParentCommandEngine.hasLocalParentPin(context) || defaultRule.enabled
             healthStatus = ProtectionHealthMonitor.evaluate(
                 context = context,
@@ -253,8 +253,8 @@ fun LockoutRoute(
 
     val partnerMode = totpConfig?.partnerMode == true
     val mainRule = rules.firstOrNull { it.ruleId == GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }
-    val mainUsage = usages.firstOrNull { it.ruleId == GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }
-    val usedMin = (mainUsage?.usedMs ?: 0L) / 60_000L
+    val mainUsage = ruleUsage[GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID]
+    val usedMin = (mainUsage?.today?.usedMs ?: 0L) / 60_000L
     val budgetMin = (mainRule?.dailyBudgetMs ?: 0L) / 60_000L
     val progress = if (budgetMin > 0L) (usedMin.toFloat() / budgetMin.toFloat()).coerceIn(0f, 1f) else 1f
 
@@ -696,8 +696,8 @@ fun LockoutRoute(
                             }
                         }
 
-                        val streak = FocusStreakTracker.compute(usages, mainRule?.dailyBudgetMs ?: 0L)
-                        if (streak.streakDays > 0) {
+                        val streak = mainUsage?.streak
+                        if (streak != null && streak.streakDays > 0) {
                             StatusPill(
                                 text = "Focus Streak: ${streak.streakDays}d under budget (${streak.totalMinutesSaved}m saved)",
                                 tone = StatusTone.GOOD
@@ -1213,7 +1213,7 @@ fun LockoutRoute(
                     }
                 }
                 items(rules, key = { it.ruleId }) { rule ->
-                    val usage = usages.firstOrNull { it.ruleId == rule.ruleId && it.packageName == LockPolicyEngine.UNION_PACKAGE }
+                    val usage = ruleUsage[rule.ruleId]?.today
                     var expandedRuleApps by remember(rule.ruleId) { mutableStateOf(false) }
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1495,7 +1495,7 @@ fun LockoutRoute(
                                     OutlinedButton(onClick = {
                                         gate.require("Export the digest") {
                                             scope.launch {
-                                                val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, usages, events)
+                                                val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, ruleUsage.values.mapNotNull { it.today }, events)
                                                 val outFile = withContext(Dispatchers.IO) {
                                                     java.io.File(context.filesDir, "omnimonitor_digest_${System.currentTimeMillis()}.csv").apply {
                                                         writeText(csv)

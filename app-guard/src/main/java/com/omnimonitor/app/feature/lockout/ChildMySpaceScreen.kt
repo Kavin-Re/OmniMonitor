@@ -111,8 +111,8 @@ fun ChildMySpaceScreen(
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 val cKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
                 todayCycleKey = cKey
-                val usage = dao.getPoolUsage(r.ruleId, cKey)
-                usedMs = usage?.usedMs ?: 0L
+                val usage = FocusStreakTracker.load(dao, r, nowUtc)
+                usedMs = usage.today?.usedMs ?: 0L
                 val journal = dao.getUsageJournal(r.ruleId, cKey)
                 usageBreakdown = UsageSessionAggregator.aggregate(journal)
                 val allowance = GrantsLedger.allowance(context, r, nowUtc)
@@ -120,11 +120,9 @@ fun ChildMySpaceScreen(
                 borrowAdjMin = allowance.adjustmentMinutes
                 borrowedToday = allowance.borrowedThisCycle
                 lockNow = allowance.lockNow
-                val history = dao.getRecentPoolUsages(r.ruleId, 7)
-                recentUsages = history
-                val streak = FocusStreakTracker.compute(history, r.dailyBudgetMs, currentCycleKey = cKey)
-                streakDays = streak.streakDays
-                streakSavedMin = streak.totalMinutesSaved
+                recentUsages = usage.recent.take(7)
+                streakDays = usage.streak.streakDays
+                streakSavedMin = usage.streak.totalMinutesSaved
             }
             kotlinx.coroutines.delay(10_000L)
         }

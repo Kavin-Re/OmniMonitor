@@ -1,13 +1,28 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
+import com.omnimonitor.app.core.database.entity.LockRuleEntity
 
 data class FocusStreakSummary(
     val streakDays: Int,
     val totalMinutesSaved: Long
 )
 
+/** What one rule has used in its current cycle, and its streak over the cycles before. */
+data class RuleUsageSummary(val today: LockPoolUsageEntity?, val recent: List<LockPoolUsageEntity>, val streak: FocusStreakSummary)
+
 object FocusStreakTracker {
+    suspend fun load(dao: LockDao, rule: LockRuleEntity, nowUtc: Long): RuleUsageSummary {
+        val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
+        val recent = dao.getRecentPoolUsages(rule.ruleId, 30)
+        return RuleUsageSummary(
+            today = recent.firstOrNull { it.cycleKey == cycleKey },
+            recent = recent,
+            streak = compute(recent, rule.dailyBudgetMs, currentCycleKey = cycleKey)
+        )
+    }
+
     fun compute(
         dailyUsagesDesc: List<LockPoolUsageEntity>,
         dailyBudgetMs: Long,
