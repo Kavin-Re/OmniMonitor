@@ -130,9 +130,15 @@ fun LockoutRoute(
     var totpConfig by remember { mutableStateOf<TotpConfigEntity?>(null) }
     var healthStatus by remember { mutableStateOf<ProtectionHealthStatus?>(null) }
     var drillMode by remember { mutableStateOf(GameLockoutCoordinator.drillModeEnabled) }
-    var setupSecretBase32 by remember { mutableStateOf<String?>(null) }
-    var setupRecoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
-    var totpInput by remember { mutableStateOf("") }
+    val gate = rememberOwnerGate(dao)
+    val ownerSessionSeconds by rememberOwnerSessionSeconds()
+    val ownerUnlocked = ownerSessionSeconds > 0L
+    // Starts false so that secrets stay hidden until the credential check has finished.
+    var noUnlockNeeded by remember { mutableStateOf(false) }
+    val secretsVisible = ownerUnlocked || noUnlockNeeded
+    val pendingTotpSecret by OwnerSetupSecrets.pendingTotpSecret.collectAsState()
+    val recoveryCodesToSave by OwnerSetupSecrets.recoveryCodes.collectAsState()
+    var totpConfirmInput by remember { mutableStateOf("") }
     var sharedPinInput by remember { mutableStateOf("") }
     var manualPkgInput by remember { mutableStateOf("") }
     var gameSearch by remember { mutableStateOf("") }
@@ -146,6 +152,7 @@ fun LockoutRoute(
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
+        OwnerSession.onPickerResult()
         if (uri != null && backupPassphrase.length >= 6) {
             scope.launch(Dispatchers.IO) {
                 val res = runCatching {
@@ -167,6 +174,7 @@ fun LockoutRoute(
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
+        OwnerSession.onPickerResult()
         if (uri != null && backupPassphrase.length >= 6) {
             scope.launch(Dispatchers.IO) {
                 val res = runCatching {
@@ -200,33 +208,18 @@ fun LockoutRoute(
     }
     var attemptedA11yEnable by remember { mutableStateOf(false) }
     var showA11yPrePrompt by remember { mutableStateOf(false) }
-    var quickPinRecoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
     var useShuffledKeypad by remember { mutableStateOf(false) }
     var shuffledDigits by remember { mutableStateOf((0..9).shuffled()) }
-    var unlockedUntilElapsedMs by remember { mutableStateOf(0L) }
-    var unlockRemainingSec by remember { mutableIntStateOf(0) }
     val isFocusFirstMode = remember {
         com.omnimonitor.app.core.datastore.DataPlanPreferences.getAppExperienceModeSync(context) ==
             com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
     }
     var showTechDiagnostics by remember { mutableStateOf(!isFocusFirstMode) }
 
-    LaunchedEffect(unlockedUntilElapsedMs) {
-        if (unlockedUntilElapsedMs <= 0L) {
-            unlockRemainingSec = 0
-            return@LaunchedEffect
-        }
-        while (true) {
-            val rem = ((unlockedUntilElapsedMs - android.os.SystemClock.elapsedRealtime()) / 1000L).toInt()
-            if (rem <= 0) {
-                unlockedUntilElapsedMs = 0L
-                unlockRemainingSec = 0
-                totpInput = ""
-                sharedPinInput = ""
-                break
-            }
-            unlockRemainingSec = rem
-            kotlinx.coroutines.delay(1_000L)
+    LaunchedEffect(secretsVisible) {
+        if (!secretsVisible) {
+            generatedCommandToken = null
+            sharedPinInput = ""
         }
     }
 
@@ -241,6 +234,7 @@ fun LockoutRoute(
             activeSuspensions = dao.getActiveSuspensions()
             activePipJournals = dao.getActivePipJournals()
             totpConfig = dao.getTotpConfig()
+            noUnlockNeeded = OwnerAuth.needsNoUnlock(context, dao)
             val nowUtc = TrustedTimeClock.now().trustedUtcMs
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, defaultRule.zoneId, defaultRule.resetHour)
             usages = listOfNotNull(dao.getPoolUsage(defaultRule.ruleId, cycleKey))
@@ -264,7 +258,8 @@ fun LockoutRoute(
     val budgetMin = (mainRule?.dailyBudgetMs ?: 0L) / 60_000L
     val progress = if (budgetMin > 0L) (usedMin.toFloat() / budgetMin.toFloat()).coerceIn(0f, 1f) else 1f
 
-    val secureScreen = partnerMode || generatedCommandToken != null || showQrScanner
+    val secureScreen = partnerMode || generatedCommandToken != null || showQrScanner || ownerUnlocked ||
+        pendingTotpSecret != null || recoveryCodesToSave.isNotEmpty()
     DisposableEffect(secureScreen) {
         val window = (context as? Activity)?.window
         if (secureScreen) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -275,40 +270,22 @@ fun LockoutRoute(
         }
     }
 
+    // Call only from inside gate.require.
     suspend fun applyQuickPreset(minutes: Int, enable: Boolean) {
-        val rule = mainRule ?: return
-        val proposed = rule.copy(
-            dailyBudgetMs = minutes * 60_000L,
-            enabled = enable,
-            updatedAtUtc = System.currentTimeMillis()
-        )
-        val preCheck = LockPolicyEngine.authorizeLoosening(rule, proposed, authGranted = false)
-        if (preCheck is PolicyMutationResult.Allowed) {
-            withContext(Dispatchers.IO) { dao.upsertRule(preCheck.rule) }
-            if (enable) GameLockoutCoordinator.startEnforcementService(context)
-            statusMessage = if (enable) "Active: ${minutes}m/day limit." else "Game guard paused."
-            refreshState()
-        } else {
-            val noLockConfigured = !ParentCommandEngine.hasLocalParentPin(context) && totpConfig?.enabled != true
-            val challenge = if (noLockConfigured) {
-                TotpChallengeOutcome(authorized = true, message = "Updated")
-            } else {
-                withContext(Dispatchers.IO) {
-                    TotpVerificationService.verifyWithPinOrTotp(context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime())
-                }
-            }
-            if (challenge.authorized) {
-                val allowed = LockPolicyEngine.authorizeLoosening(rule, proposed, authGranted = true)
-                if (allowed is PolicyMutationResult.Allowed) {
-                    withContext(Dispatchers.IO) { dao.upsertRule(allowed.rule) }
-                    if (enable) GameLockoutCoordinator.startEnforcementService(context)
-                    statusMessage = "Updated (${challenge.message})."
-                    refreshState()
-                }
-            } else {
-                statusMessage = "Enter TOTP in Security tab to loosen rule: ${challenge.message}"
-            }
+        withContext(Dispatchers.IO) {
+            // Read the rule again: it may have changed while the PIN dialog was open.
+            val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+            dao.upsertRule(
+                rule.copy(
+                    dailyBudgetMs = minutes * 60_000L,
+                    enabled = enable,
+                    updatedAtUtc = System.currentTimeMillis()
+                )
+            )
         }
+        if (enable) GameLockoutCoordinator.startEnforcementService(context)
+        statusMessage = if (enable) "Active: ${minutes}m/day limit." else "Game guard paused."
+        refreshState()
     }
 
     val pmPower = remember { context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager }
@@ -332,6 +309,8 @@ fun LockoutRoute(
     val isOwner = remember(selectedTab) { DeviceOwnerEnforcer.isDeviceOwner(context) }
     val effectiveRole = if (isOwner) DeviceRole.CHILD_MANAGED else deviceRole
     val isChildLocked = ChildModePolicy.isChildRestricted(effectiveRole, isOwner)
+
+    OwnerGateDialog(gate)
 
     if (showA11yPrePrompt) {
         androidx.compose.material3.AlertDialog(
@@ -363,7 +342,10 @@ fun LockoutRoute(
                 scope.launch {
                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
                     val outcome = withContext(Dispatchers.IO) {
-                        QrPairingAndCommandHandler.handleScannedPayload(context, dao, raw, nowUtc)
+                        QrPairingAndCommandHandler.handleScannedPayload(
+                            context, dao, raw, nowUtc,
+                            ownerAuthorized = OwnerAuth.isAuthorized(context, dao)
+                        )
                     }
                     when (outcome) {
                         is QrFamilyOutcome.Paired -> {
@@ -443,7 +425,7 @@ fun LockoutRoute(
             }
         }
 
-        if (unlockedUntilElapsedMs > 0L && unlockRemainingSec > 0) {
+        if (!noUnlockNeeded) {
             item {
                 GroupedSection {
                     Row(
@@ -452,19 +434,42 @@ fun LockoutRoute(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "PIN unlocked • Auto-locks in ${unlockRemainingSec / 60}m ${unlockRemainingSec % 60}s",
+                            text = if (ownerUnlocked) {
+                                "Owner unlocked • Locks in ${ownerSessionSeconds / 60}m ${ownerSessionSeconds % 60}s or when you leave"
+                            } else {
+                                "Changes need your PIN or code"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
                         )
-                        OutlinedButton(onClick = {
-                            unlockedUntilElapsedMs = 0L
-                            unlockRemainingSec = 0
-                            totpInput = ""
-                            sharedPinInput = ""
-                            statusMessage = "Locked now."
-                        }) {
-                            Text("Lock Now")
+                        if (ownerUnlocked) {
+                            OutlinedButton(onClick = {
+                                OwnerSession.clear()
+                                statusMessage = "Locked now."
+                            }) { Text("Lock Now") }
+                        } else {
+                            Button(onClick = { gate.require("Unlock owner controls") {} }) { Text("Unlock") }
                         }
+                    }
+                }
+            }
+        }
+
+        if (recoveryCodesToSave.isNotEmpty()) {
+            item {
+                GroupedSection(title = "Save your recovery codes") {
+                    if (secretsVisible) {
+                        Text(
+                            "Each code unlocks once if you lose your PIN or authenticator. They are shown only now.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(recoveryCodesToSave.joinToString("\n"), fontFamily = FontFamily.Monospace)
+                        Button(onClick = { OwnerSetupSecrets.markRecoveryCodesSaved() }) { Text("I Saved Them") }
+                    } else {
+                        Text("New recovery codes are waiting.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = { gate.require("Show new recovery codes") {} }) { Text("Show") }
                     }
                 }
             }
@@ -665,7 +670,11 @@ fun LockoutRoute(
                             }
                             Switch(
                                 checked = mainRule?.enabled == true,
-                                onCheckedChange = { on -> scope.launch { applyQuickPreset(budgetMin.toInt(), on) } }
+                                onCheckedChange = { on ->
+                                    gate.require(if (on) "Turn on the game limit" else "Pause the game limit") {
+                                        scope.launch { applyQuickPreset(budgetMin.toInt(), on) }
+                                    }
+                                }
                             )
                         }
 
@@ -679,9 +688,21 @@ fun LockoutRoute(
 
                             Text("1-Tap Focus Presets", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { scope.launch { applyQuickPreset(0, true) } }) { Text("Focus Now", maxLines = 1) }
-                                OutlinedButton(onClick = { scope.launch { applyQuickPreset(30, true) } }) { Text("30m", maxLines = 1) }
-                                OutlinedButton(onClick = { scope.launch { applyQuickPreset(60, true) } }) { Text("60m", maxLines = 1) }
+                                Button(onClick = {
+                                    gate.require("Block games now") {
+                                        scope.launch { applyQuickPreset(0, true) }
+                                    }
+                                }) { Text("Focus Now", maxLines = 1) }
+                                OutlinedButton(onClick = {
+                                    gate.require("Set the daily limit to 30 minutes") {
+                                        scope.launch { applyQuickPreset(30, true) }
+                                    }
+                                }) { Text("30m", maxLines = 1) }
+                                OutlinedButton(onClick = {
+                                    gate.require("Set the daily limit to 60 minutes") {
+                                        scope.launch { applyQuickPreset(60, true) }
+                                    }
+                                }) { Text("60m", maxLines = 1) }
                             }
                         }
                     }
@@ -708,9 +729,11 @@ fun LockoutRoute(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(GameLockoutCoordinator.sleepSchedule.name)
-                                Switch(checked = sleepEnabled, onCheckedChange = {
-                                    sleepEnabled = it
-                                    GameLockoutCoordinator.setScheduleEnabled(context, "sleep", it)
+                                Switch(checked = sleepEnabled, onCheckedChange = { on ->
+                                    gate.require(if (on) "Turn on Night Quiet" else "Turn off Night Quiet") {
+                                        sleepEnabled = on
+                                        GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
+                                    }
                                 })
                             }
                             var holidayGraceOn by remember { mutableStateOf(ParentCommandEngine.getHolidayGraceMinutes(context) > 0) }
@@ -723,25 +746,27 @@ fun LockoutRoute(
                                 Switch(
                                     checked = holidayGraceOn,
                                     onCheckedChange = { enabled ->
-                                        val mins = if (enabled) 30 else 0
-                                        ParentCommandEngine.setHolidayGraceMinutes(context, mins)
-                                        holidayGraceOn = enabled
-                                        if (deviceRole == DeviceRole.ADULT_PARENT) {
-                                            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
-                                            if (!b32.isNullOrBlank()) {
-                                                val tok = ParentCommandEngine.signCommand(
-                                                    TotpEngine.decodeBase32(b32),
-                                                    ParentCommandType.SET_HOLIDAY_GRACE,
-                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                    mins,
-                                                    ParentCommandEngine.nextParentSequence(context),
-                                                    TrustedTimeClock.now().trustedUtcMs
-                                                ).toTokenString()
-                                                P2pSyncQueue.enqueue(context, tok)
-                                                WifiP2pSyncManager.triggerImmediateFlush(context)
+                                        gate.require("Change Holiday Grace") {
+                                            val mins = if (enabled) 30 else 0
+                                            ParentCommandEngine.setHolidayGraceMinutes(context, mins)
+                                            holidayGraceOn = enabled
+                                            if (deviceRole == DeviceRole.ADULT_PARENT) {
+                                                val b32 = ParentCommandEngine.getPairedSecretBase32(context)
+                                                if (!b32.isNullOrBlank()) {
+                                                    val tok = ParentCommandEngine.signCommand(
+                                                        TotpEngine.decodeBase32(b32),
+                                                        ParentCommandType.SET_HOLIDAY_GRACE,
+                                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                        mins,
+                                                        ParentCommandEngine.nextParentSequence(context),
+                                                        TrustedTimeClock.now().trustedUtcMs
+                                                    ).toTokenString()
+                                                    P2pSyncQueue.enqueue(context, tok)
+                                                    WifiP2pSyncManager.triggerImmediateFlush(context)
+                                                }
                                             }
+                                            statusMessage = if (enabled) "Holiday Grace (+30m) enabled." else "Holiday Grace turned off."
                                         }
-                                        statusMessage = if (enabled) "Holiday Grace (+30m) enabled." else "Holiday Grace turned off."
                                     }
                                 )
                             }
@@ -753,9 +778,11 @@ fun LockoutRoute(
                                 Text("10s Mindful Pause Before Games")
                                 Switch(
                                     checked = mindfulPauseEnabled,
-                                    onCheckedChange = {
-                                        mindfulPauseEnabled = it
-                                        GameLockoutCoordinator.setMindfulPauseEnabled(context, it)
+                                    onCheckedChange = { on ->
+                                        gate.require("Change the mindful pause") {
+                                            mindfulPauseEnabled = on
+                                            GameLockoutCoordinator.setMindfulPauseEnabled(context, on)
+                                        }
                                     }
                                 )
                             }
@@ -767,12 +794,14 @@ fun LockoutRoute(
                                 Text("Block Web Games in Browsers")
                                 Switch(
                                     checked = gamingDomainPackEnabled,
-                                    onCheckedChange = {
-                                        gamingDomainPackEnabled = it
-                                        DnsDomainRuleRegistry.blockGamingDomains = it
-                                        DnsDomainRuleRegistry.customDomainMatcher = if (it) {
-                                            { domain -> GamingDomainPack.matchesGamingDomain(domain) != null }
-                                        } else null
+                                    onCheckedChange = { on ->
+                                        gate.require("Change web game blocking") {
+                                            gamingDomainPackEnabled = on
+                                            DnsDomainRuleRegistry.blockGamingDomains = on
+                                            DnsDomainRuleRegistry.customDomainMatcher = if (on) {
+                                                { domain -> GamingDomainPack.matchesGamingDomain(domain) != null }
+                                            } else null
+                                        }
                                     }
                                 )
                             }
@@ -792,52 +821,43 @@ fun LockoutRoute(
                                 Switch(
                                     checked = vpnDnsSinkholeActive,
                                     onCheckedChange = { enable ->
-                                        if (enable) {
-                                            DnsDomainRuleRegistry.blockGamingDomains = true
-                                            gamingDomainPackEnabled = true
-                                            DnsDomainRuleRegistry.customDomainMatcher = { domain ->
-                                                GamingDomainPack.matchesGamingDomain(domain) != null ||
-                                                    SharedAppSessionManager.isSharedTarget("webgame:$domain")
-                                            }
-                                            val prep = android.net.VpnService.prepare(context)
-                                            if (prep != null) {
-                                                vpnPrepareLauncher.launch(prep)
-                                            } else {
-                                                val vpnIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
-                                                    action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
+                                        gate.require(if (enable) "Turn on the DNS sinkhole" else "Turn off the DNS sinkhole") {
+                                            if (enable) {
+                                                DnsDomainRuleRegistry.blockGamingDomains = true
+                                                gamingDomainPackEnabled = true
+                                                DnsDomainRuleRegistry.customDomainMatcher = { domain ->
+                                                    GamingDomainPack.matchesGamingDomain(domain) != null ||
+                                                        SharedAppSessionManager.isSharedTarget("webgame:$domain")
                                                 }
-                                                androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
-                                                vpnDnsSinkholeActive = true
+                                                val prep = android.net.VpnService.prepare(context)
+                                                if (prep != null) {
+                                                    vpnPrepareLauncher.launch(prep)
+                                                } else {
+                                                    val vpnIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
+                                                        action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_START
+                                                    }
+                                                    androidx.core.content.ContextCompat.startForegroundService(context, vpnIntent)
+                                                    vpnDnsSinkholeActive = true
+                                                }
+                                            } else {
+                                                val stopIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
+                                                    action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_STOP
+                                                }
+                                                context.startService(stopIntent)
+                                                vpnDnsSinkholeActive = false
                                             }
-                                        } else {
-                                            val stopIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
-                                                action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_STOP
-                                            }
-                                            context.startService(stopIntent)
-                                            vpnDnsSinkholeActive = false
                                         }
                                     }
                                 )
                             }
                             if (!isChildLocked) {
                                 OutlinedButton(onClick = {
-                                    scope.launch {
-                                        val authRequired = ParentCommandEngine.hasLocalParentPin(context) ||
-                                            withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true }
-                                        if (authRequired) {
-                                            val ok = withContext(Dispatchers.IO) {
-                                                TotpVerificationService.verifyWithPinOrTotp(
-                                                    context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
-                                                )
-                                            }
-                                            if (!ok.authorized) {
-                                                statusMessage = "Enter Quick PIN or TOTP in Guard tab first to unlock all apps."
-                                                return@launch
-                                            }
+                                    gate.require("Unlock all apps") {
+                                        scope.launch {
+                                            val count = withContext(Dispatchers.IO) { GameLockoutCoordinator.releaseAllLocks(context) }
+                                            statusMessage = "Unlocked all ($count entries restored)."
+                                            refreshState()
                                         }
-                                        val count = withContext(Dispatchers.IO) { GameLockoutCoordinator.releaseAllLocks(context) }
-                                        statusMessage = "Unlocked all ($count entries restored)."
-                                        refreshState()
                                     }
                                 }) {
                                     Text("Unlock All Apps Now")
@@ -893,12 +913,14 @@ fun LockoutRoute(
                                 Switch(
                                     checked = countOnlyYoutube,
                                     onCheckedChange = { on ->
-                                        countOnlyYoutube = on
-                                        GameLockoutCoordinator.setCountOnlyYoutubeEnabled(context, on)
-                                        statusMessage = if (on) {
-                                            "YouTube set to Count-Only on this device (never closed/locked)."
-                                        } else {
-                                            "YouTube set to normal quota enforcement."
+                                        gate.require("Change how YouTube is counted") {
+                                            countOnlyYoutube = on
+                                            GameLockoutCoordinator.setCountOnlyYoutubeEnabled(context, on)
+                                            statusMessage = if (on) {
+                                                "YouTube set to Count-Only on this device (never closed/locked)."
+                                            } else {
+                                                "YouTube set to normal quota enforcement."
+                                            }
                                         }
                                     }
                                 )
@@ -919,12 +941,14 @@ fun LockoutRoute(
                                 Switch(
                                     checked = blockShorts,
                                     onCheckedChange = { on ->
-                                        blockShorts = on
-                                        UrlBarGamingWatcher.setShortsBlockingEnabled(context, on)
-                                        statusMessage = if (on) {
-                                            "YouTube Shorts guard enabled (App + Browser /shorts/)."
-                                        } else {
-                                            "YouTube Shorts guard disabled."
+                                        gate.require("Change Shorts blocking") {
+                                            blockShorts = on
+                                            UrlBarGamingWatcher.setShortsBlockingEnabled(context, on)
+                                            statusMessage = if (on) {
+                                                "YouTube Shorts guard enabled (App + Browser /shorts/)."
+                                            } else {
+                                                "YouTube Shorts guard disabled."
+                                            }
                                         }
                                     }
                                 )
@@ -932,7 +956,7 @@ fun LockoutRoute(
                             OutlinedTextField(
                                 value = sharedPinInput,
                                 onValueChange = { sharedPinInput = it.filter { c -> c.isDigit() }.take(8) },
-                                label = { Text(if (pinConfigured) "New / Current Quick PIN (4–8 digits)" else "Set 4–8 Digit Quick PIN") },
+                                label = { Text(if (pinConfigured) "New Quick PIN (4–8 digits, optional)" else "Set 4–8 Digit Quick PIN") },
                                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                                     keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword
@@ -982,50 +1006,37 @@ fun LockoutRoute(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = {
-                                    scope.launch {
-                                        if (sharedPinInput.length >= 4) {
-                                            if (pinConfigured) {
-                                                val check = ParentCommandEngine.verifyLocalParentPinWithGuard(context, sharedPinInput)
-                                                if (!check.authorized) {
-                                                    statusMessage = check.message
-                                                    return@launch
-                                                }
+                                    gate.require("Change Shared Phone Mode and its PIN") {
+                                        scope.launch {
+                                            if (sharedPinInput.length >= 4) {
+                                                ParentCommandEngine.setLocalParentPin(context, sharedPinInput)
+                                                pinConfigured = true
+                                                // Whoever set the PIN is the owner, so show them the codes without asking again.
+                                                OwnerSession.open()
+                                                withContext(Dispatchers.IO) { OwnerSetupSecrets.createRecoveryCodes(dao) }
+                                            } else if (!pinConfigured) {
+                                                statusMessage = "Enter at least 4 digits for the Quick PIN."
+                                                return@launch
                                             }
-                                            ParentCommandEngine.setLocalParentPin(context, sharedPinInput)
-                                            pinConfigured = true
-                                            val (plainCodes, entities) = TotpEngine.generateRecoveryCodes(6)
                                             withContext(Dispatchers.IO) {
-                                                dao.clearRecoveryCodes()
-                                                dao.insertRecoveryCodes(entities)
+                                                GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify, includeYoutube)
                                             }
-                                            quickPinRecoveryCodes = plainCodes
-                                        } else if (!pinConfigured) {
-                                            statusMessage = "Enter at least 4 digits for the Quick PIN."
-                                            return@launch
+                                            sharedPinInput = ""
+                                            statusMessage = "Shared Phone Mode active (Games${if (includeYoutube) " + YouTube" else ""}${if (includeSpotify) " + Spotify" else ""} & Night Quiet locked)."
+                                            refreshState()
                                         }
-                                        withContext(Dispatchers.IO) {
-                                            GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify, includeYoutube)
-                                        }
-                                        totpInput = sharedPinInput
-                                        unlockedUntilElapsedMs = android.os.SystemClock.elapsedRealtime() + 240_000L
-                                        sharedPinInput = ""
-                                        statusMessage = "Shared Phone Mode active (Games${if (includeYoutube) " + YouTube" else ""}${if (includeSpotify) " + Spotify" else ""} & Night Quiet locked)."
-                                        refreshState()
                                     }
                                 }) {
                                     Text(if (pinConfigured) "Activate Shared Mode" else "Set PIN & Activate")
                                 }
                                 if (pinConfigured) {
                                     OutlinedButton(onClick = {
-                                        val check = ParentCommandEngine.verifyLocalParentPinWithGuard(context, sharedPinInput)
-                                        if (check.authorized) {
+                                        gate.require("Remove the Quick PIN") {
                                             ParentCommandEngine.clearLocalParentPin(context)
                                             pinConfigured = false
                                             sharedPinInput = ""
-                                            unlockedUntilElapsedMs = 0L
                                             statusMessage = "Quick PIN cleared."
-                                        } else {
-                                            statusMessage = check.message
+                                            scope.launch { refreshState() }
                                         }
                                     }) { Text("Clear PIN") }
                                 }
@@ -1033,24 +1044,14 @@ fun LockoutRoute(
                             if (pinConfigured) {
                                 OutlinedButton(
                                     onClick = {
-                                        scope.launch {
-                                            val (plainCodes, entities) = TotpEngine.generateRecoveryCodes(6)
-                                            withContext(Dispatchers.IO) {
-                                                dao.clearRecoveryCodes()
-                                                dao.insertRecoveryCodes(entities)
+                                        gate.require("Create new recovery codes") {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { OwnerSetupSecrets.createRecoveryCodes(dao) }
                                             }
-                                            quickPinRecoveryCodes = plainCodes
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) { Text("Generate 1-Tap Emergency Recovery Codes") }
-                            }
-                            if (quickPinRecoveryCodes.isNotEmpty()) {
-                                Text(
-                                    text = "Save these single-use Emergency Recovery Codes:\n${quickPinRecoveryCodes.joinToString("  •  ")}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace
-                                )
                             }
                         }
                     }
@@ -1078,15 +1079,17 @@ fun LockoutRoute(
                             modifier = Modifier.weight(1f)
                         )
                         Button(onClick = {
-                            val pkg = manualPkgInput.trim()
-                            if (pkg.isNotEmpty()) {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, pkg, true)
+                            gate.require("Add an app to the limit") {
+                                val pkg = manualPkgInput.trim()
+                                if (pkg.isNotEmpty()) {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, pkg, true)
+                                        }
+                                        manualPkgInput = ""
+                                        statusMessage = "Added $pkg (if non-protected)."
+                                        refreshState()
                                     }
-                                    manualPkgInput = ""
-                                    statusMessage = "Added $pkg (if non-protected)."
-                                    refreshState()
                                 }
                             }
                         }) { Text("Add") }
@@ -1098,25 +1101,29 @@ fun LockoutRoute(
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    filteredGames.forEach { g ->
-                                        GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, g.packageName, true)
+                            gate.require("Add all listed apps to the limit") {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        filteredGames.forEach { g ->
+                                            GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, g.packageName, true)
+                                        }
                                     }
+                                    statusMessage = "Included ${filteredGames.size} games."
+                                    refreshState()
                                 }
-                                statusMessage = "Included ${filteredGames.size} games."
-                                refreshState()
                             }
                         }) { Text("Select All (${filteredGames.size})") }
                         OutlinedButton(onClick = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    filteredGames.forEach { g ->
-                                        GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, g.packageName, false)
+                            gate.require("Remove all listed apps from the limit") {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        filteredGames.forEach { g ->
+                                            GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, g.packageName, false)
+                                        }
                                     }
+                                    statusMessage = "Excluded ${filteredGames.size} games."
+                                    refreshState()
                                 }
-                                statusMessage = "Excluded ${filteredGames.size} games."
-                                refreshState()
                             }
                         }) { Text("Clear All") }
                     }
@@ -1138,11 +1145,13 @@ fun LockoutRoute(
                             Switch(
                                 checked = game.includedInPool,
                                 onCheckedChange = { include ->
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, game.packageName, include)
+                                    gate.require("Change which apps are limited") {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, game.packageName, include)
+                                            }
+                                            refreshState()
                                         }
-                                        refreshState()
                                     }
                                 }
                             )
@@ -1158,9 +1167,11 @@ fun LockoutRoute(
                             var sleepLabel by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.name) }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(sleepLabel)
-                                Switch(checked = sleepEnabled, onCheckedChange = {
-                                    sleepEnabled = it
-                                    GameLockoutCoordinator.setScheduleEnabled(context, "sleep", it)
+                                Switch(checked = sleepEnabled, onCheckedChange = { on ->
+                                    gate.require(if (on) "Turn on Night Quiet" else "Turn off Night Quiet") {
+                                        sleepEnabled = on
+                                        GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
+                                    }
                                 })
                             }
                             FlowRow(
@@ -1177,8 +1188,10 @@ fun LockoutRoute(
                                         selected = GameLockoutCoordinator.sleepSchedule.startMinuteOfDay == startMin &&
                                             GameLockoutCoordinator.sleepSchedule.endMinuteOfDay == endMin,
                                         onClick = {
-                                            GameLockoutCoordinator.setSleepWindow(context, startMin, endMin)
-                                            sleepLabel = GameLockoutCoordinator.sleepSchedule.name
+                                            gate.require("Change the Night Quiet hours") {
+                                                GameLockoutCoordinator.setSleepWindow(context, startMin, endMin)
+                                                sleepLabel = GameLockoutCoordinator.sleepSchedule.name
+                                            }
                                         },
                                         label = { Text(lbl, maxLines = 1) }
                                     )
@@ -1186,9 +1199,11 @@ fun LockoutRoute(
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Study Lockout (09:00–12:00)")
-                                Switch(checked = studyEnabled, onCheckedChange = {
-                                    studyEnabled = it
-                                    GameLockoutCoordinator.setScheduleEnabled(context, "study", it)
+                                Switch(checked = studyEnabled, onCheckedChange = { on ->
+                                    gate.require(if (on) "Turn on Study Lockout" else "Turn off Study Lockout") {
+                                        studyEnabled = on
+                                        GameLockoutCoordinator.setScheduleEnabled(context, "study", on)
+                                    }
                                 })
                             }
                     }
@@ -1213,12 +1228,14 @@ fun LockoutRoute(
                                     modifier = Modifier.weight(0.5f)
                                 )
                                 Button(onClick = {
-                                    val mins = customRuleMins.toIntOrNull() ?: 30
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) { GameLockoutCoordinator.createCustomRule(context, customRuleName, mins) }
-                                        customRuleName = ""
-                                        statusMessage = "Created rule ($mins m/day)."
-                                        refreshState()
+                                    gate.require("Create a rule") {
+                                        val mins = customRuleMins.toIntOrNull() ?: 30
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { GameLockoutCoordinator.createCustomRule(context, customRuleName, mins) }
+                                            customRuleName = ""
+                                            statusMessage = "Created rule ($mins m/day)."
+                                            refreshState()
+                                        }
                                     }
                                 }) { Text("Create") }
                             }
@@ -1245,22 +1262,13 @@ fun LockoutRoute(
                                 Switch(
                                     checked = rule.enabled,
                                     onCheckedChange = { on ->
-                                        scope.launch {
-                                            if (!on && (ParentCommandEngine.hasLocalParentPin(context) || withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true })) {
-                                                val ok = withContext(Dispatchers.IO) {
-                                                    TotpVerificationService.verifyWithPinOrTotp(
-                                                        context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
-                                                    )
+                                        gate.require(if (on) "Turn on ${rule.name}" else "Turn off ${rule.name}") {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    dao.upsertRule(rule.copy(enabled = on, updatedAtUtc = System.currentTimeMillis()))
                                                 }
-                                                if (!ok.authorized) {
-                                                    statusMessage = "Enter Quick PIN or TOTP in Guard tab to disable ${rule.name}."
-                                                    return@launch
-                                                }
+                                                refreshState()
                                             }
-                                            withContext(Dispatchers.IO) {
-                                                dao.upsertRule(rule.copy(enabled = on, updatedAtUtc = System.currentTimeMillis()))
-                                            }
-                                            refreshState()
                                         }
                                     }
                                 )
@@ -1271,21 +1279,12 @@ fun LockoutRoute(
                                         Text(if (expandedRuleApps) "Hide Apps" else "Pick Apps")
                                     }
                                     OutlinedButton(onClick = {
-                                        scope.launch {
-                                            if (ParentCommandEngine.hasLocalParentPin(context) || withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true }) {
-                                                val ok = withContext(Dispatchers.IO) {
-                                                    TotpVerificationService.verifyWithPinOrTotp(
-                                                        context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
-                                                    )
-                                                }
-                                                if (!ok.authorized) {
-                                                    statusMessage = "Enter Quick PIN or TOTP in Guard tab to delete ${rule.name}."
-                                                    return@launch
-                                                }
+                                        gate.require("Delete ${rule.name}") {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { dao.deleteCustomRuleWithMembers(rule.ruleId) }
+                                                statusMessage = "Deleted rule ${rule.name}."
+                                                refreshState()
                                             }
-                                            withContext(Dispatchers.IO) { dao.deleteCustomRuleWithMembers(rule.ruleId) }
-                                            statusMessage = "Deleted rule ${rule.name}."
-                                            refreshState()
                                         }
                                     }) { Text("Delete") }
                                 }
@@ -1295,12 +1294,14 @@ fun LockoutRoute(
                                             FilterChip(
                                                 selected = false,
                                                 onClick = {
-                                                    scope.launch {
-                                                        withContext(Dispatchers.IO) {
-                                                            GameLockoutCoordinator.setAppPoolMembership(context, rule.ruleId, app.packageName, included = true)
+                                                    gate.require("Add an app to ${rule.name}") {
+                                                        scope.launch {
+                                                            withContext(Dispatchers.IO) {
+                                                                GameLockoutCoordinator.setAppPoolMembership(context, rule.ruleId, app.packageName, included = true)
+                                                            }
+                                                            statusMessage = "Added ${app.label} to ${rule.name}."
+                                                            refreshState()
                                                         }
-                                                        statusMessage = "Added ${app.label} to ${rule.name}."
-                                                        refreshState()
                                                     }
                                                 },
                                                 label = { Text("+ ${app.label}") }
@@ -1333,11 +1334,13 @@ fun LockoutRoute(
                                 Switch(
                                     checked = grayscaleWindDown,
                                     onCheckedChange = { on ->
-                                        scope.launch(Dispatchers.IO) {
-                                            val ok = DeviceOwnerEnforcer.setGrayscaleWindDown(context, on)
-                                            withContext(Dispatchers.Main) {
-                                                grayscaleWindDown = if (ok) on else grayscaleWindDown
-                                                statusMessage = if (ok) "Grayscale Wind-Down ${if (on) "ON" else "OFF"}." else "Requires Device Owner, Root, or Shizuku."
+                                        gate.require("Change grayscale") {
+                                            scope.launch(Dispatchers.IO) {
+                                                val ok = DeviceOwnerEnforcer.setGrayscaleWindDown(context, on)
+                                                withContext(Dispatchers.Main) {
+                                                    grayscaleWindDown = if (ok) on else grayscaleWindDown
+                                                    statusMessage = if (ok) "Grayscale Wind-Down ${if (on) "ON" else "OFF"}." else "Requires Device Owner, Root, or Shizuku."
+                                                }
                                             }
                                         }
                                     }
@@ -1348,12 +1351,14 @@ fun LockoutRoute(
                                 listOf(25, 45, 60).forEach { sprintMin ->
                                     OutlinedButton(
                                         onClick = {
-                                            scope.launch {
-                                                val applied = withContext(Dispatchers.IO) {
-                                                    GameLockoutCoordinator.startStudySprint(context, sprintMin)
+                                            gate.require("Start a study sprint") {
+                                                scope.launch {
+                                                    val applied = withContext(Dispatchers.IO) {
+                                                        GameLockoutCoordinator.startStudySprint(context, sprintMin)
+                                                    }
+                                                    statusMessage = "Study Sprint active for ${applied}m."
+                                                    refreshState()
                                                 }
-                                                statusMessage = "Study Sprint active for ${applied}m."
-                                                refreshState()
                                             }
                                         },
                                         modifier = Modifier.weight(1f)
@@ -1361,10 +1366,12 @@ fun LockoutRoute(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { GameLockoutCoordinator.stopStudySprint(context) }
-                                            statusMessage = "Study Sprint stopped."
-                                            refreshState()
+                                        gate.require("Stop the study sprint") {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { GameLockoutCoordinator.stopStudySprint(context) }
+                                                statusMessage = "Study Sprint stopped."
+                                                refreshState()
+                                            }
                                         }
                                     }
                                 ) { Text("Stop") }
@@ -1372,44 +1379,35 @@ fun LockoutRoute(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = {
-                                        scope.launch {
-                                            val authRequired = ParentCommandEngine.hasLocalParentPin(context) ||
-                                                withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true }
-                                            if (authRequired) {
-                                                val ok = withContext(Dispatchers.IO) {
-                                                    TotpVerificationService.verifyWithPinOrTotp(
-                                                        context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
-                                                    )
+                                        gate.require("Award 15 minutes") {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    GameLockoutCoordinator.grantEarnedTimeMinutes(context, 15, "chore_or_study")
                                                 }
-                                                if (!ok.authorized) {
-                                                    statusMessage = "Enter Quick PIN or TOTP in Guard tab to award Earn Time."
-                                                    return@launch
-                                                }
+                                                statusMessage = "Awarded +15m Earn Time credit."
+                                                refreshState()
                                             }
-                                            withContext(Dispatchers.IO) {
-                                                GameLockoutCoordinator.grantEarnedTimeMinutes(context, 15, "chore_or_study")
-                                            }
-                                            statusMessage = "Awarded +15m Earn Time credit."
-                                            refreshState()
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) { Text("Earn Time +15m") }
                                 OutlinedButton(
                                     onClick = {
-                                        val b = ParentCommandEngine.getPairedSecretBase32(context)
-                                        if (b == null) {
-                                            statusMessage = "Pair a Primary/Household phone first to sign TapBlok check-in QR."
-                                        } else {
-                                            generatedCommandToken = ParentCommandEngine.signCommand(
-                                                TotpEngine.decodeBase32(b),
-                                                ParentCommandType.LOCK_NOW,
-                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                0,
-                                                ParentCommandEngine.nextParentSequence(context),
-                                                TrustedTimeClock.now().trustedUtcMs
-                                            ).toTokenString()
-                                            statusMessage = "Household TapBlok Check-In QR ready in Family tab."
+                                        gate.require("Create a TapBlok QR") {
+                                            val b = ParentCommandEngine.getPairedSecretBase32(context)
+                                            if (b == null) {
+                                                statusMessage = "Pair a Primary/Household phone first to sign TapBlok check-in QR."
+                                            } else {
+                                                generatedCommandToken = ParentCommandEngine.signCommand(
+                                                    TotpEngine.decodeBase32(b),
+                                                    ParentCommandType.LOCK_NOW,
+                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                    0,
+                                                    ParentCommandEngine.nextParentSequence(context),
+                                                    TrustedTimeClock.now().trustedUtcMs
+                                                ).toTokenString()
+                                                statusMessage = "Household TapBlok Check-In QR ready in Family tab."
+                                            }
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
@@ -1426,51 +1424,70 @@ fun LockoutRoute(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Second-Device Lock (TOTP)", fontWeight = FontWeight.SemiBold)
-                            OutlinedTextField(
-                                value = totpInput,
-                                onValueChange = { totpInput = it },
-                                label = { Text("6-digit code or Recovery Code") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            val secret = TotpEngine.generateSecretBytes(20)
-                                            val b32 = TotpEngine.encodeBase32(secret)
-                                            val (enc, iv) = TotpEngine.wrapSecretWithKeystore(secret)
-                                            val (plainCodes, entities) = TotpEngine.generateRecoveryCodes(6)
-                                            dao.clearRecoveryCodes()
-                                            dao.insertRecoveryCodes(entities)
-                                            dao.upsertTotpConfig(
-                                                TotpConfigEntity(
-                                                    1, true, false, "SHA1", 6, 30, TotpEngine.KEYSTORE_ALIAS, enc, iv, -1L, 0, 0L, System.currentTimeMillis()
-                                                )
-                                            )
-                                            setupSecretBase32 = b32
-                                            setupRecoveryCodes = plainCodes
+                                    gate.require("Set up the authenticator lock") {
+                                        scope.launch {
+                                            OwnerSetupSecrets.beginTotpSetup()
+                                            totpConfirmInput = ""
+                                            statusMessage = "Add the secret to your authenticator, then enter its code to turn the lock on."
                                         }
-                                        statusMessage = "TOTP enabled! Save secret & recovery codes on your second device."
-                                        refreshState()
                                     }
                                 }) { Text(if (totpConfig?.enabled == true) "Rotate Lock" else "Enable Lock") }
 
                                 if (totpConfig?.enabled == true) {
                                     OutlinedButton(onClick = {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { totpConfig?.let { dao.upsertTotpConfig(it.copy(partnerMode = !it.partnerMode)) } }
-                                            setupSecretBase32 = null
-                                            refreshState()
+                                        gate.require("Change partner mode") {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { totpConfig?.let { dao.upsertTotpConfig(it.copy(partnerMode = !it.partnerMode)) } }
+                                                refreshState()
+                                            }
                                         }
                                     }) { Text(if (partnerMode) "Partner: ON" else "Partner: OFF") }
                                 }
                             }
 
-                            if (!partnerMode && setupSecretBase32 != null) {
-                                val otpUri = TotpEngine.buildOtpAuthUri("User", "OmniMonitor", setupSecretBase32!!)
-                                Text("Secret: $setupSecretBase32", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                Text("Recovery: ${setupRecoveryCodes.joinToString(", ")}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                            val pendingSecret = pendingTotpSecret
+                            if (pendingSecret != null && !secretsVisible) {
+                                OutlinedButton(onClick = { gate.require("Continue authenticator setup") {} }) {
+                                    Text("Continue Setup")
+                                }
+                            }
+                            if (pendingSecret != null && secretsVisible) {
+                                val otpUri = TotpEngine.buildOtpAuthUri("User", "OmniMonitor", pendingSecret)
+                                Text("Secret: $pendingSecret", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                OutlinedTextField(
+                                    value = totpConfirmInput,
+                                    onValueChange = { totpConfirmInput = it.filter(Char::isDigit).take(6) },
+                                    label = { Text("6-digit code from the authenticator") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        enabled = totpConfirmInput.length == 6,
+                                        onClick = {
+                                            val code = totpConfirmInput
+                                            scope.launch {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    OwnerAuth.isAuthorized(context, dao) &&
+                                                        OwnerSetupSecrets.confirmTotpSetup(
+                                                            dao, code, TrustedTimeClock.now().trustedUtcMs
+                                                        )
+                                                }
+                                                totpConfirmInput = ""
+                                                if (ok) OwnerSession.open()
+                                                statusMessage = if (ok) {
+                                                    "Second-device lock is on. Save your recovery codes."
+                                                } else {
+                                                    "That code does not match. Check the authenticator and try again."
+                                                }
+                                                refreshState()
+                                            }
+                                        }
+                                    ) { Text("Confirm") }
+                                    OutlinedButton(onClick = { OwnerSetupSecrets.cancelTotpSetup() }) { Text("Cancel") }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1487,49 +1504,41 @@ fun LockoutRoute(
                             if (!isChildLocked) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = {
-                                        scope.launch {
-                                            val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                            val challenge = withContext(Dispatchers.IO) {
-                                                TotpVerificationService.verifyWithPinOrTotp(context, dao, totpInput, nowUtc, SystemClock.elapsedRealtime())
-                                            }
-                                            if (challenge.authorized) {
+                                        gate.require("Start a 15-minute pass") {
+                                            scope.launch {
+                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                 withContext(Dispatchers.IO) {
                                                     dao.upsertTimer(TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, nowUtc, "runtime"))
                                                     GameLockoutCoordinator.releaseAllLocks(context)
                                                 }
                                                 statusMessage = "15-min pass active."
-                                            } else {
-                                                statusMessage = challenge.message
                                             }
                                         }
                                     }) { Text("15m Pass") }
                                     OutlinedButton(onClick = {
-                                        scope.launch {
-                                            val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                            val challenge = withContext(Dispatchers.IO) {
-                                                TotpVerificationService.verifyWithPinOrTotp(context, dao, totpInput, nowUtc, SystemClock.elapsedRealtime())
-                                            }
-                                            if (challenge.authorized) {
+                                        gate.require("Start a 24-hour break-glass") {
+                                            scope.launch {
+                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
                                                 withContext(Dispatchers.IO) {
                                                     dao.upsertTimer(TimedPassAndFriction.createBreakGlassTimer(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, nowUtc, "runtime"))
                                                     GameLockoutCoordinator.releaseAllLocks(context)
                                                 }
                                                 statusMessage = "24h Break-Glass started."
-                                            } else {
-                                                statusMessage = "PIN/TOTP required for 24h Break-Glass: ${challenge.message}"
                                             }
                                         }
                                     }) { Text("24h Break-Glass") }
                                     OutlinedButton(onClick = {
-                                        scope.launch {
-                                            val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, usages, events)
-                                            val outFile = withContext(Dispatchers.IO) {
-                                                java.io.File(context.filesDir, "omnimonitor_digest_${System.currentTimeMillis()}.csv").apply {
-                                                    writeText(csv)
+                                        gate.require("Export the digest") {
+                                            scope.launch {
+                                                val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, usages, events)
+                                                val outFile = withContext(Dispatchers.IO) {
+                                                    java.io.File(context.filesDir, "omnimonitor_digest_${System.currentTimeMillis()}.csv").apply {
+                                                        writeText(csv)
+                                                    }
                                                 }
+                                                ShareLinkUtils.shareTokenLink(context, "OmniMonitor Digest (${outFile.name})", csv.take(2000))
+                                                statusMessage = "Saved Digest CSV (${csv.lines().size - 1} rows) to ${outFile.name}."
                                             }
-                                            ShareLinkUtils.shareTokenLink(context, "OmniMonitor Digest (${outFile.name})", csv.take(2000))
-                                            statusMessage = "Saved Digest CSV (${csv.lines().size - 1} rows) to ${outFile.name}."
                                         }
                                     }) { Text("Digest CSV") }
                                 }
@@ -1544,9 +1553,11 @@ fun LockoutRoute(
                             if (!isChildLocked) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("Practice Mode (No Real Lock)")
-                                    Switch(checked = drillMode, onCheckedChange = {
-                                        drillMode = it
-                                        GameLockoutCoordinator.drillModeEnabled = it
+                                    Switch(checked = drillMode, onCheckedChange = { on ->
+                                        gate.require(if (on) "Turn on Practice Mode" else "Turn off Practice Mode") {
+                                            drillMode = on
+                                            GameLockoutCoordinator.drillModeEnabled = on
+                                        }
                                     })
                                 }
                             }
@@ -1591,15 +1602,17 @@ fun LockoutRoute(
                             },
                             confirmButton = {
                                 Button(onClick = {
-                                    confirmChildSwitch = false
-                                    scope.launch {
-                                        deviceRole = DeviceRole.CHILD_MANAGED
-                                        ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
-                                        withContext(Dispatchers.IO) {
-                                            GameLockoutCoordinator.activateChildProtectionDefaults(context)
+                                    gate.require("Switch to Personal mode") {
+                                        confirmChildSwitch = false
+                                        scope.launch {
+                                            deviceRole = DeviceRole.CHILD_MANAGED
+                                            ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
+                                            withContext(Dispatchers.IO) {
+                                                GameLockoutCoordinator.activateChildProtectionDefaults(context)
+                                            }
+                                            GameLockoutCoordinator.startEnforcementService(context)
+                                            statusMessage = "Device role set to Two Phones (Personal)."
                                         }
-                                        GameLockoutCoordinator.startEnforcementService(context)
-                                        statusMessage = "Device role set to Two Phones (Personal)."
                                     }
                                 }) { Text("Confirm") }
                             },
@@ -1619,31 +1632,26 @@ fun LockoutRoute(
                                         FilterChip(
                                             selected = effectiveRole == role,
                                             onClick = {
-                                                scope.launch {
-                                                    if (role == DeviceRole.CHILD_MANAGED && deviceRole != DeviceRole.CHILD_MANAGED) {
-                                                        val hasUnlockPath = (totpConfig?.enabled == true) ||
-                                                            ParentCommandEngine.hasLocalParentPin(context) ||
-                                                            ParentCommandEngine.getPairedSecretBase32(context) != null
-                                                        if (!hasUnlockPath) {
-                                                            statusMessage = "Set up a Quick PIN, TOTP, or Primary Pairing before switching to Personal mode."
+                                                gate.require("Change the phone mode") {
+                                                    scope.launch {
+                                                        if (role == DeviceRole.CHILD_MANAGED && deviceRole != DeviceRole.CHILD_MANAGED) {
+                                                            val hasUnlockPath = (totpConfig?.enabled == true) ||
+                                                                ParentCommandEngine.hasLocalParentPin(context) ||
+                                                                ParentCommandEngine.getPairedSecretBase32(context) != null
+                                                            if (!hasUnlockPath) {
+                                                                statusMessage = "Set up a Quick PIN, TOTP, or Primary Pairing before switching to Personal mode."
+                                                                return@launch
+                                                            }
+                                                            confirmChildSwitch = true
                                                             return@launch
                                                         }
-                                                        confirmChildSwitch = true
-                                                        return@launch
-                                                    }
-                                                    val authOk = if (deviceRole == DeviceRole.CHILD_MANAGED && role != DeviceRole.CHILD_MANAGED) {
-                                                        withContext(Dispatchers.IO) {
-                                                            TotpVerificationService.verifyWithPinOrTotp(
-                                                                context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
-                                                            ).authorized
+                                                        if (ChildModePolicy.canSwitchRole(deviceRole, role, isOwner, true)) {
+                                                            deviceRole = role
+                                                            ParentCommandEngine.setRole(context, role)
+                                                            statusMessage = "Device role set to ${role.name}."
+                                                        } else {
+                                                            statusMessage = "This phone is managed, so its mode cannot be changed here."
                                                         }
-                                                    } else true
-                                                    if (ChildModePolicy.canSwitchRole(deviceRole, role, isOwner, authOk)) {
-                                                        deviceRole = role
-                                                        ParentCommandEngine.setRole(context, role)
-                                                        statusMessage = "Device role set to ${role.name}."
-                                                    } else {
-                                                        statusMessage = "Changing mode requires Primary Phone code or Quick PIN in Guard tab."
                                                     }
                                                 }
                                             },
@@ -1661,7 +1669,10 @@ fun LockoutRoute(
                                 }
                             }
                             OutlinedTextField(
-                                value = pairedSecretInput,
+                                value = when {
+                                    secretsVisible || pairedSecretInput.isBlank() -> pairedSecretInput
+                                    else -> "Hidden until you unlock"
+                                },
                                 onValueChange = { pairedSecretInput = it },
                                 label = { Text("Shared Pairing Secret (Base32)") },
                                 readOnly = true,
@@ -1670,18 +1681,24 @@ fun LockoutRoute(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = {
-                                    autoSetChildAfterScan = false
-                                    showQrScanner = true
+                                    gate.require("Scan a pairing or command QR") {
+                                        autoSetChildAfterScan = false
+                                        showQrScanner = true
+                                    }
                                 }) { Text("Scan QR") }
                                 OutlinedButton(onClick = {
-                                    autoSetChildAfterScan = true
-                                    showQrScanner = true
+                                    gate.require("Scan and join a family") {
+                                        autoSetChildAfterScan = true
+                                        showQrScanner = true
+                                    }
                                 }) { Text("Scan & Join") }
                                 OutlinedButton(onClick = {
-                                    val generated = TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20))
-                                    pairedSecretInput = generated
-                                    ParentCommandEngine.setPairedSecretBase32(context, generated)
-                                    statusMessage = "Generated shared pairing secret. Tap '2-Min Pair Code' below to show QR."
+                                    gate.require("Create a new pairing secret") {
+                                        val generated = TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20))
+                                        pairedSecretInput = generated
+                                        ParentCommandEngine.setPairedSecretBase32(context, generated)
+                                        statusMessage = "Generated shared pairing secret. Tap '2-Min Pair Code' below to show QR."
+                                    }
                                 }) { Text("New Secret") }
                             }
                     }
@@ -1697,49 +1714,57 @@ fun LockoutRoute(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = {
-                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@Button
-                                            val mins = scannedChildRequest!!.requestedMinutes
-                                            val tok = ParentCommandEngine.signCommand(
-                                                TotpEngine.decodeBase32(b),
-                                                ParentCommandType.GRANT_PASS,
-                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                mins,
-                                                ParentCommandEngine.nextParentSequence(context),
-                                                TrustedTimeClock.now().trustedUtcMs
-                                            ).toTokenString()
-                                            generatedCommandToken = tok
-                                            P2pSyncQueue.enqueue(context, tok)
-                                            ParentCommandEngine.clearPendingChildRequest(context)
-                                            WifiP2pSyncManager.triggerImmediateFlush(context)
-                                            scannedChildRequest = null
-                                            statusMessage = "Approved +${mins}m (sent over Wi-Fi & QR ready)."
+                                            gate.require("Approve the time request") {
+                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
+                                                val mins = scannedChildRequest!!.requestedMinutes
+                                                val tok = ParentCommandEngine.signCommand(
+                                                    TotpEngine.decodeBase32(b),
+                                                    ParentCommandType.GRANT_PASS,
+                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                    mins,
+                                                    ParentCommandEngine.nextParentSequence(context),
+                                                    TrustedTimeClock.now().trustedUtcMs
+                                                ).toTokenString()
+                                                generatedCommandToken = tok
+                                                P2pSyncQueue.enqueue(context, tok)
+                                                ParentCommandEngine.clearPendingChildRequest(context)
+                                                WifiP2pSyncManager.triggerImmediateFlush(context)
+                                                scannedChildRequest = null
+                                                statusMessage = "Approved +${mins}m (sent over Wi-Fi & QR ready)."
+                                            }
                                         }) { Text("Approve +${scannedChildRequest!!.requestedMinutes}m") }
                                         OutlinedButton(onClick = {
-                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
-                                            val tok = ParentCommandEngine.signCommand(
-                                                TotpEngine.decodeBase32(b),
-                                                ParentCommandType.GRANT_PASS,
-                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                5,
-                                                ParentCommandEngine.nextParentSequence(context),
-                                                TrustedTimeClock.now().trustedUtcMs
-                                            ).toTokenString()
-                                            generatedCommandToken = tok
-                                            P2pSyncQueue.enqueue(context, tok)
-                                            ParentCommandEngine.clearPendingChildRequest(context)
-                                            WifiP2pSyncManager.triggerImmediateFlush(context)
-                                            scannedChildRequest = null
-                                            statusMessage = "Counter-offered +5m wrap-up pass (sent over Wi-Fi & QR ready)."
+                                            gate.require("Offer 5 minutes") {
+                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
+                                                val tok = ParentCommandEngine.signCommand(
+                                                    TotpEngine.decodeBase32(b),
+                                                    ParentCommandType.GRANT_PASS,
+                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                    5,
+                                                    ParentCommandEngine.nextParentSequence(context),
+                                                    TrustedTimeClock.now().trustedUtcMs
+                                                ).toTokenString()
+                                                generatedCommandToken = tok
+                                                P2pSyncQueue.enqueue(context, tok)
+                                                ParentCommandEngine.clearPendingChildRequest(context)
+                                                WifiP2pSyncManager.triggerImmediateFlush(context)
+                                                scannedChildRequest = null
+                                                statusMessage = "Counter-offered +5m wrap-up pass (sent over Wi-Fi & QR ready)."
+                                            }
                                         }) { Text("Counter +5m") }
                                         OutlinedButton(onClick = {
-                                            ParentCommandEngine.clearPendingChildRequest(context)
-                                            scannedChildRequest = null
-                                            statusMessage = "Deferred request — talk later."
+                                            gate.require("Answer the time request later") {
+                                                ParentCommandEngine.clearPendingChildRequest(context)
+                                                scannedChildRequest = null
+                                                statusMessage = "Deferred request — talk later."
+                                            }
                                         }) { Text("Later") }
                                     }
                                 }
                                 val b32 = ParentCommandEngine.getPairedSecretBase32(context)
-                                if (!b32.isNullOrBlank()) {
+                                if (!b32.isNullOrBlank() && !secretsVisible) {
+                                    OutlinedButton(onClick = { gate.require("Show the pass code") {} }) { Text("Show Pass Code") }
+                                } else if (!b32.isNullOrBlank()) {
                                     var otpTickSec by remember { mutableStateOf(TrustedTimeClock.now().trustedUtcMs / 1000L) }
                                     LaunchedEffect(b32) {
                                         while (true) {
@@ -1770,19 +1795,21 @@ fun LockoutRoute(
                                     listOf(5, 15, 30, 60).forEach { mins ->
                                         OutlinedButton(
                                             onClick = {
-                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
-                                                val tok = ParentCommandEngine.signCommand(
-                                                    TotpEngine.decodeBase32(b),
-                                                    ParentCommandType.GRANT_PASS,
-                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                    mins,
-                                                    ParentCommandEngine.nextParentSequence(context),
-                                                    TrustedTimeClock.now().trustedUtcMs
-                                                ).toTokenString()
-                                                generatedCommandToken = tok
-                                                P2pSyncQueue.enqueue(context, tok)
-                                                WifiP2pSyncManager.triggerImmediateFlush(context)
-                                                statusMessage = "+${mins}m pass sent over Wi-Fi (QR also ready below)."
+                                                gate.require("Grant extra time") {
+                                                    val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
+                                                    val tok = ParentCommandEngine.signCommand(
+                                                        TotpEngine.decodeBase32(b),
+                                                        ParentCommandType.GRANT_PASS,
+                                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                        mins,
+                                                        ParentCommandEngine.nextParentSequence(context),
+                                                        TrustedTimeClock.now().trustedUtcMs
+                                                    ).toTokenString()
+                                                    generatedCommandToken = tok
+                                                    P2pSyncQueue.enqueue(context, tok)
+                                                    WifiP2pSyncManager.triggerImmediateFlush(context)
+                                                    statusMessage = "+${mins}m pass sent over Wi-Fi (QR also ready below)."
+                                                }
                                             },
                                             modifier = Modifier.weight(1f)
                                         ) { Text("+${mins}m", maxLines = 1) }
@@ -1798,18 +1825,20 @@ fun LockoutRoute(
                                         listOf(30, 60, 90, 120).forEach { capMins ->
                                             OutlinedButton(
                                                 onClick = {
-                                                    val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
-                                                    val tok = ParentCommandEngine.signCommand(
-                                                        TotpEngine.decodeBase32(b),
-                                                        ParentCommandType.SET_BUDGET,
-                                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                        capMins,
-                                                        ParentCommandEngine.nextParentSequence(context),
-                                                        TrustedTimeClock.now().trustedUtcMs
-                                                    ).toTokenString()
-                                                    generatedCommandToken = tok
-                                                    P2pSyncQueue.enqueue(context, tok)
-                                                    statusMessage = "Set ${capMins}m/day cap (Wi-Fi queued + QR below)."
+                                                    gate.require("Set the paired phone's daily limit") {
+                                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
+                                                        val tok = ParentCommandEngine.signCommand(
+                                                            TotpEngine.decodeBase32(b),
+                                                            ParentCommandType.SET_BUDGET,
+                                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                            capMins,
+                                                            ParentCommandEngine.nextParentSequence(context),
+                                                            TrustedTimeClock.now().trustedUtcMs
+                                                        ).toTokenString()
+                                                        generatedCommandToken = tok
+                                                        P2pSyncQueue.enqueue(context, tok)
+                                                        statusMessage = "Set ${capMins}m/day cap (Wi-Fi queued + QR below)."
+                                                    }
                                                 },
                                                 modifier = Modifier.weight(1f)
                                             ) { Text("${capMins}m", maxLines = 1) }
@@ -1817,34 +1846,38 @@ fun LockoutRoute(
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = {
-                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@Button
-                                            val tok = ParentCommandEngine.signCommand(
-                                                TotpEngine.decodeBase32(b),
-                                                ParentCommandType.LOCK_NOW,
-                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                0,
-                                                ParentCommandEngine.nextParentSequence(context),
-                                                TrustedTimeClock.now().trustedUtcMs
-                                            ).toTokenString()
-                                            generatedCommandToken = tok
-                                            P2pSyncQueue.enqueue(context, tok)
+                                            gate.require("Lock the paired phone") {
+                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
+                                                val tok = ParentCommandEngine.signCommand(
+                                                    TotpEngine.decodeBase32(b),
+                                                    ParentCommandType.LOCK_NOW,
+                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                    0,
+                                                    ParentCommandEngine.nextParentSequence(context),
+                                                    TrustedTimeClock.now().trustedUtcMs
+                                                ).toTokenString()
+                                                generatedCommandToken = tok
+                                                P2pSyncQueue.enqueue(context, tok)
+                                            }
                                         }) { Text("Lock Now") }
                                         OutlinedButton(onClick = {
-                                            val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
-                                            val tok = ParentCommandEngine.signCommand(
-                                                TotpEngine.decodeBase32(b),
-                                                ParentCommandType.UNLOCK_ALL,
-                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                0,
-                                                ParentCommandEngine.nextParentSequence(context),
-                                                TrustedTimeClock.now().trustedUtcMs
-                                            ).toTokenString()
-                                            generatedCommandToken = tok
-                                            P2pSyncQueue.enqueue(context, tok)
+                                            gate.require("Unlock the paired phone") {
+                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
+                                                val tok = ParentCommandEngine.signCommand(
+                                                    TotpEngine.decodeBase32(b),
+                                                    ParentCommandType.UNLOCK_ALL,
+                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                    0,
+                                                    ParentCommandEngine.nextParentSequence(context),
+                                                    TrustedTimeClock.now().trustedUtcMs
+                                                ).toTokenString()
+                                                generatedCommandToken = tok
+                                                P2pSyncQueue.enqueue(context, tok)
+                                            }
                                         }) { Text("Unlock All") }
                                     }
                                 }
-                                if (generatedCommandToken != null) {
+                                if (generatedCommandToken != null && secretsVisible) {
                                     QrCodeCard(
                                         payload = generatedCommandToken!!,
                                         label = "Scan on paired phone",
@@ -1891,7 +1924,11 @@ fun LockoutRoute(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f)
                                 )
-                                OutlinedButton(onClick = { showQrScanner = true }) { Text("Scan Status") }
+                                OutlinedButton(onClick = {
+                                    gate.require("Scan the paired phone's status") {
+                                        showQrScanner = true
+                                    }
+                                }) { Text("Scan Status") }
                             }
                             if (pairedApps.isEmpty()) {
                                 Text(
@@ -1938,9 +1975,11 @@ fun LockoutRoute(
                                 FilterChip(
                                     selected = agreement.trustTier == tier,
                                     onClick = {
-                                        val updated = agreement.copy(trustTier = tier, lastReviewedUtc = nowUtc)
-                                        agreement = updated
-                                        FamilyTrustAndPairing.saveAgreement(context, updated)
+                                        gate.require("Change the trust level") {
+                                            val updated = agreement.copy(trustTier = tier, lastReviewedUtc = nowUtc)
+                                            agreement = updated
+                                            FamilyTrustAndPairing.saveAgreement(context, updated)
+                                        }
                                     },
                                     label = { Text(tier.label) }
                                 )
@@ -1986,32 +2025,48 @@ fun LockoutRoute(
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(onClick = {
-                                    val nowZ = java.time.ZonedDateTime.now()
-                                    val target22 = nowZ.withHour(22).withMinute(0).withSecond(0)
-                                    val end = if (target22.isAfter(nowZ)) target22 else target22.plusDays(1)
-                                    val mins = java.time.Duration.between(nowZ, end).toMinutes().toInt().coerceAtLeast(30)
-                                    dispatchGuest(mins)
+                                    gate.require("Start a guest visit") {
+                                        val nowZ = java.time.ZonedDateTime.now()
+                                        val target22 = nowZ.withHour(22).withMinute(0).withSecond(0)
+                                        val end = if (target22.isAfter(nowZ)) target22 else target22.plusDays(1)
+                                        val mins = java.time.Duration.between(nowZ, end).toMinutes().toInt().coerceAtLeast(30)
+                                        dispatchGuest(mins)
+                                    }
                                 }) { Text("Today 22:00") }
-                                OutlinedButton(onClick = { dispatchGuest(24 * 60) }) { Text("Tomorrow") }
-                                OutlinedButton(onClick = { dispatchGuest(48 * 60) }) { Text("Weekend") }
-                                OutlinedButton(onClick = { dispatchGuest(7 * 24 * 60) }) { Text("7 Days") }
                                 OutlinedButton(onClick = {
-                                    val secretB32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return@OutlinedButton
-                                    val nowUtcCmd = TrustedTimeClock.now().trustedUtcMs
-                                    val seq = ParentCommandEngine.nextParentSequence(context)
-                                    val tok = ParentCommandEngine.signCommand(
-                                        TotpEngine.decodeBase32(secretB32),
-                                        ParentCommandType.END_GUEST_VISIT,
-                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                        0,
-                                        seq,
-                                        nowUtcCmd,
-                                        60 * 60_000L
-                                    ).toTokenString()
-                                    generatedCommandToken = tok
-                                    P2pSyncQueue.enqueue(context, tok)
-                                    WifiP2pSyncManager.triggerImmediateFlush(context)
-                                    statusMessage = "End Guest Visit queued."
+                                    gate.require("Start a guest visit") {
+                                        dispatchGuest(24 * 60)
+                                    }
+                                }) { Text("Tomorrow") }
+                                OutlinedButton(onClick = {
+                                    gate.require("Start a guest visit") {
+                                        dispatchGuest(48 * 60)
+                                    }
+                                }) { Text("Weekend") }
+                                OutlinedButton(onClick = {
+                                    gate.require("Start a guest visit") {
+                                        dispatchGuest(7 * 24 * 60)
+                                    }
+                                }) { Text("7 Days") }
+                                OutlinedButton(onClick = {
+                                    gate.require("End the guest visit") {
+                                        val secretB32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
+                                        val nowUtcCmd = TrustedTimeClock.now().trustedUtcMs
+                                        val seq = ParentCommandEngine.nextParentSequence(context)
+                                        val tok = ParentCommandEngine.signCommand(
+                                            TotpEngine.decodeBase32(secretB32),
+                                            ParentCommandType.END_GUEST_VISIT,
+                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                            0,
+                                            seq,
+                                            nowUtcCmd,
+                                            60 * 60_000L
+                                        ).toTokenString()
+                                        generatedCommandToken = tok
+                                        P2pSyncQueue.enqueue(context, tok)
+                                        WifiP2pSyncManager.triggerImmediateFlush(context)
+                                        statusMessage = "End Guest Visit queued."
+                                    }
                                 }) { Text("End Visit") }
                             }
                         }
@@ -2028,30 +2083,34 @@ fun LockoutRoute(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
-                                val sec = ParentCommandEngine.getPairedSecretBase32(context)
-                                    ?: TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20)).also {
-                                        pairedSecretInput = it
-                                        ParentCommandEngine.setPairedSecretBase32(context, it)
-                                    }
-                                pairingOffer = FamilyTrustAndPairing.createExpiringPairingOffer(
-                                    ParentCommandEngine.getPairId(context),
-                                    sec,
-                                    TrustedTimeClock.now().trustedUtcMs,
-                                    WifiP2pSyncManager.getOrCreateLocalCertFingerprintSha256Hex()
-                                )
+                                gate.require("Show a pairing code") {
+                                    val sec = ParentCommandEngine.getPairedSecretBase32(context)
+                                        ?: TotpEngine.encodeBase32(TotpEngine.generateSecretBytes(20)).also {
+                                            pairedSecretInput = it
+                                            ParentCommandEngine.setPairedSecretBase32(context, it)
+                                        }
+                                    pairingOffer = FamilyTrustAndPairing.createExpiringPairingOffer(
+                                        ParentCommandEngine.getPairId(context),
+                                        sec,
+                                        TrustedTimeClock.now().trustedUtcMs,
+                                        WifiP2pSyncManager.getOrCreateLocalCertFingerprintSha256Hex()
+                                    )
+                                }
                             }) { Text("2-Min Pair Code") }
                             OutlinedButton(onClick = {
-                                p2pMgr.startSyncSession(
-                                    onState = { _, msg -> p2pStatus = msg },
-                                    onStatusUpdated = { msg ->
-                                        statusMessage = msg
-                                        scope.launch { refreshState() }
+                                gate.require("Sync with the paired phone") {
+                                    p2pMgr.startSyncSession(
+                                        onState = { _, msg -> p2pStatus = msg },
+                                        onStatusUpdated = { msg ->
+                                            statusMessage = msg
+                                            scope.launch { refreshState() }
+                                        }
+                                    )
+                                    if (bleMgr.hasBlePermissions()) {
+                                        bleMgr.startSyncSession(lowLatency = true, onStatus = { msg -> statusMessage = msg })
+                                    } else {
+                                        blePermLauncher.launch(BleP2pSyncManager.requiredPermissions())
                                     }
-                                )
-                                if (bleMgr.hasBlePermissions()) {
-                                    bleMgr.startSyncSession(lowLatency = true, onStatus = { msg -> statusMessage = msg })
-                                } else {
-                                    blePermLauncher.launch(BleP2pSyncManager.requiredPermissions())
                                 }
                             }) { Text("Wi-Fi / BLE Sync") }
                         }
@@ -2065,9 +2124,11 @@ fun LockoutRoute(
                             Switch(
                                 checked = relayEnabled,
                                 onCheckedChange = { on ->
-                                    RemoteRelayClient.setEnabled(context, on)
-                                    relayEnabled = on
-                                    statusMessage = if (on) "Encrypted away-from-home relay enabled." else "Local Wi-Fi / BLE / QR only."
+                                    gate.require("Change away-from-home sync") {
+                                        RemoteRelayClient.setEnabled(context, on)
+                                        relayEnabled = on
+                                        statusMessage = if (on) "Encrypted away-from-home relay enabled." else "Local Wi-Fi / BLE / QR only."
+                                    }
                                 }
                             )
                         }
@@ -2076,7 +2137,7 @@ fun LockoutRoute(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (pairingOffer != null) {
+                        if (pairingOffer != null && secretsVisible) {
                             var pairRemSec by remember(pairingOffer) {
                                 mutableIntStateOf(((pairingOffer!!.expiresAtUtc - TrustedTimeClock.now().trustedUtcMs) / 1000L).toInt().coerceAtLeast(0))
                             }
@@ -2145,26 +2206,17 @@ fun LockoutRoute(
                                 if (isOwner) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = {
-                                            val ok = DeviceOwnerEnforcer.applyChildHardening(context)
-                                            statusMessage = if (ok) "Applied uninstall/SafeBoot/ADB blocks." else "Failed."
+                                            gate.require("Turn on Device Owner protection") {
+                                                val ok = DeviceOwnerEnforcer.applyChildHardening(context)
+                                                statusMessage = if (ok) "Applied uninstall/SafeBoot/ADB blocks." else "Failed."
+                                            }
                                         }) { Text("Enable Guard") }
                                         OutlinedButton(onClick = {
-                                            scope.launch {
-                                                val authRequired = ParentCommandEngine.hasLocalParentPin(context) ||
-                                                    withContext(Dispatchers.IO) { dao.getTotpConfig()?.enabled == true }
-                                                if (authRequired) {
-                                                    val ok = withContext(Dispatchers.IO) {
-                                                        TotpVerificationService.verifyWithPinOrTotp(
-                                                            context, dao, totpInput, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
-                                                        )
-                                                    }
-                                                    if (!ok.authorized) {
-                                                        statusMessage = "Enter Quick PIN or TOTP in Guard tab to release Device Owner hardening."
-                                                        return@launch
-                                                    }
+                                            gate.require("Release Device Owner protection") {
+                                                scope.launch {
+                                                    DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = false)
+                                                    statusMessage = "Released Device Owner restrictions."
                                                 }
-                                                DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = false)
-                                                statusMessage = "Released Device Owner restrictions."
                                             }
                                         }) { Text("Release Hardening") }
                                     }
@@ -2194,17 +2246,23 @@ fun LockoutRoute(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = {
-                                        if (backupPassphrase.length < 6) {
-                                            statusMessage = "Enter a passphrase (6+ chars) before exporting."
-                                        } else {
-                                            exportBackupLauncher.launch("omniguard_backup.ombk")
+                                        gate.require("Export a backup") {
+                                            if (backupPassphrase.length < 6) {
+                                                statusMessage = "Enter a passphrase (6+ chars) before exporting."
+                                            } else {
+                                                OwnerSession.keepThroughPicker()
+                                                exportBackupLauncher.launch("omniguard_backup.ombk")
+                                            }
                                         }
                                     }) { Text("Export .ombk") }
                                     OutlinedButton(onClick = {
-                                        if (backupPassphrase.length < 6) {
-                                            statusMessage = "Enter the passphrase (6+ chars) before restoring."
-                                        } else {
-                                            importBackupLauncher.launch(arrayOf("*/*"))
+                                        gate.require("Restore a backup") {
+                                            if (backupPassphrase.length < 6) {
+                                                statusMessage = "Enter the passphrase (6+ chars) before restoring."
+                                            } else {
+                                                OwnerSession.keepThroughPicker()
+                                                importBackupLauncher.launch(arrayOf("*/*"))
+                                            }
                                         }
                                     }) { Text("Restore .ombk") }
                                 }
@@ -2215,103 +2273,6 @@ fun LockoutRoute(
             }
         }
     }
-    }
-}
-
-@Composable
-fun ChildSettingsGate(
-    content: @Composable () -> Unit
-) {
-    val context = LocalContext.current
-    val isChildLocked = remember {
-        ChildModePolicy.isChildRestricted(
-            ParentCommandEngine.getRole(context),
-            DeviceOwnerEnforcer.isDeviceOwner(context)
-        )
-    }
-    var unlocked by remember { mutableStateOf(!isChildLocked) }
-    var pinInput by remember { mutableStateOf("") }
-    var pinMsg by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    if (unlocked) {
-        content()
-    } else {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text("Protected by Focus Guard", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = pinInput,
-                onValueChange = { pinInput = it },
-                label = { Text("Enter Adult TOTP or Recovery Code") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (pinMsg != null) {
-                Text(pinMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = {
-                scope.launch {
-                    val dao = AppDatabase.getInstance(context).lockDao()
-                    val res = withContext(Dispatchers.IO) {
-                        TotpVerificationService.verifyWithPinOrTotp(
-                            context,
-                            dao,
-                            pinInput,
-                            TrustedTimeClock.now().trustedUtcMs,
-                            SystemClock.elapsedRealtime()
-                        )
-                    }
-                    if (res.authorized) unlocked = true else pinMsg = res.message
-                }
-            }) {
-                Text("Unlock Settings")
-            }
-            Spacer(Modifier.height(10.dp))
-            var showBreakGlass by remember { mutableStateOf(false) }
-            var tokenOrBgInput by remember { mutableStateOf("") }
-            OutlinedButton(onClick = { showBreakGlass = !showBreakGlass }) {
-                Text(if (showBreakGlass) "Hide Break-Glass / OMNI1" else "Emergency Break-Glass / OMNI1 Token")
-            }
-            if (showBreakGlass) {
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = tokenOrBgInput,
-                    onValueChange = { tokenOrBgInput = it },
-                    label = { Text("Master Break-Glass Code or OMNI1:... token") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(6.dp))
-                Button(onClick = {
-                    val trimmed = tokenOrBgInput.trim()
-                    if (DeviceOwnerEnforcer.verifyMasterBreakGlassCode(context, trimmed)) {
-                        DeviceOwnerEnforcer.releaseChildHardening(context, clearDeviceOwner = true)
-                        unlocked = true
-                    } else if (trimmed.startsWith("OMNI1|") || trimmed.startsWith("OMNI1:")) {
-                        scope.launch {
-                            val dao = AppDatabase.getInstance(context).lockDao()
-                            val outcome = withContext(Dispatchers.IO) {
-                                QrPairingAndCommandHandler.handleScannedPayload(
-                                    context, dao, trimmed, TrustedTimeClock.now().trustedUtcMs
-                                )
-                            }
-                            if (outcome is QrFamilyOutcome.CommandApplied) {
-                                unlocked = true
-                            } else {
-                                pinMsg = "Token rejected."
-                            }
-                        }
-                    } else {
-                        pinMsg = "Invalid Break-Glass code or OMNI1 token."
-                    }
-                }) { Text("Apply Emergency Unlock") }
-            }
-        }
     }
 }
 

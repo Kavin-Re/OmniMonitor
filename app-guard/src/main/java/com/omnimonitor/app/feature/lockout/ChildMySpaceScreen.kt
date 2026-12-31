@@ -169,7 +169,8 @@ fun ChildMySpaceScreen(
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
                         QrPairingAndCommandHandler.handleScannedPayload(
-                            context, dao, raw, TrustedTimeClock.now().trustedUtcMs
+                            context, dao, raw, TrustedTimeClock.now().trustedUtcMs,
+                            ownerAuthorized = OwnerAuth.isAuthorized(context, dao)
                         )
                     }
                     askResult = when (outcome) {
@@ -208,11 +209,11 @@ fun ChildMySpaceScreen(
                     if (parentDoorError != null) {
                         Text(parentDoorError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
-                    val hasAnyAuthConfigured = remember(showParentDoor) {
-                        ParentCommandEngine.hasLocalParentPin(context) ||
-                            ParentCommandEngine.getPairedSecretBase32(context) != null
+                    var canResetFreely by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) {
+                        canResetFreely = withContext(Dispatchers.IO) { OwnerAuth.needsNoUnlock(context, dao) }
                     }
-                    if (!hasAnyAuthConfigured && !DeviceOwnerEnforcer.isDeviceOwner(context)) {
+                    if (canResetFreely && !DeviceOwnerEnforcer.isDeviceOwner(context)) {
                         Spacer(Modifier.height(6.dp))
                         OutlinedButton(
                             onClick = {
@@ -229,13 +230,7 @@ fun ChildMySpaceScreen(
                 Button(onClick = {
                     scope.launch {
                         val outcome = withContext(Dispatchers.IO) {
-                            TotpVerificationService.verifyWithPinOrTotp(
-                                context,
-                                dao,
-                                parentTotpInput,
-                                TrustedTimeClock.now().trustedUtcMs,
-                                SystemClock.elapsedRealtime()
-                            )
+                            OwnerAuth.unlock(context, dao, parentTotpInput)
                         }
                         if (outcome.authorized) {
                             showParentDoor = false

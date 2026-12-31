@@ -1,0 +1,155 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import com.omnimonitor.app.core.database.AppDatabase
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
+class ConsoleGateTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private var runs = 0
+
+    @Before
+    fun setUp() {
+        OwnerSession.clear()
+        ParentCommandEngine.setLocalParentPin(context, "482913")
+    }
+
+    @After
+    fun tearDown() {
+        OwnerSession.clear()
+        // Not closed: the screen under test is still collecting from it.
+        AppDatabase::class.java.declaredFields.first { it.name == "INSTANCE" }.apply { isAccessible = true }.set(null, null)
+    }
+
+    private fun showGate(): OwnerGateState {
+        lateinit var gate: OwnerGateState
+        compose.setContent {
+            gate = rememberOwnerGate(AppDatabase.getInstance(context).lockDao())
+            OwnerGateDialog(gate)
+        }
+        compose.waitForIdle()
+        return gate
+    }
+
+    private fun openDialog(gate: OwnerGateState) {
+        compose.runOnUiThread { gate.require("Pause the game limit") { runs++ } }
+        compose.waitUntil(5_000) { gate.pending != null }
+    }
+
+    @Test
+    fun protectedAction_runsOnlyAfterTheRightPin() {
+        val gate = showGate()
+        openDialog(gate)
+        assertEquals(0, runs)
+        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("111111")
+        compose.onNodeWithText("Unlock").performClick()
+        compose.waitForIdle()
+        assertEquals(0, runs)
+
+        compose.waitUntil(5_000) {
+            compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.isEmpty()
+        }
+        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("482913")
+        compose.onNodeWithText("Unlock").performClick()
+        compose.waitUntil(5_000) { runs == 1 }
+
+        // The session is open now, so the next change needs no PIN.
+        compose.runOnUiThread { gate.require("Another change") { runs++ } }
+        compose.waitUntil(5_000) { runs == 2 }
+        compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).assertCountEquals(0)
+    }
+
+    @Test
+    fun cancel_dropsTheAction() {
+        val gate = showGate()
+        openDialog(gate)
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertEquals(0, runs)
+    }
+
+    @Test
+    fun realConsole_changesNothingUntilThePinIsAccepted() {
+        val dao = AppDatabase.getInstance(context).lockDao()
+        runBlocking {
+            val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+            dao.upsertRule(rule.copy(enabled = true, dailyBudgetMs = 45 * 60_000L))
+        }
+        fun budgetMin() = runBlocking {
+            dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)!!.dailyBudgetMs / 60_000L
+        }
+        compose.setContent { LockoutRoute(usageAccessGranted = true) }
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("30m"))
+        compose.onNodeWithText("30m").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(45L, budgetMin())
+
+        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("482913")
+        compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
+        compose.waitUntil(5_000) { budgetMin() == 30L }
+    }
+
+    @Test
+    fun mergedManifest_asksForBiometricPermission() {
+        val requested = context.packageManager
+            .getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions
+        assertTrue(requested!!.contains(android.Manifest.permission.USE_BIOMETRIC))
+    }
+
+    /**
+     * Every button and switch in the console either goes through the gate or is on this list of harmless ones.
+     * Adding a control without either fails here.
+     */
+    @Test
+    fun everyConsoleControl_isGatedOrKnownToBeHarmless() {
+        val harmless = listOf(
+            "context.startActivity(", "GameLockoutCoordinator.startEnforcementService(context)",
+            "showA11yPrePrompt", "OwnerSession.clear()", "markRecoveryCodesSaved", "cancelTotpSetup",
+            "confirmTotpSetup", "includeYoutube = it", "includeSpotify = it", "useShuffledKeypad", "sharedPinInput",
+            "shuffledDigits", "expandedRuleApps = !", "setPrimaryClip", "shareTokenLink", "showTechDiagnostics = !",
+            "showAdbSheet = !", "confirmChildSwitch = false }", "showMoreControls = !", "applySignedParentCommand"
+        )
+        val source = File("src/main/java/com/omnimonitor/app/feature/lockout/LockoutScreen.kt").readText()
+            .substringBefore("fun LockoutScreen(")
+        val ungated = Regex("(onClick|onCheckedChange) = \\{").findAll(source).map { match ->
+            var depth = 0
+            var end = match.range.last
+            do {
+                if (source[end] == '{') depth++ else if (source[end] == '}') depth--
+                end++
+            } while (depth > 0)
+            source.substring(match.range.first, end)
+        }.filter { body -> "gate.require(" !in body && harmless.none { it in body } }.toList()
+        assertEquals("Ungated controls:\n" + ungated.joinToString("\n---\n"), 0, ungated.size)
+    }
+}

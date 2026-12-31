@@ -426,7 +426,7 @@ class BleP2pSyncManager(private val context: Context) {
         val nowUtc = TrustedTimeClock.now().trustedUtcMs
         runBlocking {
             tokens.forEach { tok ->
-                when (val outcome = QrPairingAndCommandHandler.handleScannedPayload(context, dao, tok, nowUtc)) {
+                when (val outcome = QrPairingAndCommandHandler.handleScannedPayload(context, dao, tok, nowUtc, ownerAuthorized = false)) {
                     is QrFamilyOutcome.CommandApplied -> onStatus(outcome.message)
                     is QrFamilyOutcome.ChildRequestReceived -> {
                         ParentCommandEngine.savePendingChildRequest(context, outcome.request)

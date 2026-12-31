@@ -725,7 +725,7 @@ class LockedAppActivity : ComponentActivity() {
                                 val dao = AppDatabase.getInstance(applicationContext).lockDao()
                                 val outcome = withContext(Dispatchers.IO) {
                                     QrPairingAndCommandHandler.handleScannedPayload(
-                                        applicationContext, dao, raw, TrustedTimeClock.now().trustedUtcMs
+                                        applicationContext, dao, raw, TrustedTimeClock.now().trustedUtcMs, ownerAuthorized = false
                                     )
                                 }
                                 if (outcome is QrFamilyOutcome.CommandApplied) {
