@@ -53,7 +53,7 @@ fun rememberDocumentSaver(onDone: (String) -> Unit): DocumentSaver {
     }
 }
 
-internal suspend fun writeDocument(context: Context, uri: Uri, write: (suspend (OutputStream) -> Unit)?): String =
+suspend fun writeDocument(context: Context, uri: Uri, write: (suspend (OutputStream) -> Unit)?): String =
     withContext(Dispatchers.IO) {
         try {
             // Android may have ended the app while the file picker was open.
