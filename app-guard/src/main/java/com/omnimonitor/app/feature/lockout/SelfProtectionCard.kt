@@ -48,7 +48,8 @@ data class SelfProtectionState(
     val hasCredential: Boolean = false,
     val stuckAsChild: Boolean = false,
     val debuggingBlocked: Boolean = false,
-    val watcherForbidden: Boolean = false
+    val watcherForbidden: Boolean = false,
+    val lockedDown: Boolean = false
 ) {
     val summary: Pair<String, StatusTone>
         get() = when {
@@ -67,6 +68,7 @@ data class SelfProtectionState(
             deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(context),
             hardened = DeviceOwnerEnforcer.isHardened(context),
             watcherForbidden = AdvancedProtection.blocksWatcher(context),
+            lockedDown = SelfProtection.isLockedDown(context),
             debuggingBlocked = DeviceOwnerEnforcer.isDebuggingBlocked(context),
             canRestoreWatcher = AccessibilityKeeper.canRestore(context),
             hasCredential = OwnerAuth.isCredentialConfigured(context, dao),
@@ -140,12 +142,14 @@ fun SelfProtectionCard(
         }
         if (state.enabled && !state.adminActive) {
             Text(
-                "One step is missing. OmniGuard can still be uninstalled.",
+                if (state.lockedDown) "Uninstall protection was turned off without the PIN. Android Settings stays closed until it is on again."
+                else "One step is missing. OmniGuard can still be uninstalled.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
             )
             Button(
                 onClick = {
                     OwnerSession.keepThroughPicker()
+                    OwnerWindow.open(endsOnLeave = true)
                     runCatching { adminRequest.launch(SelfProtection.requestAdminIntent(context)) }
                         .onFailure { OwnerSession.onPickerResult() }
                 },

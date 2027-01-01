@@ -98,10 +98,11 @@ fun OwnerPageScreen(surface: GuardSurface, onAllowed: () -> Unit, onLeave: () ->
                     enabled = code.isNotBlank() && !checking,
                     onClick = ::submit,
                     modifier = Modifier.weight(1f)
-                ) { Text("Open Page") }
+                ) { Text(if (surface == GuardSurface.LOCKDOWN) "Continue" else "Open Page") }
             }
             Text(
-                "With the PIN it opens for 2 minutes, or until you leave it. No app time is given.",
+                if (surface == GuardSurface.LOCKDOWN) "The next page turns on one setting of OmniGuard. After that, Settings opens as usual."
+                else "With the PIN it opens for 2 minutes, or until you leave it. No app time is given.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

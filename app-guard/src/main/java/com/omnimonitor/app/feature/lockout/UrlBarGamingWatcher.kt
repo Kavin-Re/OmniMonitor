@@ -291,6 +291,21 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         /** How long the PIN page waits for the home screen at most. The cover stays up for longer. */
         private const val HOME_WAIT_MS = 800L
 
+        /** How often a page that has to close is looked at again. */
+        private const val CLOSE_STEP_MS = 80L
+
+        /** A page that is gone is watched a little longer, because the recent apps can bring it back at once. */
+        private const val CLOSE_LINGER_MS = 1_500L
+
+        /** A PIN page that did not appear is asked for again after this time. */
+        private const val ASK_AGAIN_MS = 1_000L
+
+        /** The cover keeps itself up while a page is closing. Otherwise it ends by itself. */
+        private const val SHIELD_MS = 2_800L
+
+        /** "Cancel" in a dialog of Android, and on the device admin page. */
+        private val CANCEL_BUTTONS = listOf("android:id/button2", "com.android.settings:id/cancel_button")
+
         /** Their windows open on top of a system page while the owner is still on it. */
         private val PAGE_COMPANIONS = setOf(
             "com.android.systemui", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
@@ -310,6 +325,33 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             return true
         }
 
+        /**
+         * Somebody tapped Deactivate. Locks the phone in a way that keeps the fingerprint, and closes the page after
+         * unlocking. Returns false when the service is off or Android refused.
+         */
+        fun lockAndCloseLater(): Boolean {
+            val svc = activeInstance ?: return false
+            svc.closesAfterUnlock = true
+            svc.showAccessibilityOverlayShield(GuardSurface.DEVICE_ADMIN.explanation, SHIELD_TITLE)
+            return svc.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN).also { locked -> if (!locked) svc.startWatching() }
+        }
+
+        /** Looks at the open pages now, without waiting for one of them to change. */
+        fun watchPages() {
+            activeInstance?.let { svc -> svc.closeHandler.post(svc::startWatching) }
+        }
+
+        /** The cover would hide Android's lock screen. */
+        fun onScreenOff() {
+            activeInstance?.let { svc -> svc.closeHandler.post(svc::pauseClosing) }
+        }
+
+        fun onUnlocked() {
+            activeInstance?.let { svc -> svc.closeHandler.post { if (svc.closesAfterUnlock) svc.startWatching() } }
+        }
+
+        private const val SHIELD_TITLE = "OmniGuard is protected"
+
         /** Takes the shield away once the lock screen is there. */
         fun hideShield() {
             activeInstance?.removeShield()
@@ -318,9 +360,17 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     private var accessibilityShieldView: android.view.View? = null
 
-    private fun removeShield() {
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            val view = accessibilityShieldView ?: return@post
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val shieldTimeout: Runnable = Runnable { removeShield() }
+
+    /** At once when possible: between two messages of the main thread a tap could get through. */
+    private fun onMain(work: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) work() else mainHandler.post(work)
+    }
+
+    private fun removeShield(): Unit = onMain {
+        mainHandler.removeCallbacks(shieldTimeout)
+        accessibilityShieldView?.let { view ->
             accessibilityShieldView = null
             runCatching { (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).removeViewImmediate(view) }
         }
@@ -328,18 +378,19 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     private fun showAccessibilityOverlayShield(reasonText: String, title: String = "OmniGuard Focus Pause") {
         val wm = getSystemService(WINDOW_SERVICE) as? android.view.WindowManager ?: return
-        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-        mainHandler.post {
+        onMain {
             runCatching {
-                accessibilityShieldView?.let { existing ->
-                    runCatching { wm.removeViewImmediate(existing) }
-                    accessibilityShieldView = null
-                }
+                mainHandler.removeCallbacks(shieldTimeout)
+                mainHandler.postDelayed(shieldTimeout, SHIELD_MS)
+                // Taking the same cover away and putting it back would leave a gap.
+                val before = accessibilityShieldView
+                if (before != null && before.tag == title + reasonText) return@onMain
                 val container = android.widget.LinearLayout(this).apply {
                     orientation = android.widget.LinearLayout.VERTICAL
                     gravity = android.view.Gravity.CENTER
                     setBackgroundColor(android.graphics.Color.parseColor("#EE10141C"))
                     setPadding(64, 64, 64, 64)
+                    tag = title + reasonText
                 }
                 val heading = android.widget.TextView(this).apply {
                     text = title
@@ -358,8 +409,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                     text = "Return Home"
                     setOnClickListener {
                         performGlobalAction(GLOBAL_ACTION_HOME)
-                        runCatching { wm.removeViewImmediate(container) }
-                        if (accessibilityShieldView === container) accessibilityShieldView = null
+                        // While a page is closing, the cover goes when that page is gone.
+                        if (closing == null) removeShield()
                     }
                 }
                 container.addView(heading)
@@ -375,12 +426,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 )
                 wm.addView(container, params)
                 accessibilityShieldView = container
-                mainHandler.postDelayed({
-                    if (accessibilityShieldView === container) {
-                        runCatching { wm.removeViewImmediate(container) }
-                        accessibilityShieldView = null
-                    }
-                }, 2_800L)
+                before?.let { wm.removeViewImmediate(it) }
             }
         }
     }
@@ -407,8 +453,6 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     /** Read when system pages are entered: a page must not close because its switch was just turned on there. */
     private var heldOnEntry: HeldAccess? = null
-    private var lastSurface: GuardSurface? = null
-    private var lastSurfaceAtMs: Long = 0L
     private var lastInterceptedPkg: String? = null
     private var lastInterceptedAtMs: Long = 0L
     private var lastShortsBackAtMs: Long = 0L
@@ -476,7 +520,9 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     override fun onDestroy() {
         markStopped()
         readHandler.removeCallbacks(trailingRead)
+        closeHandler.removeCallbacksAndMessages(null)
         ownerPageHandler.removeCallbacksAndMessages(null)
+        removeShield()
         serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         super.onDestroy()
     }
@@ -500,7 +546,9 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             if (isAnotherApp(pkg, event.className)) {
                 OwnerWindow.onLeftForAnotherApp()
                 heldOnEntry = null
-                showWaitingOwnerPage()
+                // Coming back from there asks again at once.
+                closing?.askedAtMs = null
+                if (closing?.isHomeAskedFor != false) showWaitingOwnerPage()
             }
         }
 
@@ -621,28 +669,46 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private fun guardSystemPages(event: AccessibilityEvent, pkg: String, shown: List<ShownWindow>): Boolean {
         val watchedVisible = (UrlBarGamingWatcher.interactiveWindowPackages + pkg).filter { it in WATCHED_SYSTEM_PACKAGES }
         if (watchedVisible.isEmpty()) return false
+        // The home screen changes all the time, and its uninstall dialog announces itself with a window change.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            pkg in SelfProtectionPolicy.LAUNCHERS_WITH_DIALOG && !SelfProtection.isChildPhone(applicationContext)
+        ) return false
+        val found = pageToClose(watchedVisible, event, shown) ?: return false
+        if (OwnerWindow.isOpen()) return false
+        logTamperAttempt(found.packageName, if (found.isOwnPage) found.surface!!.name else "Sensitive Settings opened")
+        closePage(found.surface ?: return false, found.packageName, shown)
+        return true
+    }
+
+    /** [surface] is null for a page that only leaves a trace in the history. */
+    private class FoundPage(val surface: GuardSurface?, val packageName: String, val isOwnPage: Boolean)
+
+    private fun pageToClose(watchedVisible: List<String>, event: AccessibilityEvent?, shown: List<ShownWindow>): FoundPage? {
         val isChildDevice = SelfProtection.isChildPhone(applicationContext)
         val protectsItself = isChildDevice || SelfProtection.isEnabled(applicationContext)
-        if (!protectsItself && GameLockoutCoordinator.currentlyLockedPackages.isEmpty()) return false
-        // The home screen changes all the time, and its uninstall dialog announces itself with a window change.
-        if (!isChildDevice && event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-            pkg in SelfProtectionPolicy.LAUNCHERS_WITH_DIALOG
-        ) return false
+        if (!protectsItself && GameLockoutCoordinator.currentlyLockedPackages.isEmpty()) return null
 
         val pages = systemPages(watchedVisible, event, shown)
         val held = heldOnEntry ?: heldAccess().also { heldOnEntry = it }
-        val ownPage = if (protectsItself) pages.firstNotNullOfOrNull { page ->
-            SelfProtectionPolicy.surfaceOf(page, ownLabels, termsOf(page.packageName), held)?.let { it to page.packageName }
-        } else null
+        if (protectsItself) {
+            for (page in pages) {
+                val surface = SelfProtectionPolicy.surfaceOf(page, ownLabels, termsOf(page.packageName), held) ?: continue
+                return FoundPage(surface, page.packageName, isOwnPage = true)
+            }
+            if (SelfProtection.isLockedDown(applicationContext)) {
+                pages.firstOrNull(SelfProtectionPolicy::isClosedInLockdown)
+                    ?.let { return FoundPage(GuardSurface.LOCKDOWN, it.packageName, isOwnPage = true) }
+            }
+        }
         // On an adult's phone the wider rules only leave a trace, and only while something is locked.
-        if (ownPage == null && !isChildDevice && GameLockoutCoordinator.currentlyLockedPackages.isEmpty()) return false
+        if (!isChildDevice && GameLockoutCoordinator.currentlyLockedPackages.isEmpty()) return null
         val text = pages.joinToString(" ") { it.text }
         val viewIds = pages.flatMapTo(mutableSetOf()) { it.viewIds }
         // One window of the installer that is not an update is enough to judge the installer as before.
         val updating = pages.filter { it.packageName in SelfProtectionPolicy.INSTALLERS && it.text.isNotBlank() }
             .groupBy { it.packageName }
             .filterValues { all -> all.all { SelfProtectionPolicy.isOwnUpdate(it, ownLabels, termsOf(it.packageName)) } }.keys
-        val sensitivePkg = ownPage?.second ?: (watchedVisible - updating).firstOrNull {
+        val sensitivePkg = (watchedVisible - updating).firstOrNull {
             ChildModePolicy.isSensitiveSettingsPage(
                 packageName = it,
                 windowText = text,
@@ -652,36 +718,141 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 screenTitle = windowTitleByPackage[it],
                 localizedSensitiveTitles = settingsLabels(it, ChildModePolicy.SENSITIVE_TITLE_RESOURCES)
             )
-        } ?: return false
-        if (OwnerWindow.isOpen()) return false
-        logTamperAttempt(sensitivePkg, ownPage?.first?.name ?: "Sensitive Settings opened")
-        val surface = ownPage?.first ?: GuardSurface.CHILD_SETTINGS.takeIf { isChildDevice } ?: return false
-        closePage(surface, sensitivePkg)
-        return true
+        } ?: return null
+        return FoundPage(GuardSurface.CHILD_SETTINGS.takeIf { isChildDevice }, sensitivePkg, isOwnPage = false)
     }
 
-    private fun closePage(surface: GuardSurface, pkg: String) {
+    /** One page on its way out. It ends when nothing of it was seen for [CLOSE_LINGER_MS]. */
+    private class Closing {
+        /** Set for a page where one tap is enough to remove OmniGuard. */
+        var leaving: GuardSurface? = null
+        var askedAtMs: Long? = null
+        var backAtMs: Long? = null
+        var goneSinceMs: Long? = null
+        var isHomeAskedFor = false
+        var cancels = 0
+    }
+
+    private var closing: Closing? = null
+    private var closesAfterUnlock = false
+    private val closeHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val closeStep: Runnable = Runnable { checkClosing() }
+
+    private fun closePage(surface: GuardSurface, pkg: String, shown: List<ShownWindow>) {
+        val run = closing ?: Closing().also { closing = it }
+        pushOut(run, surface, pkg, shown)
+        nextCloseStep()
+    }
+
+    private fun nextCloseStep() {
+        closeHandler.removeCallbacks(closeStep)
+        closeHandler.postDelayed(closeStep, CLOSE_STEP_MS)
+    }
+
+    private fun startWatching() {
+        if (!SelfProtection.mustBlock(applicationContext)) return
+        if (closing == null) closing = Closing()
+        checkClosing()
+    }
+
+    private fun stopClosing() {
+        closeHandler.removeCallbacks(closeStep)
+        closing = null
+        removeShield()
+    }
+
+    /** The phone is locked or the screen is off. What is open now is closed after unlocking. */
+    private fun pauseClosing() {
+        if (closing != null) closesAfterUnlock = true
+        waitingOwnerPage = null
+        stopClosing()
+    }
+
+    /** Looks by itself. An event that is lost or late must not leave the page open. */
+    private fun checkClosing() {
+        val run = closing ?: return
+        if (OwnerWindow.isOpen()) {
+            closesAfterUnlock = false
+            return stopClosing()
+        }
+        if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) return pauseClosing()
+        val shown = refreshVisiblePackages()
+        val watched = UrlBarGamingWatcher.interactiveWindowPackages.filter { it in WATCHED_SYSTEM_PACKAGES }
+        val found = if (watched.isEmpty()) null else pageToClose(watched, null, shown)
+        val surface = found?.surface
         val nowMs = android.os.SystemClock.elapsedRealtime()
-        if (surface == lastSurface && nowMs - lastSurfaceAtMs < 600L) return
-        lastSurface = surface
-        lastSurfaceAtMs = nowMs
-        // Covers the buttons at once. The lock screen needs a moment, and Android refuses it on the device admin page.
-        showAccessibilityOverlayShield(surface.explanation, title = "OmniGuard is protected")
+        if (surface != null) {
+            pushOut(run, surface, found.packageName, shown)
+        } else {
+            if (run.leaving != null && !run.isHomeAskedFor) goHomeFor(run)
+            run.cancels = 0
+            val since = run.goneSinceMs ?: nowMs.also { run.goneSinceMs = it }
+            if (nowMs - since >= CLOSE_LINGER_MS) {
+                closesAfterUnlock = false
+                return stopClosing()
+            }
+        }
+        nextCloseStep()
+    }
+
+    /** One step. It is repeated while the page can be seen, so nothing here may depend on having been done before. */
+    private fun pushOut(run: Closing, surface: GuardSurface, pkg: String, shown: List<ShownWindow>) {
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        // It was gone and came back, for example from the recent apps.
+        if (run.goneSinceMs != null) run.isHomeAskedFor = false
+        run.goneSinceMs = null
+        // Android lets this cover lie on the device admin page too. App starts are refused there.
+        showAccessibilityOverlayShield(surface.explanation, SHIELD_TITLE)
         if (surface == GuardSurface.SAFE_MODE) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
+            goBackOnce(run, nowMs)
             return
         }
-        val ownerPage = LockedAppActivity.ownerPageIntent(this, surface, pkg)
-        if (!surface.isLeftAtOnce) {
-            BlockerLauncher.launch(this, ownerPage)
+        val mayAsk = run.askedAtMs.let { it == null || nowMs - it >= ASK_AGAIN_MS }
+        if (surface.isLeftAtOnce) run.leaving = surface
+        val leaving = run.leaving
+        if (leaving == null) {
+            if (mayAsk) {
+                run.askedAtMs = nowMs
+                BlockerLauncher.launch(this, LockedAppActivity.ownerPageIntent(this, surface, pkg))
+            }
             return
         }
-        // One tap there is enough to remove OmniGuard, so the page itself has to go. Android handles Home a moment
-        // later, and it would cover a PIN page that is already open. So that page waits for the home screen.
+        // The PIN page waits for the home screen, which would cover it otherwise.
+        if (mayAsk && waitingOwnerPage == null) {
+            run.askedAtMs = nowMs
+            waitingOwnerPage = LockedAppActivity.ownerPageIntent(this, leaving, pkg)
+            ownerPageHandler.removeCallbacksAndMessages(null)
+            ownerPageHandler.postDelayed(::showWaitingOwnerPage, HOME_WAIT_MS)
+        }
+        // Home alone leaves the page alive in the recent apps. Its own Cancel button ends it, and the dialog before it.
+        val cancelled = surface.isLeftAtOnce && run.cancels < 3 && pressCancel(pkg, shown)
+        if (cancelled) run.cancels++
+        if (!cancelled && surface.isLeftAtOnce) goBackOnce(run, nowMs)
+        if (!cancelled || accessibilityShieldView == null) goHomeFor(run)
+    }
+
+    private fun goHomeFor(run: Closing) {
+        run.isHomeAskedFor = true
         performGlobalAction(GLOBAL_ACTION_HOME)
-        ownerPageHandler.removeCallbacksAndMessages(null)
-        waitingOwnerPage = ownerPage
-        ownerPageHandler.postDelayed(::showWaitingOwnerPage, HOME_WAIT_MS)
+    }
+
+    private fun goBackOnce(run: Closing, nowMs: Long) {
+        if (run.backAtMs?.let { nowMs - it < ASK_AGAIN_MS } == true) return
+        run.backAtMs = nowMs
+        performGlobalAction(GLOBAL_ACTION_BACK)
+    }
+
+    private fun pressCancel(pkg: String, shown: List<ShownWindow>): Boolean {
+        fun find(node: AccessibilityNodeInfo, id: String, depth: Int): AccessibilityNodeInfo? {
+            if (node.viewIdResourceName == id) return node
+            if (depth > 14) return null
+            return (0 until node.childCount.coerceAtMost(60)).firstNotNullOfOrNull { i -> node.getChild(i)?.let { find(it, id, depth + 1) } }
+        }
+        return runCatching {
+            shown.filter { it.root.packageName?.toString() == pkg }.any { window ->
+                CANCEL_BUTTONS.any { find(window.root, it, 0)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }
+            }
+        }.getOrDefault(false)
     }
 
     private val ownerPageHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -695,8 +866,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     }
 
     /** One entry for each visible window of a watched app. */
-    private fun systemPages(watched: List<String>, event: AccessibilityEvent, shown: List<ShownWindow>): List<SystemPage> {
-        val eventPkg = event.packageName?.toString().orEmpty()
+    private fun systemPages(watched: List<String>, event: AccessibilityEvent?, shown: List<ShownWindow>): List<SystemPage> {
+        val eventPkg = event?.packageName?.toString().orEmpty()
         fun page(root: AccessibilityNodeInfo, title: CharSequence?): SystemPage? {
             val pkg = root.packageName?.toString() ?: return null
             if (pkg !in watched) return null
@@ -711,7 +882,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         val fromWindows = runCatching { shown.mapNotNull { page(it.root, it.title) } }.getOrDefault(emptyList())
         val pages = fromWindows.ifEmpty { listOfNotNull(rootInActiveWindow?.let { page(it, null) }) }
         // The event itself names a dialog whose window cannot be read yet.
-        val announced = if (eventPkg in watched && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        val announced = if (event != null && eventPkg in watched && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             SystemPage(
                 eventPkg, event.text.joinToString(" "), windowTitleByPackage[eventPkg].orEmpty(),
                 windowClassByPackage[eventPkg].orEmpty()

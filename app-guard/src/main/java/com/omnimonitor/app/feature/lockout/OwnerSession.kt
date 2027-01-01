@@ -85,6 +85,8 @@ object OwnerSession {
     }
 }
 
+enum class TotpSetupResult { DONE, WRONG_CODE, NO_SAFE_STORAGE }
+
 /**
  * Secrets that were just created and that the owner still has to write down. Kept outside the screen so that a
  * rotation or a trip to the authenticator app does not lose them. Show them only to an authorized owner.
@@ -119,28 +121,37 @@ object OwnerSetupSecrets {
         dao: LockDao,
         code: String,
         nowUtcMs: Long,
-        wrapSecret: (ByteArray) -> Pair<String, String> = TotpEngine::wrapSecretWithKeystore
-    ): Boolean {
-        val pending = _pendingTotpSecret.value ?: return false
+        wrapSecret: (ByteArray) -> Pair<String, String> = TotpEngine::wrapSecretAndReadBack
+    ): TotpSetupResult = TotpVerificationService.whileNobodyUnlocks {
+        val pending = _pendingTotpSecret.value ?: return@whileNobodyUnlocks TotpSetupResult.WRONG_CODE
         val secret = TotpEngine.decodeBase32(pending)
         val result = TotpEngine.verifyWithGuards(
             secret = secret,
-            candidateCode = code.trim(),
-            nowUtcMs = nowUtcMs,
+            candidateCode = TotpVerificationService.withoutSpaces(code),
+            // The same time as for an unlock. The trusted time alone may be behind, and then every right code would fail.
+            nowUtcMs = TrustedTimeClock.codeCheckTime(nowUtcMs),
             lastAcceptedStep = -1L,
             failedAttempts = 0,
             lockoutUntilUtc = 0L
         )
-        if (result !is TotpVerifyResult.Accepted) return false
-        val (encrypted, iv) = wrapSecret(secret)
+        if (result !is TotpVerifyResult.Accepted) return@whileNobodyUnlocks TotpSetupResult.WRONG_CODE
+        // Never stored in plain text. What worked before keeps working.
+        val (encrypted, iv) = runCatching { wrapSecret(secret) }.getOrNull()
+            ?: return@whileNobodyUnlocks TotpSetupResult.NO_SAFE_STORAGE
+        val blocksScreenshots = dao.getTotpConfig()?.partnerMode ?: false
         dao.upsertTotpConfig(
             TotpConfigEntity(
-                1, true, false, "SHA1", 6, 30, TotpEngine.KEYSTORE_ALIAS, encrypted, iv, result.step, 0, 0L, nowUtcMs
+                1, true, blocksScreenshots, "SHA1", 6, 30, TotpEngine.KEYSTORE_ALIAS, encrypted, iv, result.step, 0, 0L, nowUtcMs
             )
         )
         ensureRecoveryCodes(dao)
         _pendingTotpSecret.value = null
-        return true
+        TotpSetupResult.DONE
+    }
+
+    /** Reads the row again: a copy that a screen still holds could bring back a used code or an old secret. */
+    suspend fun setPartnerMode(dao: LockDao, on: Boolean) = TotpVerificationService.whileNobodyUnlocks {
+        dao.getTotpConfig()?.let { dao.upsertTotpConfig(it.copy(partnerMode = on)) }
     }
 
     /** Creates codes only when none are left, so codes that the owner already wrote down keep working. */
@@ -151,8 +162,7 @@ object OwnerSetupSecrets {
     /** Replaces all recovery codes and keeps the plain text for the owner to save. */
     suspend fun createRecoveryCodes(dao: LockDao) {
         val (plain, entities) = TotpEngine.generateRecoveryCodes(6)
-        dao.clearRecoveryCodes()
-        dao.insertRecoveryCodes(entities)
+        dao.replaceRecoveryCodes(entities)
         _recoveryCodesKept.value = false
         _recoveryCodes.value = plain
     }

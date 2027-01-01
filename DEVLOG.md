@@ -1225,3 +1225,23 @@ PENDING DEVICE VERIFY:
 - Guard 687 tests per flavor, OmniMonitor 128, Sentinel 53, `core-common` 67, green with lint and both debug builds.
 - Left open: a second "+15m" does not add up, "extra time left" can appear although the day still has time, the end of a pass is not logged, and the word "pool" on the page for extra time.
 - Not run on a real phone.
+
+### 166. Five Defenses for Device Admin, and the Authenticator Checked From Setup to Restore
+On the Moto G34, `b5d4757` could still be removed: tap fast, and come back to the page through the recent apps. The 600 ms pause between two events ignored that return, and nothing looked again.
+- **1. The page is closed, not only left (`Closing`, `pushOut`, `checkClosing`).** The cover is there before the handler returns. Cancel is pressed on the page and in its "OK" dialog, then Home, and every 80 ms the service looks again until the page was gone for 1.5 s. There is no pause between events, and `notificationTimeout` is 0. The "OK" dialog is recognized by the sentence that our receiver gives it, since it shows nothing else of ours. Back is pressed at most once a second, so it cannot reach another page.
+- **2. Deactivate locks the phone** with `GLOBAL_ACTION_LOCK_SCREEN`, which keeps the fingerprint, or `lockNow()` when the watcher is off. The cover goes when the screen goes off, so it never hides the lock screen, and the page is closed after unlocking.
+- **3. The PIN still opens the pages.** `OwnerWindow` works as before, from OmniGuard and from a blocked page. Turning device admin on from OmniGuard now asks for the PIN too.
+- **4. The list "Device admin apps" needs the PIN**, and "Deactivate & uninstall" is covered like Deactivate.
+- **5. Lockdown.** When device admin goes away without the PIN, every page of Settings asks for it until device admin is on again. The PIN page leads straight there. Permission prompts of other apps, the screen lock page and OmniGuard itself stay open.
+
+The authenticator (TOTP). Every door already used the same check, and setup already needed the owner. Fixed:
+- Setup refused right codes while the trusted time was behind. It uses the time of an unlock now.
+- Setup shows a QR code. Before there was only a key to type, although the authenticator is on another phone.
+- A Keystore that fails crashed the setup. Now the key is read back once before it counts, and the old authenticator stays otherwise.
+- After a restore, pairing said "TOTP ready" although it was off, and importing was refused. Imported codes of another kind (SHA256, 8 digits, 60 s) are refused instead of never matching.
+- An old backup brought back used recovery codes and a replaced authenticator. What this phone has stays now.
+- "123 456" and recovery codes with spaces work. During the authenticator's pause a right code no longer reads as a wrong PIN only. A wrong code during the PIN's pause is written down. New recovery codes replace the old ones in one step. The switch for screenshots can no longer write back an old row, and two taps no longer use one code twice.
+- New tests: `DeviceAdminDefenseTest`, `TotpSetupAndUseTest`.
+- Guard 715 tests per flavor, OmniMonitor 128, Sentinel 53, `core-common` 67, green with lint and both debug builds.
+- Known limits: six wrong digits can be a PIN or a code, so they count as a wrong PIN in the alerts. ADB, safe mode by the hardware keys and a reset from recovery need Device Owner.
+- Not run on a real phone.

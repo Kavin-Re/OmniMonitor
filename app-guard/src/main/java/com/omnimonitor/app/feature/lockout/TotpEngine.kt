@@ -74,7 +74,7 @@ object TotpEngine {
 
     fun buildOtpAuthUri(
         account: String,
-        issuer: String = "OmniMonitor",
+        issuer: String = "OmniGuard",
         secretBase32: String,
         algorithm: TotpAlgorithm = TotpAlgorithm.SHA1,
         digits: Int = 6,
@@ -199,7 +199,7 @@ object TotpEngine {
 
     fun matchesRecoveryCode(candidate: String, entity: TotpRecoveryCodeEntity): Boolean {
         if (entity.used) return false
-        val normalized = candidate.trim().replace("-", "").uppercase()
+        val normalized = candidate.filter { it != '-' && !it.isWhitespace() }.uppercase()
         val expectedHash = sha256Hex(entity.saltHex + ":" + normalized)
         return constantTimeEquals(expectedHash, entity.codeHashHex)
     }
@@ -210,6 +210,11 @@ object TotpEngine {
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val encrypted = cipher.doFinal(secret)
         return Base64.encodeToString(encrypted, Base64.NO_WRAP) to Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+    }
+
+    /** Throws when the phone's Keystore cannot give back what it just took, as on a few phones with a broken one. */
+    fun wrapSecretAndReadBack(secret: ByteArray): Pair<String, String> = wrapSecretWithKeystore(secret).also { (encrypted, iv) ->
+        check(unwrapSecretWithKeystore(encrypted, iv, KEYSTORE_ALIAS).contentEquals(secret)) { "The Keystore lost the secret" }
     }
 
     fun unwrapSecretWithKeystore(config: TotpConfigEntity): ByteArray =

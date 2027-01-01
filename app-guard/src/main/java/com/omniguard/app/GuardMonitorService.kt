@@ -64,6 +64,7 @@ class GuardMonitorService : Service() {
                     ParentModeManager.onScreenOff(applicationContext, isKeyguardLocked = keyguard?.isKeyguardLocked == true)
                     GameLaunchPromptManager.onScreenOff()
                     OwnerWindow.close()
+                    com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService.onScreenOff()
                     // Also while a file picker is open, which otherwise keeps the owner's session.
                     OwnerSession.clear()
                     serviceScope.launch {
@@ -87,6 +88,9 @@ class GuardMonitorService : Service() {
                         // Without a screen lock Android sends this on every wake-up, and then only the time counts.
                         wasUnlocked = intent.action == Intent.ACTION_USER_PRESENT && keyguard?.isDeviceSecure == true
                     )
+                    if (intent.action == Intent.ACTION_USER_PRESENT) {
+                        com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService.onUnlocked()
+                    }
                     wake()
                 }
             }

@@ -12,12 +12,12 @@ class OmniDeviceAdminReceiver : DeviceAdminReceiver() {
     /**
      * Settings waits two seconds for this answer and then removes the admin without asking, so nothing slow may run
      * here. It also blocks app starts and app overlays meanwhile: only the accessibility service or a screen lock
-     * can get in between.
+     * can get in between. After the answer Settings asks once more, in a dialog that is closed after unlocking.
      */
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
         if (SelfProtection.mustBlock(context)) {
-            val left = leaveSettings(GuardSurface.DEVICE_ADMIN.explanation)
-            if (!left) runCatching { getManager(context).lockNow() }
+            // The lock of the accessibility service keeps the fingerprint. lockNow() makes Android ask for the PIN.
+            if (!lockPhone()) runCatching { getManager(context).lockNow() }
             inBackground {
                 SelfProtection.reportTampering(
                     context, "DEVICE_ADMIN_REMOVAL_REFUSED", "OmniGuard stayed on",
@@ -25,15 +25,18 @@ class OmniDeviceAdminReceiver : DeviceAdminReceiver() {
                 )
             }
         }
-        return "This is protected by a parent. It can be changed in OmniGuard with the PIN."
+        return SelfProtectionPolicy.ADMIN_WARNING
     }
 
     override fun onEnabled(context: Context, intent: Intent) {
+        SelfProtection.setAdminLost(context, false)
         inBackground { record(context, "DEVICE_ADMIN_ON", "Device admin was turned on") }
     }
 
     override fun onDisabled(context: Context, intent: Intent) {
         val byOwner = SelfProtection.wasJustReleased() || !SelfProtection.mustBlock(context)
+        SelfProtection.setAdminLost(context, !byOwner)
+        if (!byOwner) UrlBarGamingWatcherService.watchPages()
         inBackground {
             if (byOwner) {
                 record(context, "DEVICE_ADMIN_OFF", "Device admin was turned off")
@@ -59,6 +62,6 @@ class OmniDeviceAdminReceiver : DeviceAdminReceiver() {
 
         /** Replaced in tests. */
         @androidx.annotation.VisibleForTesting
-        internal var leaveSettings: (String) -> Boolean = UrlBarGamingWatcherService::shieldAndGoHome
+        internal var lockPhone: () -> Boolean = UrlBarGamingWatcherService::lockAndCloseLater
     }
 }

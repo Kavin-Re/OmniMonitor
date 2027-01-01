@@ -68,8 +68,21 @@ object GuardBackup {
         // The list of suspended apps is about to be replaced, so undo the suspensions while it is still known.
         GameLockoutCoordinator.releaseAllLocks(context)
         var secretLost = false
+        val dao = AppDatabase.getInstance(context).lockDao()
+        // A file from last week must not bring back an authenticator or recovery codes that were replaced or used since.
+        val ownAuthenticator = dao.getTotpConfig()?.takeIf { it.enabled && canUnwrapSecret(it) }
+        val ownCodes = dao.getAllRecoveryCodes().takeIf { codes ->
+            (ownAuthenticator != null || ParentCommandEngine.hasLocalParentPin(context)) && codes.isNotEmpty() &&
+                // Nobody has written these down yet, and they are gone when the process ends below.
+                OwnerSetupSecrets.recoveryCodes.value.isEmpty()
+        }
         backup.restore(copy.inputStream(), passphrase) { db ->
             runBlocking {
+                if (ownCodes != null) db.lockDao().replaceRecoveryCodes(ownCodes)
+                if (ownAuthenticator != null) {
+                    db.lockDao().upsertTotpConfig(ownAuthenticator)
+                    return@runBlocking
+                }
                 val config = db.lockDao().getTotpConfig()
                 if (config != null && config.enabled && !canUnwrapSecret(config)) {
                     // The secret was encrypted by another phone's Keystore, so no code would ever match here.

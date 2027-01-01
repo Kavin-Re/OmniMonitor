@@ -23,6 +23,12 @@ data class TotpChallengeOutcome(
 object TotpVerificationService {
     private val checks = Mutex()
 
+    /** Changes to the authenticator's row wait for a running check, which would write its old copy back otherwise. */
+    internal suspend fun <T> whileNobodyUnlocks(change: suspend () -> T): T = checks.withLock { change() }
+
+    /** Authenticator apps show "123 456", and some copy it like that. */
+    internal fun withoutSpaces(code: String): String = code.filterNot(Char::isWhitespace)
+
     /**
      * Checks local Shared-Device Parent PIN first (if configured), then falls back to
      * RFC 6238 TOTP / single-use recovery code verification.
@@ -64,7 +70,7 @@ object TotpVerificationService {
         elapsedRealtimeMs: Long,
         secretUnwrapper: (TotpConfigEntity) -> ByteArray
     ): TotpChallengeOutcome {
-        val trimmed = candidate.trim()
+        val trimmed = withoutSpaces(candidate)
         // An empty field is not a guess. Counting it would let a few idle taps lock the owner out.
         if (trimmed.isEmpty()) return TotpChallengeOutcome(authorized = false, message = ENTER_CODE)
         if (!ParentCommandEngine.hasLocalParentPin(context)) {
@@ -81,23 +87,36 @@ object TotpVerificationService {
         )
         if (pin.authorized) return TotpChallengeOutcome(authorized = true, message = pin.message, method = UnlockMethod.PIN)
         val config = dao.getTotpConfig()
+        var wrongAuthenticatorCode = false
+        var authenticatorPauseMs = 0L
         if (config != null && config.enabled && trimmed.length == config.digits) {
             val outcome = verifyAndPersist(dao, trimmed, nowUtcMs, elapsedRealtimeMs, secretUnwrapper = secretUnwrapper)
             if (outcome.authorized) ParentCommandEngine.resetLocalPinFailures(context)
             if (outcome.authorized || outcome.genuineCode) return outcome
+            wrongAuthenticatorCode = outcome.wrongGuess
+            authenticatorPauseMs = config.lockoutUntilUtc - nowUtcMs
         }
         // Nothing matched: count one wrong PIN.
         val counted = ParentCommandEngine.verifyLocalParentPinWithGuard(context, trimmed, nowUtcMs, elapsedRealtimeMs)
-        // The first look already refused to check anything while entry is paused.
-        return TotpChallengeOutcome(authorized = false, message = counted.message, wrongGuess = pin.lockoutUntilUtc <= 0L)
+        // A right authenticator code is not checked during its pause, so "wrong PIN" alone would mislead.
+        val message = if (authenticatorPauseMs > 0L && counted.lockoutUntilUtc <= 0L) {
+            "That PIN did not match, and codes from the authenticator are paused for ${minutes(authenticatorPauseMs)}."
+        } else counted.message
+        // While PIN entry is paused, only the authenticator code was really checked.
+        return TotpChallengeOutcome(
+            authorized = false, message = message, wrongGuess = pin.lockoutUntilUtc <= 0L || wrongAuthenticatorCode
+        )
     }
 
     private const val ENTER_CODE = "Enter your PIN or code."
 
     /** True for the PIN and the authenticator alike: a recovery code is checked before either pause. */
-    internal fun paused(remainingMs: Long): String {
-        val minutes = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
-        return "Entry is paused for ${if (minutes == 1L) "1 minute" else "$minutes minutes"}. A recovery code still works."
+    internal fun paused(remainingMs: Long): String =
+        "Entry is paused for ${minutes(remainingMs)}. A recovery code still works."
+
+    private fun minutes(ms: Long): String {
+        val minutes = ((ms + 59_999L) / 60_000L).coerceAtLeast(1L)
+        return if (minutes == 1L) "1 minute" else "$minutes minutes"
     }
 
     private fun looksLikeRecoveryCode(candidate: String): Boolean = '-' in candidate || candidate.length > 8
@@ -115,7 +134,7 @@ object TotpVerificationService {
         bootId: String = "runtime",
         secretUnwrapper: (TotpConfigEntity) -> ByteArray = { TotpEngine.unwrapSecretWithKeystore(it) }
     ): TotpChallengeOutcome {
-        val trimmed = candidate.trim()
+        val trimmed = withoutSpaces(candidate)
         if (trimmed.isEmpty()) {
             return TotpChallengeOutcome(authorized = false, message = ENTER_CODE)
         }

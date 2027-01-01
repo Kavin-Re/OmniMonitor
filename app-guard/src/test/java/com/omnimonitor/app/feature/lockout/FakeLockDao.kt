@@ -127,6 +127,7 @@ class FakeLockDao(private var totpConfig: TotpConfigEntity? = null) : LockDao {
         }
     }
     override suspend fun getUnusedRecoveryCodes() = codes.values.filter { !it.used }
+    override suspend fun getAllRecoveryCodes() = codes.values.toList()
     override suspend fun markRecoveryCodeUsed(id: Long, usedAtUtc: Long) {
         codes.computeIfPresent(id) { _, row -> row.copy(used = true, usedAtUtc = usedAtUtc) }
     }

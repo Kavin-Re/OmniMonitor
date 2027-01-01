@@ -143,6 +143,9 @@ interface LockDao {
     @Query("SELECT * FROM totp_recovery_codes WHERE used = 0")
     suspend fun getUnusedRecoveryCodes(): List<TotpRecoveryCodeEntity>
 
+    @Query("SELECT * FROM totp_recovery_codes")
+    suspend fun getAllRecoveryCodes(): List<TotpRecoveryCodeEntity>
+
     @Query("UPDATE totp_recovery_codes SET used = 1, usedAtUtc = :usedAtUtc WHERE id = :id")
     suspend fun markRecoveryCodeUsed(id: Long, usedAtUtc: Long)
 

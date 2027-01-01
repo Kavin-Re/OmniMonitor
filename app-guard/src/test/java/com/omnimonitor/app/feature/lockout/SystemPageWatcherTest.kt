@@ -72,7 +72,10 @@ class SystemPageWatcherTest {
     @Test
     fun uninstallDialog_opensTheOwnerCheck() {
         open("com.google.android.packageinstaller", "$label Do you want to uninstall this app?", "android.app.AlertDialog")
-        assertEquals(listOf(AccessibilityService.GLOBAL_ACTION_HOME), shadowOf(service).globalActionsPerformed)
+        assertEquals(
+            listOf(AccessibilityService.GLOBAL_ACTION_BACK, AccessibilityService.GLOBAL_ACTION_HOME),
+            shadowOf(service).globalActionsPerformed
+        )
         assertEquals("the page waits for the home screen", emptyList<String?>(), shown)
         // The launcher may say nothing when the dialog was on top of it.
         shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
@@ -86,7 +89,7 @@ class SystemPageWatcherTest {
     }
 
     @Test
-    fun fastTapsOnDeviceAdmin_goHomeOnce_andThenAskOnce() {
+    fun fastTapsOnDeviceAdmin_goHomeEachTime_butAskOnce() {
         shadowOf(context.getSystemService(DevicePolicyManager::class.java)).setActiveAdmin(SelfProtection.adminComponent(context))
         val page = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd"
         open(settings, "$label Deactivate", page)
@@ -96,7 +99,9 @@ class SystemPageWatcherTest {
                 AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply { packageName = settings; className = page }
             )
         }
-        assertEquals(listOf(AccessibilityService.GLOBAL_ACTION_HOME), shadowOf(service).globalActionsPerformed)
+        val actions = shadowOf(service).globalActionsPerformed
+        assertTrue("$actions", actions.count { it == AccessibilityService.GLOBAL_ACTION_HOME } >= 5)
+        assertEquals("a second Back could reach another page", 1, actions.count { it == AccessibilityService.GLOBAL_ACTION_BACK })
         open("com.motorola.launcher3", "Home", "com.android.launcher3.Launcher")
         shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
         assertEquals(listOf<String?>(GuardSurface.DEVICE_ADMIN.name), shown)

@@ -4,12 +4,16 @@ package com.omnimonitor.app.feature.lockout
 enum class GuardSurface(/** Shown to whoever opened the page, often a child. So it never tells what the page could do to OmniGuard. */ val explanation: String) {
     UNINSTALL("Changes to OmniGuard need the parent's PIN or code."),
     DEVICE_ADMIN("This page belongs to OmniGuard and is protected."),
+    ADMIN_LIST("This page needs the parent's PIN or code."),
     APP_INFO("OmniGuard's app info page is protected."),
     ACCESSIBILITY("This accessibility page is protected."),
     SPECIAL_ACCESS("OmniGuard's permissions are protected."),
     SAFE_MODE("Safe mode is for a parent on this phone."),
     DEVELOPER_OPTIONS("Developer options are protected on this phone."),
-    CHILD_SETTINGS("These settings are protected by a parent.");
+    CHILD_SETTINGS("These settings are protected by a parent."),
+
+    /** Every page of Settings, after device admin was turned off without the PIN. */
+    LOCKDOWN("Settings needs the parent's PIN or code right now.");
 
     /** A single tap there can remove OmniGuard, so the page is left at once instead of only being covered. */
     val isLeftAtOnce: Boolean get() = this == UNINSTALL || this == DEVICE_ADMIN
@@ -43,7 +47,8 @@ data class SystemTerms(
     val safeModeTitle: Set<String> = emptySet(),
     /** Titles of the cards in "Security & privacy" with a "Remove access" button. */
     val fullAccessCard: Set<String> = emptySet(),
-    val notificationAccessCard: Set<String> = emptySet()
+    val notificationAccessCard: Set<String> = emptySet(),
+    val adminListTitle: Set<String> = emptySet()
 )
 
 /** What OmniGuard holds now. A page can only take away what is there, so pages for setting it up stay open. */
@@ -71,6 +76,12 @@ object SelfProtectionPolicy {
 
     /** Permission prompts, and "Security & privacy" since Android 13. */
     val PERMISSION_APPS = setOf(PERMISSION_CONTROLLER, "com.google.android.permissioncontroller")
+
+    /**
+     * What Android shows above "OK" after somebody tapped Deactivate. That dialog has no other mark: it names neither
+     * the page nor the app as it is called on this phone.
+     */
+    const val ADMIN_WARNING = "This is protected by a parent. It can be changed in OmniGuard with the PIN."
 
     val INSTALLERS = setOf(
         "com.android.packageinstaller", "com.google.android.packageinstaller",
@@ -135,6 +146,13 @@ object SelfProtectionPolicy {
         if (!held.deviceOwner &&
             ("DevelopmentSettings" in page.activityClass || terms.developerTitle.any { page.title.isLabel(it) })
         ) return GuardSurface.DEVELOPER_OPTIONS
+        if (held.admin) {
+            if (page.shows(ADMIN_WARNING)) return GuardSurface.DEVICE_ADMIN
+            // The list is one tap away from the page that turns OmniGuard's admin off.
+            if ("DeviceAdminSettings" in page.activityClass || terms.adminListTitle.any { page.title.isLabel(it) }) {
+                return GuardSurface.ADMIN_LIST
+            }
+        }
         if (!page.shows(own.app)) return null
         // This card names the app, not the service. The prompts that ask for a permission do not have its title.
         if (held.listener && page.packageName in PERMISSION_APPS &&
@@ -142,6 +160,7 @@ object SelfProtectionPolicy {
         ) return GuardSurface.SPECIAL_ACCESS
         return when {
             held.admin && (page.simpleClass == "DeviceAdminAdd" || page.shows(terms.removeAdmin)) -> GuardSurface.DEVICE_ADMIN
+            held.admin && page.shows(terms.adminListTitle) -> GuardSurface.ADMIN_LIST
             APP_INFO_CLASSES.any { it in page.activityClass } || page.shows(terms.forceStop) || page.shows("force stop") ||
                 page.viewIds.any { !it.startsWith("android:") && it.substringAfterLast('/') in APP_INFO_BUTTON_IDS } ->
                 GuardSurface.APP_INFO
@@ -150,6 +169,16 @@ object SelfProtectionPolicy {
                 held.unrestrictedBattery && page.shows(terms.batterySwitch) -> GuardSurface.SPECIAL_ACCESS
             else -> null
         }
+    }
+
+    /**
+     * After device admin was turned off without the PIN. Permission prompts of other apps stay open, and so do the
+     * page that asks for the screen lock and the empty home screen that Android shows while it starts.
+     */
+    fun isClosedInLockdown(page: SystemPage): Boolean = when {
+        page.packageName in PERMISSION_APPS -> "SafetyCenter" in page.activityClass
+        page.packageName !in SETTINGS_APPS -> false
+        else -> page.simpleClass != "FallbackHome" && !page.simpleClass.startsWith("Confirm")
     }
 
     /** The page of the service itself, not the list of all services, which other people need for TalkBack. */
@@ -201,7 +230,8 @@ class SystemTermsReader(private val read: (packageName: String, resource: String
                 batterySwitch = terms("manager_battery_usage_allow_background_usage_title"),
                 serviceSwitch = listOfNotNull(read(packageName, "accessibility_service_primary_switch_title"))
                     .filter { "%1\$s" in it }.map { plain(it.replace("%1\$s", serviceLabel)) }.toSet(),
-                developerTitle = terms("development_settings_title")
+                developerTitle = terms("development_settings_title"),
+                adminListTitle = terms("manage_device_admin", "select_device_admin_msg")
             )
         }
     }

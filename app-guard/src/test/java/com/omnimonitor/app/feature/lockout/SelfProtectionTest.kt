@@ -233,7 +233,7 @@ class SelfProtectionTest {
     @Test
     fun deactivatingInSettings_isInterrupted_untilTheOwnerOpenedThePages() {
         var closed = 0
-        OmniDeviceAdminReceiver.leaveSettings = { closed++; true }
+        OmniDeviceAdminReceiver.lockPhone = { closed++; true }
         val receiver = OmniDeviceAdminReceiver()
         val request = Intent(android.app.admin.DeviceAdminReceiver.ACTION_DEVICE_ADMIN_DISABLE_REQUESTED)
         receiver.onDisableRequested(context, request)

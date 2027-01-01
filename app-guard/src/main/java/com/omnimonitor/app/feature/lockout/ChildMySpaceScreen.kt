@@ -156,14 +156,22 @@ fun ChildMySpaceScreen(
 
     var showParentDoor by remember { mutableStateOf(false) }
     var parentTotpInput by remember { mutableStateOf("") }
+    var checkingCode by remember { mutableStateOf(false) }
     var parentDoorError by remember { mutableStateOf<String?>(null) }
 
     // A code that was typed and left behind must not wait here for the next person.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { parentTotpInput = "" }
     fun unlockParent() {
+        // A second tap would use the same code again and only get "already used".
+        if (checkingCode) return
+        checkingCode = true
         val entered = parentTotpInput
         scope.launch {
-            val outcome = withContext(ScreenWork.dispatcher) { OwnerAuth.unlock(context, dao, entered) }
+            val outcome = try {
+                withContext(ScreenWork.dispatcher) { OwnerAuth.unlock(context, dao, entered) }
+            } finally {
+                checkingCode = false
+            }
             parentTotpInput = ""
             parentDoorError = outcome.message.takeIf { !outcome.authorized }
             if (outcome.authorized) {
@@ -234,7 +242,7 @@ fun ChildMySpaceScreen(
                 }
             },
             confirmButton = {
-                Button(enabled = parentTotpInput.isNotBlank(), onClick = ::unlockParent) { Text("Open Console") }
+                Button(enabled = parentTotpInput.isNotBlank() && !checkingCode, onClick = ::unlockParent) { Text("Open Console") }
             },
             dismissButton = {
                 TextButton(onClick = { showParentDoor = false }) { Text("Cancel") }

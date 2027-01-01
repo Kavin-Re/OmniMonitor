@@ -24,14 +24,30 @@ import com.omnimonitor.app.core.notifications.OmniAlerts
 object SelfProtection {
     private const val PREFS = "omni_self_protection"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_ADMIN_LOST = "admin_lost"
 
     fun isEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
 
     /** Turn on only when [OwnerAuth.isCredentialConfigured]. Written at once, because the process may be killed next. */
     fun setEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).commit()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).apply {
+            if (!enabled) remove(KEY_ADMIN_LOST)
+        }.commit()
     }
+
+    /** Remembers whether device admin went away without the PIN. */
+    fun setAdminLost(context: Context, lost: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ADMIN_LOST, lost).commit()
+    }
+
+    /**
+     * True after device admin was turned off without the PIN, until it is on again. Settings then stays closed, because
+     * without the admin one page there is enough to stop or remove OmniGuard. The PIN page belongs to OmniGuard itself,
+     * so it can always be reached, and it leads straight to turning the admin on.
+     */
+    fun isLockedDown(context: Context): Boolean = isGuarding(context) &&
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ADMIN_LOST, false) && !isAdminActive(context)
 
     /** True on a protected phone and on a child's phone. */
     fun isGuarding(context: Context): Boolean = isEnabled(context) || isChildPhone(context)
@@ -172,8 +188,12 @@ object OwnerWindow {
 
     /** After the PIN. Pages that were left with Home are opened again. The others are still below the PIN page. */
     fun returnTo(activity: android.app.Activity, surface: GuardSurface, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
-        if (!surface.isLeftAtOnce) return
+        if (surface != GuardSurface.LOCKDOWN && !surface.isLeftAtOnce) return
         state = State(nowElapsedMs, endsOnLeave = true, staysOpenUntilMs = nowElapsedMs + SETTLE_MS)
+        if (surface == GuardSurface.LOCKDOWN) {
+            runCatching { activity.startActivity(SelfProtection.requestAdminIntent(activity)) }
+            return
+        }
         // Settings closes this page at once when it gets a task of its own, or an action that asks to add the admin.
         val opened = surface == GuardSurface.DEVICE_ADMIN && runCatching {
             activity.startActivity(

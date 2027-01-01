@@ -162,6 +162,7 @@ fun LockoutRoute(
     val pendingTotpSecret by OwnerSetupSecrets.pendingTotpSecret.collectAsState()
     val recoveryCodesToSave by OwnerSetupSecrets.recoveryCodes.collectAsState()
     var totpConfirmInput by remember { mutableStateOf("") }
+    var confirmingTotp by remember { mutableStateOf(false) }
     val newPin = remember { NewPinState() }
     var gameSearch by remember { mutableStateOf("") }
     var sleepEnabled by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.enabled) }
@@ -309,8 +310,9 @@ fun LockoutRoute(
             SetupStep.NOTIFICATIONS -> allowNotifications()
             SetupStep.CALLS -> phonePermission.launch(android.Manifest.permission.READ_PHONE_STATE)
             SetupStep.WEB_FILTER -> fixWebFilter()
-            SetupStep.DEVICE_ADMIN -> {
+            SetupStep.DEVICE_ADMIN -> gate.require("Turn on uninstall protection") {
                 OwnerSession.keepThroughPicker()
+                OwnerWindow.open(endsOnLeave = true)
                 runCatching { adminRequest.launch(SelfProtection.requestAdminIntent(context)) }
                     .onFailure { OwnerSession.onPickerResult() }
             }
@@ -1303,7 +1305,7 @@ fun LockoutRoute(
                                             editsPin = false
                                             newPin.clear()
                                             // Whoever set the PIN is the owner, so show them the codes without asking again.
-                                            OwnerSession.open()
+                                            OwnerSession.open(unlock = OwnerSession.unlock)
                                             withContext(ScreenWork.dispatcher) {
                                                 OwnerSetupSecrets.ensureRecoveryCodes(dao)
                                                 if (isFirst) {
@@ -1384,7 +1386,7 @@ fun LockoutRoute(
                             SwitchRow(checked = partnerMode, onCheckedChange = { on ->
                                 gate.require("Change screenshot protection") {
                                     scope.launch {
-                                        withContext(ScreenWork.dispatcher) { totpConfig?.let { dao.upsertTotpConfig(it.copy(partnerMode = on)) } }
+                                        withContext(ScreenWork.dispatcher) { OwnerSetupSecrets.setPartnerMode(dao, on) }
                                         refreshState()
                                     }
                                 }
@@ -1394,8 +1396,12 @@ fun LockoutRoute(
                             OutlinedButton(onClick = { gate.require("Continue the setup of the codes") {} }) { Text("Continue Setup") }
                         }
                         if (pendingSecret != null && secretsVisible) {
-                            val otpUri = TotpEngine.buildOtpAuthUri("User", "OmniMonitor", pendingSecret)
-                            Text("1. Add this key to the authenticator app on your own phone.", style = MaterialTheme.typography.bodyMedium)
+                            val otpUri = TotpEngine.buildOtpAuthUri("Parent", secretBase32 = pendingSecret)
+                            Text(
+                                "1. Scan this with the authenticator app on your own phone, or type the key below into it.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            QrCodeCard(payload = otpUri, label = "For the authenticator app on your own phone", sizeDp = 170.dp)
                             Text(pendingSecret, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = {
@@ -1423,22 +1429,25 @@ fun LockoutRoute(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    enabled = totpConfirmInput.length == 6,
+                                    enabled = totpConfirmInput.length == 6 && !confirmingTotp,
                                     onClick = {
                                         val code = totpConfirmInput
+                                        confirmingTotp = true
                                         scope.launch {
-                                            val ok = withContext(ScreenWork.dispatcher) {
-                                                OwnerAuth.isAuthorized(context, dao) &&
-                                                    OwnerSetupSecrets.confirmTotpSetup(
-                                                        dao, code, TrustedTimeClock.now().trustedUtcMs
-                                                    )
+                                            val result = withContext(ScreenWork.dispatcher) {
+                                                if (!OwnerAuth.isAuthorized(context, dao)) null
+                                                else OwnerSetupSecrets.confirmTotpSetup(dao, code, TrustedTimeClock.now().trustedUtcMs)
                                             }
                                             totpConfirmInput = ""
-                                            if (ok) OwnerSession.open()
-                                            statusMessage = if (ok) {
-                                                "Codes from your second phone work now."
-                                            } else {
-                                                "That code does not match. Check the authenticator and try again."
+                                            confirmingTotp = false
+                                            if (result == TotpSetupResult.DONE) OwnerSession.open(unlock = OwnerSession.unlock)
+                                            statusMessage = when (result) {
+                                                TotpSetupResult.DONE -> "Codes from your second phone work now."
+                                                TotpSetupResult.NO_SAFE_STORAGE ->
+                                                    "This phone cannot store the key safely, so nothing was changed. Use the PIN instead."
+                                                TotpSetupResult.WRONG_CODE ->
+                                                    "That code does not match. Type the one shown right now. If it still fails, check the time on both phones."
+                                                null -> "Unlock OmniGuard again first."
                                             }
                                             refreshState()
                                         }

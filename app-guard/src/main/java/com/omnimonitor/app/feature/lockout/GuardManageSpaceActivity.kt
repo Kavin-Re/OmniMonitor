@@ -51,8 +51,12 @@ class GuardManageSpaceActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
             var code by remember { mutableStateOf("") }
             var status by remember { mutableStateOf<String?>(null) }
+            var checking by remember { mutableStateOf(false) }
 
             fun clearCache() {
+                // A second tap would use the same code again and only get "already used".
+                if (checking) return
+                checking = true
                 scope.launch {
                     val dao = AppDatabase.getInstance(applicationContext).lockDao()
                     val hasGuard = ParentCommandEngine.hasLocalParentPin(applicationContext) ||
@@ -82,7 +86,7 @@ class GuardManageSpaceActivity : ComponentActivity() {
                     }
                     code = ""
                     status = "Temporary files are cleared."
-                }
+                }.invokeOnCompletion { checking = false }
             }
 
             OmniMonitorTheme(
@@ -112,7 +116,7 @@ class GuardManageSpaceActivity : ComponentActivity() {
                         OwnerCodeField(code, { code = it }, "manage_space_input", onDone = ::clearCache)
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = ::clearCache) { Text("Clear Temporary Files") }
+                            Button(enabled = !checking, onClick = ::clearCache) { Text("Clear Temporary Files") }
                             OutlinedButton(onClick = { finish() }) { Text("Cancel") }
                         }
                         status?.let {

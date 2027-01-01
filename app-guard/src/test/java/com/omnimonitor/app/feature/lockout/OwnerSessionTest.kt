@@ -140,11 +140,11 @@ class OwnerSessionTest {
         val bad = if (good == "000000") "000001" else "000000"
         val wrap: (ByteArray) -> Pair<String, String> = { "new" to "iv" }
 
-        assertFalse(OwnerSetupSecrets.confirmTotpSetup(dao, bad, now, wrap))
+        assertEquals(TotpSetupResult.WRONG_CODE, OwnerSetupSecrets.confirmTotpSetup(dao, bad, now, wrap))
         assertEquals("x", dao.getTotpConfig()!!.encryptedSecretBase64)
         assertNotNull(OwnerSetupSecrets.pendingTotpSecret.value)
 
-        assertTrue(OwnerSetupSecrets.confirmTotpSetup(dao, good, now, wrap))
+        assertEquals(TotpSetupResult.DONE, OwnerSetupSecrets.confirmTotpSetup(dao, good, now, wrap))
         assertEquals("new", dao.getTotpConfig()!!.encryptedSecretBase64)
         assertNull(OwnerSetupSecrets.pendingTotpSecret.value)
         assertEquals(6, OwnerSetupSecrets.recoveryCodes.value.size)

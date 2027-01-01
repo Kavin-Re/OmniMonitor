@@ -5,4 +5,4 @@
     android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:description="@string/url_watcher_description"
-    android:notificationTimeout="250" />
+    android:notificationTimeout="0" />

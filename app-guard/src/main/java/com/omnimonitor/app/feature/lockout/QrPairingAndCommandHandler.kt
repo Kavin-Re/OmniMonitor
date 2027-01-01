@@ -86,34 +86,17 @@ object QrPairingAndCommandHandler {
                 )
             }
             // Zero-friction: also initialize Keystore-wrapped TOTP config + recovery codes if not already configured
-            if (dao.getTotpConfig() == null) {
-                val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
-                // Written-down codes stay valid. New ones wait in the console for the owner to save.
-                OwnerSetupSecrets.ensureRecoveryCodes(dao)
-                dao.upsertTotpConfig(
-                    TotpConfigEntity(
-                        id = 1,
-                        enabled = true,
-                        partnerMode = true,
-                        algorithm = "SHA1",
-                        digits = 6,
-                        periodSeconds = 30,
-                        keystoreAlias = TotpEngine.KEYSTORE_ALIAS,
-                        encryptedSecretBase64 = enc,
-                        ivBase64 = iv,
-                        lastAcceptedStep = -1L,
-                        failedAttempts = 0,
-                        lockoutUntilUtc = 0L,
-                        updatedAtUtc = nowUtcMs
-                    )
-                )
-            }
+            val authenticator = useAsAuthenticator(dao, rawSecret, nowUtcMs)
             val agreement = FamilyTrustAndPairing.loadAgreement(context)
             FamilyTrustAndPairing.saveAgreement(context, agreement.copy(lastSyncedUtc = nowUtcMs))
             return QrFamilyOutcome.Paired(
                 offer.pairId,
                 offer.secretBase32,
-                "Paired cleanly (Pair ${offer.pairId}) & TOTP ready."
+                "The phones are paired (${offer.pairId}). " + when (authenticator) {
+                    AuthenticatorUse.TURNED_ON -> "Codes from the other phone unlock this one."
+                    AuthenticatorUse.ALREADY_SET_UP -> "The authenticator that was set up before stays in use."
+                    AuthenticatorUse.NOT_POSSIBLE -> "This phone cannot store an authenticator safely, so use the PIN."
+                }
             )
         }
 
@@ -234,39 +217,53 @@ object QrPairingAndCommandHandler {
         // 4. Standard otpauth://totp/... URI (never overwrite an existing TOTP/paired secret)
         OmniQr.extractTotpSecretFromUri(trimmed)?.let { secret ->
             if (!ownerAuthorized) return QrFamilyOutcome.Rejected(OWNER_REQUIRED)
-            if (dao.getTotpConfig() != null) {
-                return QrFamilyOutcome.Rejected("TOTP already configured — Primary Phone authorization required to replace.")
+            if (!usesKnownCodeSettings(trimmed)) {
+                return QrFamilyOutcome.Rejected("This kind of code is not supported. OmniGuard needs 6 digits every 30 seconds (SHA1).")
             }
-            ParentCommandEngine.setPairedSecretBase32(context, secret)
-            if (dao.getTotpConfig() == null) {
-                val rawSecret = TotpEngine.decodeBase32(secret)
-                if (rawSecret.isNotEmpty()) {
-                    val (enc, iv) = TotpEngine.wrapSecretWithKeystore(rawSecret)
-                    dao.upsertTotpConfig(
-                        TotpConfigEntity(
-                            id = 1,
-                            enabled = true,
-                            partnerMode = true,
-                            algorithm = "SHA1",
-                            digits = 6,
-                            periodSeconds = 30,
-                            keystoreAlias = TotpEngine.KEYSTORE_ALIAS,
-                            encryptedSecretBase64 = enc,
-                            ivBase64 = iv,
-                            lastAcceptedStep = -1L,
-                            failedAttempts = 0,
-                            lockoutUntilUtc = 0L,
-                            updatedAtUtc = nowUtcMs
-                        )
-                    )
+            val rawSecret = TotpEngine.decodeBase32(secret)
+            if (rawSecret.size < MIN_SECRET_BYTES) return QrFamilyOutcome.Rejected("The key in this QR code is too short or damaged.")
+            return when (useAsAuthenticator(dao, rawSecret, nowUtcMs)) {
+                AuthenticatorUse.ALREADY_SET_UP -> QrFamilyOutcome.Rejected(
+                    "An authenticator is already set up. To replace it, use Set Up Again in Guard."
+                )
+                AuthenticatorUse.NOT_POSSIBLE -> QrFamilyOutcome.Rejected("This phone cannot store an authenticator safely. Use the PIN.")
+                AuthenticatorUse.TURNED_ON -> {
+                    // After a restore the phones may still be paired. Their shared key is not this one.
+                    if (ParentCommandEngine.getPairedSecretBase32(context) == null) {
+                        ParentCommandEngine.setPairedSecretBase32(context, secret)
+                    }
+                    QrFamilyOutcome.Paired("TOTP", secret, "The authenticator is set up.")
                 }
             }
-            OwnerSetupSecrets.ensureRecoveryCodes(dao)
-            return QrFamilyOutcome.Paired("TOTP", secret, "Imported TOTP secret from QR.")
         }
 
         return QrFamilyOutcome.Rejected("Unrecognized QR code format.")
     }
+
+    private enum class AuthenticatorUse { TURNED_ON, ALREADY_SET_UP, NOT_POSSIBLE }
+
+    private const val MIN_SECRET_BYTES = 10
+
+    /** Never replaces an authenticator that is on. After a restore on another phone there may be one that is off. */
+    private suspend fun useAsAuthenticator(dao: LockDao, secret: ByteArray, nowUtcMs: Long): AuthenticatorUse =
+        TotpVerificationService.whileNobodyUnlocks {
+            if (dao.getTotpConfig()?.enabled == true) return@whileNobodyUnlocks AuthenticatorUse.ALREADY_SET_UP
+            val (encrypted, iv) = runCatching { TotpEngine.wrapSecretAndReadBack(secret) }.getOrNull()
+                ?: return@whileNobodyUnlocks AuthenticatorUse.NOT_POSSIBLE
+            // Written-down codes stay valid. New ones wait in the console for the owner to save.
+            OwnerSetupSecrets.ensureRecoveryCodes(dao)
+            dao.upsertTotpConfig(
+                TotpConfigEntity(1, true, true, "SHA1", 6, 30, TotpEngine.KEYSTORE_ALIAS, encrypted, iv, -1L, 0, 0L, nowUtcMs)
+            )
+            AuthenticatorUse.TURNED_ON
+        }
+
+    private fun usesKnownCodeSettings(otpUri: String): Boolean = runCatching {
+        val uri = android.net.Uri.parse(otpUri)
+        uri.host.equals("totp", ignoreCase = true) &&
+            (uri.getQueryParameter("algorithm") ?: "SHA1").uppercase() in setOf("SHA1", "HMACSHA1") &&
+            (uri.getQueryParameter("digits") ?: "6") == "6" && (uri.getQueryParameter("period") ?: "30") == "30"
+    }.getOrDefault(false)
 
     private suspend fun logEvent(dao: LockDao, nowUtcMs: Long, ruleId: String, type: String, detail: String) {
         dao.insertLockEvent(
