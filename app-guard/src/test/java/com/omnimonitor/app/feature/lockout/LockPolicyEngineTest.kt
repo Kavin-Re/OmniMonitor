@@ -62,17 +62,19 @@ class LockPolicyEngineTest {
     }
 
     @Test
-    fun gameClassifier_neverAutoLocksChromeOrGms_andGatesPwaOnUserConfirm() {
+    fun gameClassifier_neverAutoLocksChromeOrGms_andAddsWebAppsUnlessExcluded() {
         assertFalse(GameClassifier.isIncludedInPool(GameCandidateInfo("com.android.chrome", ApplicationInfo.CATEGORY_GAME, manualOverride = "INCLUDE")))
         assertFalse(GameClassifier.isIncludedInPool(GameCandidateInfo("com.google.android.gms", ApplicationInfo.CATEGORY_GAME)))
         assertTrue(GameClassifier.isIncludedInPool(GameCandidateInfo("com.supercell.clashroyale", ApplicationInfo.CATEGORY_GAME)))
 
-        val unconfirmedPwa = GameCandidateInfo("org.chromium.webapk.a1234", ApplicationInfo.CATEGORY_UNDEFINED, pwaConfirmedByUser = false)
-        assertEquals(GameClassification.PWA_HEURISTIC_CANDIDATE, GameClassifier.classify(unconfirmedPwa))
-        assertFalse(GameClassifier.isIncludedInPool(unconfirmedPwa))
+        val webApp = GameCandidateInfo("org.chromium.webapk.a1234", ApplicationInfo.CATEGORY_UNDEFINED)
+        assertTrue(GameClassifier.isIncludedInPool(webApp))
+        assertFalse(GameClassifier.isIncludedInPool(webApp.copy(manualOverride = "EXCLUDE")))
 
-        val confirmedPwa = unconfirmedPwa.copy(pwaConfirmedByUser = true)
-        assertTrue(GameClassifier.isIncludedInPool(confirmedPwa))
+        // Part of Android itself, so the owner decides.
+        val instantApps = GameCandidateInfo("com.google.android.instantapps.supervisor", ApplicationInfo.CATEGORY_UNDEFINED)
+        assertEquals(GameClassification.PWA_HEURISTIC_CANDIDATE, GameClassifier.classify(instantApps))
+        assertFalse(GameClassifier.isIncludedInPool(instantApps))
     }
 
     @Test

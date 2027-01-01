@@ -50,3 +50,32 @@ internal class ForegroundEventCursor {
         private const val CLOCK_TOLERANCE_MS = 1_000L
     }
 }
+
+/**
+ * A web app only starts in its own package. The page then runs in an activity of the browser, in the same task and
+ * without an address bar. This gives that time to the web app that was opened last before it.
+ */
+internal class WebAppHosts {
+    private val openedAt = java.util.TreeMap<Long, String>()
+
+    fun attribute(events: List<UsageTransition>): List<UsageTransition> = events.map { event ->
+        if (GameClassifier.isWebApp(event.packageName)) {
+            if (event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED) remember(event)
+            event
+        } else if (HOST in event.className) {
+            // The same events are read more than once, so the answer depends on their time and not on their order.
+            openedAt.floorEntry(event.timestampMs)?.let { event.copy(packageName = it.value) } ?: event
+        } else event
+    }
+
+    private fun remember(event: UsageTransition) {
+        openedAt[event.timestampMs] = event.packageName
+        while (openedAt.size > KEEP) openedAt.pollFirstEntry()
+    }
+
+    private companion object {
+        /** org.chromium.chrome.browser.webapps.SameTaskWebApkActivity, also in browsers built from Chromium. */
+        const val HOST = "WebApkActivity"
+        const val KEEP = 50
+    }
+}

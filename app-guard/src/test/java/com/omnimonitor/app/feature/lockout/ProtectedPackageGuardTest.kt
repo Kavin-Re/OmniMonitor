@@ -44,5 +44,7 @@ class ProtectedPackageGuardTest {
         assertTrue(ProtectedPackageGuard.isUntouchedEssential("com.google.android.apps.maps"))
         assertTrue(ProtectedPackageGuard.isUntouchedEssential("com.example.mybank"))
         assertFalse(ProtectedPackageGuard.isUntouchedEssential("com.activision.callofduty.shooter"))
+        assertTrue(ProtectedPackageGuard.isUntouchedEssential("com.example.stupidracer"))
+        assertFalse(ProtectedPackageGuard.isUntouchedEssential("com.example.stupidracer", isGame = true))
     }
 }

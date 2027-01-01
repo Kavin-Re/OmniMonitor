@@ -129,6 +129,8 @@ object GuestVisitManager {
         restoreSnapshot(context, dao)
         dao.deleteMembersBySources(listOf("GUEST_VISIT", "GUEST_VISIT_WEBAPK"))
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        // A YouTube app that came during the visit had only a row of the visit.
+        NewAppEnroller.enroll(context)
         GameLockoutCoordinator.releaseAllLocks(context)
     }
 

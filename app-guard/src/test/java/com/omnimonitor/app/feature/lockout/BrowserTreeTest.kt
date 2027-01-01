@@ -77,6 +77,33 @@ class BrowserTreeTest {
         shadowOf(service).setWindows(roots.map { root -> AccessibilityWindowInfo.obtain().also { shadowOf(it).setRoot(root) } })
 
     @Test
+    fun aBrowserNobodyKnows_isReadByAnyAddressOutsideThePage() {
+        val browser = "com.example.freshbrowser"
+        fun page(address: String) = node(
+            browser, children = arrayOf(
+                node(browser, rawId = "", cls = "android.webkit.WebView", children = arrayOf(node(browser, text = "chess.com"))),
+                node(browser, id = "title_view", text = address, cls = "android.widget.TextView")
+            )
+        )
+        show(page("poki.com"))
+        assertNull("not installed as a browser", matched)
+        val component = android.content.ComponentName(browser, "$browser.Main")
+        shadowOf(context.packageManager).apply {
+            addActivityIfNotPresent(component)
+            addIntentFilterForActivity(component, android.content.IntentFilter(android.content.Intent.ACTION_VIEW).apply {
+                addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                addCategory(android.content.Intent.CATEGORY_DEFAULT)
+                addDataScheme("https")
+            })
+        }
+        UrlBarGamingWatcher.refreshBrowsers(context)
+        show(page("wikipedia.org"))
+        assertNull("the page itself is never read", matched)
+        show(page("poki.com"))
+        assertEquals("poki.com", matched)
+    }
+
+    @Test
     fun manyEventsAreReadOnce_andTheLastOneIsNotLost() {
         setWindows(chromePage("wikipedia.org"))
         contentChanged(chrome)

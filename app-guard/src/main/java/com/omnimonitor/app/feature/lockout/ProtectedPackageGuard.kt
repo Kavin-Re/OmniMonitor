@@ -75,10 +75,12 @@ object ProtectedPackageGuard {
         return ProtectionCheckResult(false, null)
     }
 
-    fun isUntouchedEssential(packageName: String): Boolean {
-        return UNTOUCHED_ESSENTIAL_PREFIXES.any { packageName.startsWith(it) } ||
+    /** [isGame]: Android says that it is a game. "bank" or "upi" in its name ("stupid") then means nothing. */
+    fun isUntouchedEssential(packageName: String, isGame: Boolean = false): Boolean {
+        return UNTOUCHED_ESSENTIAL_PREFIXES.any { packageName.startsWith(it) } || !isGame && (
             packageName.contains("bank", ignoreCase = true) ||
-            packageName.contains("upi", ignoreCase = true)
+                packageName.contains("upi", ignoreCase = true)
+            )
     }
 
     fun shouldYieldOverlayForCallState(callState: Int): Boolean {

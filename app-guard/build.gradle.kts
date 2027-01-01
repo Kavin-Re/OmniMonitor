@@ -71,6 +71,8 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // CI keeps only this output, and the first line of an error does not say where it came from.
+        unitTests.all { it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
     }
 
     buildFeatures {

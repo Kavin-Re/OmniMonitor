@@ -145,6 +145,7 @@ class GuardMonitorService : Service() {
         _isRunning.value = true
         com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.resumeIfEnabled(applicationContext)
         serviceScope.launch { runCatching { SelfProtection.reconcile(applicationContext) } }
+        serviceScope.launch { runCatching { GameLockoutCoordinator.reconcileChangedPackages(applicationContext) } }
         startLoop()
     }
 

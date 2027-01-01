@@ -51,10 +51,12 @@ object UrlBarGamingWatcher {
 
     /** Any app that opens every web address is a browser, whether or not we know its name. */
     fun refreshBrowsers(context: android.content.Context) {
-        val anyWebPage = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://omniguard.invalid/"))
-            .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
         installedBrowsers = runCatching {
-            context.packageManager.queryIntentActivities(anyWebPage, android.content.pm.PackageManager.MATCH_ALL)
+            // No app claims these addresses for itself, as a shop or a video app does with its own.
+            listOf("https://example.com/", "http://example.com/").map { address ->
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(address))
+                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+            }.flatMap { context.packageManager.queryIntentActivities(it, android.content.pm.PackageManager.MATCH_ALL) }
                 .map { it.activityInfo.packageName }
                 .filterTo(mutableSetOf()) { it != context.packageName && it != "android" }
         }.getOrDefault(installedBrowsers)

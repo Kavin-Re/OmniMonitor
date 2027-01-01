@@ -4,6 +4,8 @@ import android.content.pm.ApplicationInfo
 
 enum class GameClassification {
     AUTO_CATEGORY_GAME,
+    AUTO_WEB_APP,
+    AUTO_YOUTUBE_CLIENT,
     MANUAL_INCLUDE,
     MANUAL_EXCLUDE,
     PWA_HEURISTIC_CANDIDATE,
@@ -28,11 +30,28 @@ object GameClassifier {
         "com.google.android.gsf"
     )
 
-    private val PWA_PREFIXES = listOf(
+    /** Websites installed as an app. They have no address bar, so nothing tells a game from another page. */
+    private val WEB_APP_PREFIXES = listOf(
         "org.chromium.webapk.",
         "com.sec.android.app.sbrowser.webapk.",
-        "com.microsoft.emmx.webapk.",
-        "com.google.android.instantapps."
+        "com.microsoft.emmx.webapk."
+    )
+
+    private const val INSTANT_APPS_PREFIX = "com.google.android.instantapps."
+
+    private val YOUTUBE_CLIENT_PACKAGES = setOf(
+        "net.newpipe.app",
+        "com.futo.platformplayer", // Grayjay
+        "org.polymorphicshade.tubular",
+        "app.smarttube",
+        "app.smarttube.fdroid",
+        "org.smarttube.stable",
+        "org.smarttube.beta"
+    )
+
+    /** Forks and test builds keep these words in their names: "InfinityLoop1309.NewPipeEnhanced", "….libretube.debug". */
+    private val YOUTUBE_CLIENT_WORDS = listOf(
+        "newpipe", "pipepipe", "libretube", "grayjay", "skytube", "freetube", "clipious", "smarttubetv"
     )
 
     private val SUGGESTED_GAME_PREFIXES = listOf(
@@ -48,6 +67,16 @@ object GameClassifier {
         "com.mihoyo.",
         "com.epicgames."
     )
+
+    fun isWebApp(packageName: String): Boolean = WEB_APP_PREFIXES.any { packageName.startsWith(it) }
+
+    /** Apps that play YouTube but are not YouTube itself, which the owner decides about in the setup. */
+    fun isYoutubeClient(packageName: String): Boolean {
+        val name = packageName.lowercase()
+        if (packageName in YOUTUBE_CLIENT_PACKAGES || YOUTUBE_CLIENT_WORDS.any { it in name }) return true
+        // ReVanced, Vanced and similar copies: "app.revanced.android.youtube".
+        return name.endsWith(".android.youtube") && !name.startsWith("com.google.")
+    }
 
     fun isSuggestedGame(packageName: String): Boolean {
         if (packageName in NEVER_AUTO_LOCK_PACKAGES) return false
@@ -65,7 +94,9 @@ object GameClassifier {
         if (info.category == ApplicationInfo.CATEGORY_GAME || isSuggestedGame(info.packageName)) {
             return GameClassification.AUTO_CATEGORY_GAME
         }
-        if (PWA_PREFIXES.any { info.packageName.startsWith(it) }) {
+        if (isWebApp(info.packageName)) return GameClassification.AUTO_WEB_APP
+        if (isYoutubeClient(info.packageName)) return GameClassification.AUTO_YOUTUBE_CLIENT
+        if (info.packageName.startsWith(INSTANT_APPS_PREFIX)) {
             return if (info.pwaConfirmedByUser) {
                 GameClassification.MANUAL_INCLUDE
             } else {
@@ -78,6 +109,8 @@ object GameClassifier {
     fun isIncludedInPool(info: GameCandidateInfo): Boolean {
         return when (classify(info)) {
             GameClassification.AUTO_CATEGORY_GAME,
+            GameClassification.AUTO_WEB_APP,
+            GameClassification.AUTO_YOUTUBE_CLIENT,
             GameClassification.MANUAL_INCLUDE -> true
             GameClassification.MANUAL_EXCLUDE,
             GameClassification.PWA_HEURISTIC_CANDIDATE,

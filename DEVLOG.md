@@ -1184,3 +1184,17 @@ PENDING DEVICE VERIFY:
 - **The YouTube page (`SharedChooserContent`)** asks the child only how long this visit is (5, 15 or 30 minutes), with equal buttons for "Open" and "Not Now". "All my time" is gone: another visit is a new choice.
 - **Less temptation.** No app pictures on the block page, the questions and the child's page. The ring keeps one color and does not turn orange for a child. The text no longer suggests to ask for more. On a paired child's phone asking is behind "Ask for More Time", and borrowing from tomorrow behind "Other ways to ask". A protected settings page shows number keys only after "For Parents".
 - Guard 621 tests per flavor, green with lint and all debug and release builds. Screens were checked as rendered pictures in light, dark and large text. Not run on a real phone.
+
+### 163. New Games, Web Apps and YouTube Apps Get the Daily Limit by Themselves
+- **Found on the Moto G34:** a game installed after the setup had no limit, because `PackageChangeReceiver` looked only at apps that were limited already.
+- **`NewAppEnroller`** adds games (`CATEGORY_GAME` and known makers), web apps (WebAPKs of Chrome, Samsung Internet and Edge) and other YouTube apps (NewPipe, PipePipe, LibreTube, Grayjay and their forks) to the daily limit. An app the owner turned off is never touched again. It runs when an app is installed, when it is opened for the first time (the Play Store may name its category late), at the start of the guard, and every 15 minutes with the sync.
+- **Locked at once (`ReinstallGuard.lockIfClosed`).** One path for installs, updates and the catch-up after a restart. It covers 0 minutes, weekends only, Night Quiet, a break and a study sprint, and leaves Parent Mode, a parent's session and practice mode alone. After a restart Night Quiet was not read from storage at that moment; now it is.
+- **The catch-up looks at every installed app.** Android counts its list of changes from 0 after each restart, so the number saved before hid installs.
+- **Web apps ran for free (`WebAppHosts`).** Only their first moment belongs to their package. The page runs in `SameTaskWebApkActivity` of Chrome without an address bar and was counted as Chrome. Its time now counts for the web app, and its lock covers it.
+- **Browsers.** They were already found by asking Android who opens any web address; now with `http` too, and also when only the monitor is running. A browser is never limited as a whole. One that shows only page titles, not addresses, cannot be read; there the web filter is what blocks game websites.
+- **Play Instant** ended in December 2025. Should such an app still open, Android reports it as `android.instant_app`, and that counts as a game now. Shortcuts and notifications had no gap: what is on the screen counts, not how it was opened.
+- "bank" and "upi" in a name no longer exempt an app that Android calls a game ("stupid…").
+- CI of `36c48d1` failed once in `SelfProtectionCardTest` (`CalledFromWrongThreadException`), and the next three screen tests failed after it. The Compose test rule goes on after background work on the worker thread, which a phone does not do. It did not happen in any local run. CI now prints the whole error.
+- Guard 637 tests per flavor, green with lint and all debug and release builds.
+- Known limit: Play Store apps that are only a website shown by Chrome (Trusted Web Activity) are locked when they open, but the time inside counts as Chrome.
+- Not run on a real phone.

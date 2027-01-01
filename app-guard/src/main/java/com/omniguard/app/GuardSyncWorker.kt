@@ -40,6 +40,7 @@ class GuardSyncWorker(
         if (inputData.getBoolean("flush_p2p", false)) {
             WifiP2pSyncManager.flushNow(applicationContext)
         }
+        runCatching { GameLockoutCoordinator.reconcileChangedPackages(applicationContext) }
         runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
         runCatching { DailyWrapUpNotifier.check(applicationContext) }
         runCatching { FamilyInbox.syncWithRelay(applicationContext) }

@@ -10,6 +10,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
@@ -138,6 +139,8 @@ object GameLockoutCoordinator {
 
     /** The app opened last, not counting our own screens, so leaving the mindful pause is not a new opening. */
     private var openedPkg: String? = null
+    private var enrollmentCheckedFor: String? = null
+    private var webAppHosts = WebAppHosts()
 
     @Volatile
     var sleepSchedule: LockScheduleWindow = LockScheduleWindow(
@@ -229,6 +232,10 @@ object GameLockoutCoordinator {
         setScheduleEnabled(context, "sleep", true)
         startEnforcementService(context)
     }
+
+    /** The one name Android gives to every app opened with "Try now" when it reports usage. It was never installed. */
+    internal const val INSTANT_APP = "android.instant_app"
+    private const val INSTANT_APPS_SUPERVISOR = "com.google.android.instantapps.supervisor"
 
     private const val RESTING_REASON = "This app is taking a break."
     private const val PREF_SYNC = "omnimonitor_lock_sync"
@@ -329,6 +336,7 @@ object GameLockoutCoordinator {
         val canonical = SharedAppSessionManager.canonicalTargetKey(packageName)
         if (canonical == SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY) return "YouTube (Browser)"
         if (packageName.startsWith("webgame:")) return packageName.removePrefix("webgame:")
+        if (packageName == INSTANT_APP) return "Instant app"
         if (context == null) return packageName
         return runCatching {
             val info = context.packageManager.getApplicationInfo(packageName, 0)
@@ -508,18 +516,21 @@ object GameLockoutCoordinator {
         return defaultRule
     }
 
-    suspend fun discoverInstalledGames(context: Context, ruleId: String = DEFAULT_GAMES_POOL_ID): List<DiscoveredGameApp> {
+    /** Looks only at the apps in [only], or at all when it is null. */
+    suspend fun discoverInstalledGames(
+        context: Context, ruleId: String = DEFAULT_GAMES_POOL_ID, only: Collection<String>? = null
+    ): List<DiscoveredGameApp> {
         val dao = AppDatabase.getInstance(context).lockDao()
         val pm = context.packageManager
         val userSerial = ReinstallGuard.currentUserSerial(context)
         val existingMembers = dao.getMembersForRule(ruleId).associateBy { it.packageName }
-        val dynamicProtected = ProtectedPackageGuard.collectDynamicProtectedPackages(context)
+        val dynamicProtected by lazy { ProtectedPackageGuard.collectDynamicProtectedPackages(context) }
 
-        val apps = runCatching { pm.getInstalledApplications(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
+        val apps = only?.mapNotNull { runCatching { pm.getApplicationInfo(it, 0) }.getOrNull() }
+            ?: runCatching { pm.getInstalledApplications(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
         return apps.mapNotNull { info ->
             val pkg = info.packageName
-            val protectedRes = ProtectedPackageGuard.isProtectedStatic(pkg, dynamicProtected, context.packageName)
-            if (protectedRes.isProtected || ProtectedPackageGuard.isUntouchedEssential(pkg)) {
+            if (ProtectedPackageGuard.isUntouchedEssential(pkg, isGame = info.category == ApplicationInfo.CATEGORY_GAME)) {
                 return@mapNotNull null
             }
             val member = existingMembers[pkg]
@@ -535,7 +546,9 @@ object GameLockoutCoordinator {
                 pwaConfirmedByUser = member != null && !member.excluded
             )
             val cls = GameClassifier.classify(candidate)
-            if (cls == GameClassification.NON_GAME || cls == GameClassification.NEVER_AUTO_LOCK) {
+            if (cls == GameClassification.NON_GAME || cls == GameClassification.NEVER_AUTO_LOCK ||
+                ProtectedPackageGuard.isProtectedStatic(pkg, dynamicProtected, context.packageName).isProtected
+            ) {
                 return@mapNotNull null
             }
             val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(pkg)
@@ -660,6 +673,10 @@ object GameLockoutCoordinator {
         val interruptionFilter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
         val (foregroundPkg, rawMultiWindowPkgs) = queryVisiblePackages(context, nowUtc)
+        if (foregroundPkg != null && foregroundPkg != enrollmentCheckedFor && foregroundPkg != context.packageName) {
+            enrollmentCheckedFor = foregroundPkg
+            runCatching { NewAppEnroller.enroll(context, listOf(foregroundPkg)) }
+        }
         val mediaPlayingShared = com.omniguard.app.GuardNotificationListenerService.activePlayingPackages
             .filter { it in SharedAppSessionManager.SHARED_APP_PACKAGES }
         val multiWindowPkgs = rawMultiWindowPkgs + mediaPlayingShared
@@ -731,7 +748,11 @@ object GameLockoutCoordinator {
         val allTimers = dao.getActiveTimers()
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
-            val baseMembers = dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.map { it.packageName }.toSet()
+            val rows = dao.getMembersForRule(rule.ruleId)
+            val baseMembers = rows.filter { !it.excluded }.mapTo(mutableSetOf()) { it.packageName }
+            if (rule.ruleId == DEFAULT_GAMES_POOL_ID && INSTANT_APP in visiblePackages &&
+                rows.none { it.excluded && it.packageName == INSTANT_APPS_SUPERVISOR }
+            ) baseMembers += INSTANT_APP
             val includeWebTarget = activeWebGameTag != null && (
                 // Websites belong to the daily limit. A separate limit counts only the apps that were chosen for it.
                 rule.ruleId == DEFAULT_GAMES_POOL_ID ||
@@ -1256,6 +1277,8 @@ object GameLockoutCoordinator {
         screenOffAtElapsedMs = 0L
         foregroundCursor = ForegroundEventCursor()
         openedPkg = null
+        enrollmentCheckedFor = null
+        webAppHosts = WebAppHosts()
         lastObservedForegroundPkg = null
         lastWidgetState = null
     }
@@ -1295,7 +1318,7 @@ object GameLockoutCoordinator {
     ) {
         val dao = AppDatabase.getInstance(context).lockDao()
         val userSerial = ReinstallGuard.currentUserSerial(context)
-        val isWebGame = packageName.startsWith("webgame:")
+        val canSuspend = !packageName.startsWith("webgame:") && packageName != INSTANT_APP
 
         if (isCallActive(context, foregroundPkg)) {
             // One row per call, not one per tick.
@@ -1327,7 +1350,7 @@ object GameLockoutCoordinator {
         }
         val newlyLocked = packageName !in currentlyLockedPackages
         val enforcementDetail: String
-        if (!isWebGame && DeviceOwnerEnforcer.isDeviceOwner(context)) {
+        if (canSuspend && DeviceOwnerEnforcer.isDeviceOwner(context)) {
             val suspended = LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
                 context, dao, ruleId, packageName, userSerial, nowUtc
             )
@@ -1335,7 +1358,7 @@ object GameLockoutCoordinator {
             // Android closes a suspended app without a word. Say once why, until when, and what can be done.
             if (!suspended) BlockerLauncher.launch(context, lockScreen)
             else if (newlyLocked) BlockerLauncher.launchOptional(context, lockScreen)
-        } else if (!isWebGame && PrivilegedShellExecutor.isAvailable()) {
+        } else if (canSuspend && PrivilegedShellExecutor.isAvailable()) {
             LockoutEnforcer.suspendPackageWithJournal(
                 context = context,
                 dao = dao,
@@ -1550,48 +1573,19 @@ object GameLockoutCoordinator {
         runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(TIME_CUE_NOTIF_ID) }
     }
 
+    /**
+     * Catches up on apps that came while the guard was off. Android forgets its list of changes with each restart, so
+     * every installed app is looked at for the limit, and the list only says what to lock again.
+     */
     suspend fun reconcileChangedPackages(context: Context) {
+        UrlBarGamingWatcher.refreshBrowsers(context)
+        val added = NewAppEnroller.enroll(context)
         val prefs = context.getSharedPreferences("omnimonitor_lock_sync", Context.MODE_PRIVATE)
-        val lastSeq = prefs.getInt("pkg_seq", 0)
-        val (newSeq, changedPkgs) = ReinstallGuard.getChangedPackagesSince(context, lastSeq)
-        if (newSeq != lastSeq) {
-            prefs.edit().putInt("pkg_seq", newSeq).apply()
-        }
-        if (changedPkgs.isEmpty()) return
-
-        val dao = AppDatabase.getInstance(context).lockDao()
-        val userSerial = ReinstallGuard.currentUserSerial(context)
-        val nowUtc = TrustedTimeClock.now().trustedUtcMs
-        val allowances = dao.getEnabledRules().associate { it.ruleId to GrantsLedger.allowance(context, it, nowUtc) }
-        for (pkg in changedPkgs) {
-            val signer = ReinstallGuard.getSignerSha256(context, pkg)
-            val identity = PackageIdentityKey(userSerial, pkg, signer)
-            val scheduledLocked = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc) ||
-                ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc)
-            val decision = ReinstallGuard.handlePackageReinstalled(
-                dao = dao,
-                identity = identity,
-                bootId = "sync",
-                nowUtcMs = nowUtc,
-                extraBudgetByRuleMs = allowances.mapValues { it.value.extraMinutes * 60_000L },
-                lockNowRuleIds = allowances.filterValues { it.lockNow }.keys,
-                scheduledLocked = scheduledLocked
-            ) { ruleId ->
-                val rule = dao.getRule(ruleId)
-                LockPolicyEngine.computeCycleKey(nowUtc, rule?.zoneId ?: GuardZone.id(context), rule?.resetHour ?: 4)
-            }
-            if (decision.shouldRelock) {
-                if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
-                    LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
-                        context, dao, decision.matchingRuleIds.first(), pkg, userSerial, nowUtc
-                    )
-                } else if (PrivilegedShellExecutor.isAvailable()) {
-                    LockoutEnforcer.suspendPackageWithJournal(
-                        context, dao, decision.matchingRuleIds.first(), pkg, userSerial, "sync", PrivilegedShellExecutor
-                    )
-                }
-            }
-        }
+        val boot = SharedAppSessionManager.safeBootCount(context)
+        val lastSeq = if (prefs.getInt("pkg_seq_boot", -1) == boot) prefs.getInt("pkg_seq", 0) else 0
+        val (newSeq, changed) = ReinstallGuard.getChangedPackagesSince(context, lastSeq)
+        ReinstallGuard.lockIfClosed(context, added + changed, bootId = "sync")
+        prefs.edit().putInt("pkg_seq", newSeq).putInt("pkg_seq_boot", boot).apply()
     }
 
     /** Entry point for tokens that arrive without a screen, such as the relay or a pasted command. */
@@ -1629,7 +1623,7 @@ object GameLockoutCoordinator {
                 wallNowMs = System.currentTimeMillis(),
                 trustedNowMs = nowUtc,
                 elapsedMs = SystemClock.elapsedRealtime()
-            ) { start, end -> UsageEventStream.read(context, start, end).orEmpty() }
+            ) { start, end -> webAppHosts.attribute(UsageEventStream.read(context, start, end).orEmpty()) }
             UrlBarGamingWatcherService.instance?.refreshVisiblePackages()
             state.latest to state.visible + UrlBarGamingWatcher.interactiveWindowPackages
         }.getOrDefault(null to emptySet())

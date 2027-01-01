@@ -90,6 +90,10 @@ object ReinstallGuard {
                 continue
             }
             val ruleTimers = activeTimers.filter { it.ruleId == rule.ruleId }
+            if (ruleTimers.any { it.timerType == "STUDY_SPRINT" }) {
+                matchingRuleIds += rule.ruleId
+                continue
+            }
             val hasPass = ruleTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             if (hasPass) continue
             val hasCooldown = ruleTimers.any { it.timerType == "COOLDOWN" }
@@ -148,10 +152,58 @@ object ReinstallGuard {
         return decision
     }
 
+    /** Android numbers the changes from 0 again after each restart. Null means that nothing changed since. */
     fun getChangedPackagesSince(context: Context, lastSequenceNumber: Int): Pair<Int, List<String>> {
         val changed = context.packageManager.getChangedPackages(lastSequenceNumber)
-            ?: return 0 to emptyList()
+            ?: return lastSequenceNumber to emptyList()
         return changed.sequenceNumber to changed.packageNames
+    }
+
+    /**
+     * Suspends those of [packages] that are limited while their time is closed. Without the rights to suspend, the
+     * next tick covers them when they are opened. Returns true when one of them is closed now.
+     */
+    suspend fun lockIfClosed(context: Context, packages: Collection<String>, bootId: String): Boolean {
+        if (ParentModeManager.isActive(context) || GameLockoutCoordinator.drillModeEnabled) return false
+        GameLockoutCoordinator.loadPersistedState(context) // After a restart no tick has read the schedules yet.
+        val adultTarget = SharedAppSessionManager.getActiveAdultSession(context)?.targetKey
+            ?.let(SharedAppSessionManager::canonicalTargetKey)
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val userSerial = currentUserSerial(context)
+        val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
+        val allowances = dao.getEnabledRules().associate { it.ruleId to GrantsLedger.allowance(context, it, nowUtc) }
+        val scheduledLocked = ScheduleAndBurstEngine.isWithinSchedule(GameLockoutCoordinator.sleepSchedule, nowUtc) ||
+            ScheduleAndBurstEngine.isWithinSchedule(GameLockoutCoordinator.studySchedule, nowUtc)
+        var anyClosed = false
+        for (pkg in packages) {
+            if (adultTarget != null && SharedAppSessionManager.canonicalTargetKey(pkg) == adultTarget) continue
+            if (GameLockoutCoordinator.isCountOnlyTarget(context, pkg)) continue
+            // Shared apps keep their question, which also lets a parent in. The tick decides about them.
+            if (SharedAppSessionManager.isSharedTarget(pkg) && SharedAppSessionManager.isSharedModeActive(context)) continue
+            val decision = handlePackageReinstalled(
+                dao = dao,
+                identity = PackageIdentityKey(userSerial, pkg, getSignerSha256(context, pkg)),
+                bootId = bootId,
+                nowUtcMs = nowUtc,
+                extraBudgetByRuleMs = allowances.mapValues { (ruleId, allowance) ->
+                    allowance.effectiveBudgetMs - (dao.getRule(ruleId)?.dailyBudgetMs ?: 0L)
+                },
+                scheduledLocked = scheduledLocked,
+                lockNowRuleIds = allowances.filterValues { it.lockNow }.keys
+            ) { ruleId ->
+                val rule = dao.getRule(ruleId)
+                LockPolicyEngine.computeCycleKey(nowUtc, rule?.zoneId ?: GuardZone.id(context), rule?.resetHour ?: 4)
+            }
+            if (!decision.shouldRelock) continue
+            anyClosed = true
+            val ruleId = decision.matchingRuleIds.first()
+            if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
+                LockoutEnforcer.suspendAsDeviceOwnerWithJournal(context, dao, ruleId, pkg, userSerial, nowUtc)
+            } else if (PrivilegedShellExecutor.isAvailable()) {
+                LockoutEnforcer.suspendPackageWithJournal(context, dao, ruleId, pkg, userSerial, bootId, PrivilegedShellExecutor)
+            }
+        }
+        return anyClosed
     }
 }
 
@@ -163,67 +215,18 @@ class PackageChangeReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                UrlBarGamingWatcher.refreshBrowsers(context)
-                if (ParentModeManager.isActive(context)) return@launch
-                val adultTarget = SharedAppSessionManager.getActiveAdultSession(context)?.targetKey
-                if (adultTarget != null &&
-                    SharedAppSessionManager.canonicalTargetKey(adultTarget) == SharedAppSessionManager.canonicalTargetKey(pkg)
-                ) {
-                    return@launch
-                }
-                val db = AppDatabase.getInstance(context)
-                val dao = db.lockDao()
-                val userSerial = ReinstallGuard.currentUserSerial(context)
-                val signer = ReinstallGuard.getSignerSha256(context, pkg)
-                val identity = PackageIdentityKey(userSerial, pkg, signer)
-                val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                val extraBudgetByRuleMs = mutableMapOf<String, Long>()
-                val lockNowRuleIds = mutableSetOf<String>()
-                for (member in dao.getMembersByPackage(pkg, userSerial)) {
-                    val rule = dao.getRule(member.ruleId) ?: continue
-                    val allowance = GrantsLedger.allowance(context, rule, nowUtc)
-                    extraBudgetByRuleMs[rule.ruleId] = allowance.effectiveBudgetMs - rule.dailyBudgetMs
-                    if (allowance.lockNow) lockNowRuleIds += rule.ruleId
-                }
-                val scheduleLocked = ScheduleAndBurstEngine.isWithinSchedule(GameLockoutCoordinator.sleepSchedule, nowUtc) ||
-                    ScheduleAndBurstEngine.isWithinSchedule(GameLockoutCoordinator.studySchedule, nowUtc)
-                val decision = ReinstallGuard.handlePackageReinstalled(
-                    dao = dao,
-                    identity = identity,
-                    bootId = "runtime",
-                    nowUtcMs = nowUtc,
-                    extraBudgetByRuleMs = extraBudgetByRuleMs,
-                    scheduledLocked = scheduleLocked,
-                    lockNowRuleIds = lockNowRuleIds
-                ) { ruleId ->
-                    val rule = dao.getRule(ruleId)
-                    LockPolicyEngine.computeCycleKey(
-                        nowUtc,
-                        rule?.zoneId ?: GuardZone.id(context),
-                        rule?.resetHour ?: 4
-                    )
-                }
-                if (decision.shouldRelock) {
-                    if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
-                        LockoutEnforcer.suspendAsDeviceOwnerWithJournal(
-                            context, dao, decision.matchingRuleIds.first(), pkg, userSerial, nowUtc
-                        )
-                    } else if (PrivilegedShellExecutor.isAvailable()) {
-                        LockoutEnforcer.suspendPackageWithJournal(
-                            context = context,
-                            dao = dao,
-                            ruleId = decision.matchingRuleIds.first(),
-                            packageName = pkg,
-                            userSerial = userSerial,
-                            bootId = "runtime",
-                            executor = PrivilegedShellExecutor
-                        )
-                    }
-                    GameLockoutCoordinator.tickEnforcement(context)
-                }
+                onPackageChanged(context, pkg)
             } finally {
-                pending.finish()
+                pending?.finish()
             }
         }
+    }
+
+    internal suspend fun onPackageChanged(context: Context, pkg: String) {
+        UrlBarGamingWatcher.refreshBrowsers(context)
+        // Also during Parent Mode: a game that a parent installs is limited once it ends.
+        val added = NewAppEnroller.enroll(context, listOf(pkg))
+        val closed = ReinstallGuard.lockIfClosed(context, listOf(pkg), bootId = "runtime")
+        if (added.isNotEmpty() || closed) GameLockoutCoordinator.tickEnforcement(context)
     }
 }
