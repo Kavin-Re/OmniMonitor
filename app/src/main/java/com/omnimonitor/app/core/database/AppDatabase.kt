@@ -29,6 +29,7 @@ import com.omnimonitor.app.core.database.entity.TimelineNoteEntity
 import com.omnimonitor.app.core.database.entity.UsageEventEntity
 import com.omnimonitor.app.core.database.migrations.DatabaseMigrations
 import com.omnimonitor.app.core.resilience.DatabaseBackup
+import com.omnimonitor.app.core.resilience.closeOnceOpen
 
 @Database(
     entities = [
@@ -81,7 +82,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         /** Closes the database and runs [block] before anyone can open it again. The next caller gets a new instance. */
         private fun replaceWhileClosed(block: () -> Unit) = synchronized(this) {
-            INSTANCE?.close()
+            INSTANCE?.closeOnceOpen()
             INSTANCE = null
             block()
         }

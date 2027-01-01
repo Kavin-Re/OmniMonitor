@@ -15,6 +15,15 @@ import java.io.SequenceInputStream
 import java.nio.ByteBuffer
 
 /**
+ * Closes a database that another thread may be opening for the first time. Room takes its two locks in one order to open
+ * and in the other to close, so the two can wait for each other for good. Opening it first makes this thread wait its turn.
+ */
+fun RoomDatabase.closeOnceOpen() {
+    runCatching { openHelper.writableDatabase }
+    close()
+}
+
+/**
  * Encrypted backup and restore of one Room database, shared by all three apps.
  *
  * [open] builds the app's Room database under the given file name, with all its migrations.

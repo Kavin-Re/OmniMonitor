@@ -16,6 +16,7 @@ import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.omnimonitor.app.core.resilience.DatabaseBackup
+import com.omnimonitor.app.core.resilience.closeOnceOpen
 import kotlinx.coroutines.flow.Flow
 
 @Entity(
@@ -269,7 +270,7 @@ abstract class SentinelDatabase : RoomDatabase() {
 
         /** Closes the database and runs [block] before anyone can open it again. The next caller gets a new instance. */
         internal fun replaceWhileClosed(block: () -> Unit) = synchronized(this) {
-            INSTANCE?.close()
+            INSTANCE?.closeOnceOpen()
             INSTANCE = null
             block()
         }

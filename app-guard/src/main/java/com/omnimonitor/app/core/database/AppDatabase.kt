@@ -22,6 +22,7 @@ import com.omnimonitor.app.core.database.entity.MeshOutboxEntity
 import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import com.omnimonitor.app.core.database.entity.TotpRecoveryCodeEntity
+import com.omnimonitor.app.core.resilience.closeOnceOpen
 
 @Database(
     entities = [
@@ -120,7 +121,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         /** Closes the database and runs [block] before anyone can open it again. The next caller gets a new instance. */
         internal fun replaceWhileClosed(block: () -> Unit) = synchronized(this) {
-            INSTANCE?.close()
+            INSTANCE?.closeOnceOpen()
             INSTANCE = null
             block()
         }
