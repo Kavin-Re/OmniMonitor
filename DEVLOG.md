@@ -1199,3 +1199,17 @@ PENDING DEVICE VERIFY:
 - Guard 639 tests per flavor, green with lint and all debug and release builds, before the idle pause of `863a9dc` was merged in. That commit breaks five tests of its own (time cues, usage and the usage view).
 - Known limit: Play Store apps that are only a website shown by Chrome (Trusted Web Activity) are locked when they open, but the time inside counts as Chrome.
 - Not run on a real phone.
+
+### 164. Calls, the "Still Playing?" Question and PIN Alerts After the Audit of `3a261e5`
+- **Calls gave free play (`ProtectedPackageGuard.shouldYieldForCall`).** Any call stopped the counting of a game in front. Now counting stops only while the phone rings, or while the page of the phone app is in front. A game opened during a call counts and locks as always. While it rings, the call page covers games, game websites and locked games. It closes when the ringing ends and never opens on top of the phone app.
+- **Calls of other apps (`IncomingCallNotices`).** WhatsApp, Telegram or Meet ring through their own notification, which needs notification access. One notification counts as ringing for 90 seconds at most.
+- **Phone permission.** It was in the manifest but never asked for, so Android hid the call state. Setup asks once ("Incoming calls"), and a no is accepted.
+- **Home during the 10 seconds gave free play (`LockedAppActivity`, `IdlePauseDetector`).** Leaving the question now ends the countdown, closes the page and clears the idle mark. A game counts as left alone only after the countdown ran out in front, only that game, and only until the next touch or movement.
+- **The question itself.** Only for games, not for YouTube or browsers, not in split screen, and not without a fresh reading of the motion sensor. "Yes, I'm still playing" is remembered for 15 minutes for that game. The switch is part of the backup.
+- **The Overview crashed with a PIN alert.** Two rows of the list had the same key. There is still one "Needs Attention" card. The alert is found by its type, so it does not vanish behind newer entries.
+- **PIN alerts (`ParentAuditTracker`).** Entries name PIN, authenticator code or recovery code as it was. An alert comes only for a PIN with two wrong tries in the 15 minutes before, during Night Quiet, or with a second PIN entry within an hour. Study hours are no reason. One visit to the parent page is one unlock and gives one alert at most, also with several choices in it. Quick Pass is included. A fingerprint is never written down as a PIN.
+- **Details only for parents.** While locked the card says only "See What Happened".
+- **Ends at their real time.** Parent Mode and This App Only are recorded when they ended, also when that is noticed later: after the screen was off, after an hour, after a restart, and with all limits off.
+- Guard 673 tests per flavor, OmniMonitor 128, Sentinel 53, `core-common` 67, green with lint and both debug builds.
+- Known limits: Android does not tell other apps about touches inside many games, so the question can appear when the phone lies still during real play. Calls of other apps are not noticed without notification access.
+- Not run on a real phone.

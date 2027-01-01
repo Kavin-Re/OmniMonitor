@@ -193,7 +193,17 @@ object SharedAppSessionManager {
 
     @Synchronized
     fun endAdultSession(context: Context? = null): String? {
-        val prevTarget = activeAdultSession?.targetKey
+        val ended = activeAdultSession
+        val prevTarget = ended?.targetKey
+        if (ended != null && context != null) {
+            val now = safeElapsedRealtime()
+            // A late look does not make the visit longer: it was over when its time ran out or the app was left.
+            val endedAt = listOfNotNull(now, ended.expiresAtElapsedMs, adultLeftSinceElapsedMs).min()
+            ParentAuditTracker.onAppOnlyEnded(
+                context, ended.targetKey, TrustedTimeClock.now(context = context).trustedUtcMs - (now - endedAt),
+                (endedAt - ended.startedAtElapsedMs).coerceAtLeast(0L)
+            )
+        }
         activeAdultSession = null
         adultLeftSinceElapsedMs = null
         activeChildSessions.clear()
@@ -339,6 +349,11 @@ object SharedAppSessionManager {
         val expires = if (expiresRaw > 0L) expiresRaw else null
         val nowElapsed = safeElapsedRealtime()
         if (started > nowElapsed || (expires != null && nowElapsed >= expires)) {
+            if (expires != null && started <= nowElapsed) {
+                ParentAuditTracker.onAppOnlyEnded(
+                    context, target, TrustedTimeClock.now(context = context).trustedUtcMs - (nowElapsed - expires), expires - started
+                )
+            }
             clearSessionKeys(context)
             return
         }

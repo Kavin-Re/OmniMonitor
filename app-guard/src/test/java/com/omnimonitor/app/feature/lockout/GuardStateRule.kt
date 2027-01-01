@@ -46,6 +46,8 @@ class GuardStateRule : ExternalResource() {
         ParentModeManager.forgetInMemoryForTest()
         SharedAppSessionManager.clearChildSession()
         GameLaunchPromptManager.resetForTest()
+        IdlePauseDetector.reset()
+        com.omniguard.app.GuardNotificationListenerService.incomingCalls.clear()
         DailyWrapUpNotifier.resetForTest()
         ProtectionHeartbeat.resetForTest()
         ChildStatusPublisher.resetForTest()

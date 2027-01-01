@@ -83,11 +83,6 @@ object ProtectedPackageGuard {
             )
     }
 
-    fun shouldYieldOverlayForCallState(callState: Int): Boolean {
-        return callState == TelephonyManager.CALL_STATE_RINGING ||
-            callState == TelephonyManager.CALL_STATE_OFFHOOK
-    }
-
     fun isCallRinging(callState: Int, audioMode: Int): Boolean =
         callState == TelephonyManager.CALL_STATE_RINGING || audioMode == AudioManager.MODE_RINGTONE
 
@@ -116,16 +111,20 @@ object ProtectedPackageGuard {
         "com.facebook.orca"
     )
 
+    /**
+     * True while the phone rings, or while the call itself is on the screen. Never for a call that goes on behind
+     * another app: calling anybody would otherwise open every game for as long as the call lasts.
+     */
     fun shouldYieldForCall(
         callState: Int,
         audioMode: Int,
         foregroundPkg: String?,
         defaultDialer: String? = null
     ): Boolean = when {
-        shouldYieldOverlayForCallState(callState) -> true
-        audioMode == AudioManager.MODE_RINGTONE || audioMode == AudioManager.MODE_IN_CALL -> true
-        audioMode == AudioManager.MODE_IN_COMMUNICATION ->
-            foregroundPkg != null && (foregroundPkg in CALL_APP_PACKAGES || foregroundPkg == defaultDialer)
+        isCallRinging(callState, audioMode) -> true
+        callState == TelephonyManager.CALL_STATE_OFFHOOK ||
+            audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_IN_COMMUNICATION ->
+            isCallApp(foregroundPkg, defaultDialer)
         else -> false
     }
 

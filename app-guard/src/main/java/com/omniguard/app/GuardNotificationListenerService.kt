@@ -15,6 +15,7 @@ import com.omnimonitor.app.telemetry.notifications.NotificationSnoozeRegistry
  *    to close notification-shade inline-reply bypasses.
  * 2) Observes `MediaSessionManager` `STATE_PLAYING` sessions for YouTube/Spotify background playback,
  *    and pauses the ones that belong to locked apps.
+ * 3) Notices when another app rings for a call ([incomingCalls]). Nothing about the call is read or kept.
  */
 class GuardNotificationListenerService : NotificationListenerService() {
     private var mediaSessionManager: MediaSessionManager? = null
@@ -34,12 +35,15 @@ class GuardNotificationListenerService : NotificationListenerService() {
             tracker.follow(mgr?.getActiveSessions(cn).orEmpty())
             instance = this
         }
+        incomingCalls.clear()
+        runCatching { activeNotifications?.forEach { incomingCalls.onPosted(it) } }
     }
 
     override fun onListenerDisconnected() {
         runCatching { mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsListener) }
         if (instance === this) instance = null
         tracker.stop()
+        incomingCalls.clear()
         holdAudioFocus(false)
         super.onListenerDisconnected()
     }
@@ -47,9 +51,14 @@ class GuardNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         if (pkg == packageName) return
+        incomingCalls.onPosted(sbn)
         if (pkg in NotificationSnoozeRegistry.snoozedPackages) {
             runCatching { cancelNotification(sbn.key) }
         }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        sbn?.let { incomingCalls.onRemoved(it.key) }
     }
 
     private fun pauseLocked(lockedPackages: Set<String>) {
@@ -72,6 +81,8 @@ class GuardNotificationListenerService : NotificationListenerService() {
     }
 
     companion object {
+        val incomingCalls = IncomingCallNotices()
+
         @Volatile
         var activePlayingPackages: Set<String> = emptySet()
             private set

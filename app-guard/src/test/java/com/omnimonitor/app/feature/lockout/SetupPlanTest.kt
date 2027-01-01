@@ -76,6 +76,13 @@ class SetupPlanTest {
     }
 
     @Test
+    fun incomingCalls_areAskedAboutOnce() {
+        val done = facts(everything.copy(phoneCalls = false), proof = true)
+        assertEquals(SetupStep.CALLS, next(done))
+        assertFalse("a no is accepted", SetupPlan.of(done.copy(refused = setOf(SetupStep.CALLS))).isVisible)
+    }
+
+    @Test
     fun theAnswersSurviveARestart_andAStoppedGuardAsksAgain() {
         SetupProgress.markTried(context, SetupStep.WATCHER)
         SetupProgress.setMakerDone(context)

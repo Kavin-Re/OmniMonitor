@@ -6,6 +6,8 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.SystemClock
+import android.os.PowerManager
+import android.content.pm.ApplicationInfo
 import kotlin.math.sqrt
 
 /**
@@ -14,8 +16,8 @@ import kotlin.math.sqrt
  *
  * Off by default. Requires both a live Accessibility watcher and live accelerometer readings so it
  * never pauses when detectors are disabled or silent. Instead of silently granting free time for
- * stand/controller play, callers show a 10-second "Still playing?" check before entering
- * [confirmedIdle] pause state.
+ * stand/controller play, callers show a 10-second "Still playing?" check before the game is
+ * marked as left alone. Any touch or movement in the game, and leaving that page, takes the mark away again.
  */
 object IdlePauseDetector {
 
@@ -26,6 +28,9 @@ object IdlePauseDetector {
     const val MOTION_DELTA_THRESHOLD = 0.35f
     const val MOTION_ANCHOR_WINDOW_MS = 1_000L
     const val SNOOZE_AFTER_ACTIVE_CONFIRM_MS = 15L * 60_000L
+
+    /** An older sample says nothing: a sensor that went silent looks the same as a phone that lies still. */
+    const val SENSOR_FRESH_MS = 5_000L
 
     private val VIDEO_STREAMING_PACKAGES = setOf(
         "org.schabi.newpipe",
@@ -67,13 +72,14 @@ object IdlePauseDetector {
     private var anchorElapsedMs: Long = 0L
 
     @Volatile
-    private var hasSensorReading: Boolean = false
+    private var lastSampleElapsedMs: Long? = null
 
+    /** The game nobody answered for. Null as soon as somebody plays or leaves the page that asked. */
     @Volatile
-    private var confirmedIdle: Boolean = false
+    private var confirmedIdlePackage: String? = null
 
-    @Volatile
-    private var snoozedUntilElapsedMs: Long = 0L
+    /** When each game may be asked about again. The question itself covers the game, so that must not clear it. */
+    private val snoozedUntilElapsedMs = mutableMapOf<String, Long>()
 
     @Volatile
     private var registeredPackage: String? = null
@@ -111,6 +117,14 @@ object IdlePauseDetector {
         return VIDEO_PACKAGE_SUBSTRINGS.any { it in lower }
     }
 
+    /** Only what Android or its maker calls a game. Anything else may play a video, which needs no touch. */
+    fun canBeLeftIdle(context: Context, packageName: String?): Boolean {
+        if (packageName == null || isExcludedPackage(packageName)) return false
+        if (GameClassifier.isSuggestedGame(packageName)) return true
+        return runCatching { context.packageManager.getApplicationInfo(packageName, 0).category }.getOrNull() ==
+            ApplicationInfo.CATEGORY_GAME
+    }
+
     fun recordUiInteraction(
         packageName: String?,
         nowElapsedMs: Long = SystemClock.elapsedRealtime()
@@ -118,11 +132,12 @@ object IdlePauseDetector {
         val active = registeredPackage
         if (packageName.isNullOrBlank() || (active != null && packageName != active)) return
         lastUiActivityElapsedMs = nowElapsedMs
+        if (active != null) confirmedIdlePackage = null
     }
 
     fun recordMotion(x: Float, y: Float, z: Float, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         synchronized(lock) {
-            hasSensorReading = true
+            lastSampleElapsedMs = nowElapsedMs
             val ax = anchorX
             val ay = anchorY
             val az = anchorZ
@@ -140,6 +155,7 @@ object IdlePauseDetector {
             val delta = sqrt(dx * dx + dy * dy + dz * dz)
             if (delta > MOTION_DELTA_THRESHOLD) {
                 lastMotionElapsedMs = nowElapsedMs
+                confirmedIdlePackage = null
                 anchorX = x
                 anchorY = y
                 anchorZ = z
@@ -173,11 +189,12 @@ object IdlePauseDetector {
                 anchorY = null
                 anchorZ = null
                 anchorElapsedMs = nowElapsedMs
-                hasSensorReading = false
-                confirmedIdle = false
-                snoozedUntilElapsedMs = 0L
+                lastSampleElapsedMs = null
+                confirmedIdlePackage = null
             }
             unregisterSensorLocked()
+            // The screen may have gone off while this look at the phone was under way. Then nothing would turn it off again.
+            if (context.getSystemService(PowerManager::class.java)?.isInteractive == false) return
             val sm = context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             if (sm == null || accel == null) {
@@ -222,8 +239,10 @@ object IdlePauseDetector {
         activePackage: String?,
         hasLiveAccessibility: Boolean = true
     ): Boolean {
-        if (!hasLiveAccessibility || !hasSensorReading) return false
-        if (confirmedIdle || nowElapsedMs < snoozedUntilElapsedMs) return false
+        val lastSample = lastSampleElapsedMs
+        if (!hasLiveAccessibility || lastSample == null || nowElapsedMs - lastSample > SENSOR_FRESH_MS) return false
+        if (activePackage == null || confirmedIdlePackage == activePackage) return false
+        if (nowElapsedMs < synchronized(lock) { snoozedUntilElapsedMs[activePackage] ?: 0L }) return false
         if (isExcludedPackage(activePackage)) return false
         val active = registeredPackage
         if (active != null && activePackage != active) return false
@@ -234,24 +253,25 @@ object IdlePauseDetector {
             (nowElapsedMs - lastMotion) >= IDLE_THRESHOLD_MS
     }
 
-    fun snoozeAfterActiveConfirm(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+    fun snoozeAfterActiveConfirm(packageName: String, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         synchronized(lock) {
-            confirmedIdle = false
-            snoozedUntilElapsedMs = nowElapsedMs + SNOOZE_AFTER_ACTIVE_CONFIRM_MS
+            confirmedIdlePackage = null
+            snoozedUntilElapsedMs[packageName] = nowElapsedMs + SNOOZE_AFTER_ACTIVE_CONFIRM_MS
             lastUiActivityElapsedMs = nowElapsedMs
             lastMotionElapsedMs = nowElapsedMs
         }
     }
 
-    fun markConfirmedIdle() {
+    /** Call only while the page that asked is in front. Does nothing when another game is being played by now. */
+    fun markConfirmedIdle(packageName: String) {
         synchronized(lock) {
-            confirmedIdle = true
+            if (registeredPackage == null || registeredPackage == packageName) confirmedIdlePackage = packageName
         }
     }
 
     fun clearConfirmedIdle(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         synchronized(lock) {
-            confirmedIdle = false
+            confirmedIdlePackage = null
             lastUiActivityElapsedMs = nowElapsedMs
             lastMotionElapsedMs = nowElapsedMs
         }
@@ -259,14 +279,11 @@ object IdlePauseDetector {
 
     fun isPhoneLeftIdle(
         context: Context,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
         activePackage: String?
     ): Boolean {
         if (!isEnabled(context)) return false
-        return confirmedIdle && !isExcludedPackage(activePackage)
+        return activePackage != null && confirmedIdlePackage == activePackage && !isExcludedPackage(activePackage)
     }
-
-    fun hasLiveAccelerometerReading(): Boolean = hasSensorReading
 
     fun reset(nowElapsedMs: Long = 0L) {
         synchronized(lock) {
@@ -277,9 +294,9 @@ object IdlePauseDetector {
             anchorY = null
             anchorZ = null
             anchorElapsedMs = nowElapsedMs
-            hasSensorReading = false
-            confirmedIdle = false
-            snoozedUntilElapsedMs = 0L
+            lastSampleElapsedMs = null
+            confirmedIdlePackage = null
+            snoozedUntilElapsedMs.clear()
             registeredPackage = null
         }
     }
@@ -287,7 +304,7 @@ object IdlePauseDetector {
     private fun unregisterSensor() {
         synchronized(lock) {
             unregisterSensorLocked()
-            confirmedIdle = false
+            confirmedIdlePackage = null
             registeredPackage = null
         }
     }

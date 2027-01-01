@@ -40,23 +40,26 @@ class OwnerGateState internal constructor(
     internal val dao: LockDao,
     private val scope: CoroutineScope
 ) {
-    internal class PendingAction(val label: String, val run: () -> Unit)
+    internal class PendingAction(val label: String, val isReview: Boolean, val run: () -> Unit)
 
     internal var pending by mutableStateOf<PendingAction?>(null)
 
-    /** [label] names the change for the PIN dialog and the lock history, for example "Turn off Night Quiet". */
-    fun require(label: String, action: () -> Unit) {
+    /**
+     * [label] names the change for the PIN dialog and the lock history, for example "Turn off Night Quiet".
+     * [isReview]: a PIN typed for this is no reason for another alert about the PIN.
+     */
+    fun require(label: String, isReview: Boolean = false, action: () -> Unit) {
         scope.launch {
             if (withContext(ScreenWork.dispatcher) { OwnerAuth.isAuthorized(context, dao) }) {
                 perform(label, action)
             } else {
-                pending = PendingAction(label, action)
+                pending = PendingAction(label, isReview, action)
             }
         }
     }
 
     internal suspend fun submit(candidate: String): TotpChallengeOutcome {
-        val outcome = withContext(ScreenWork.dispatcher) { OwnerAuth.unlock(context, dao, candidate) }
+        val outcome = withContext(ScreenWork.dispatcher) { OwnerAuth.unlock(context, dao, candidate, isReview = pending?.isReview == true) }
         if (outcome.authorized) {
             val next = pending
             pending = null

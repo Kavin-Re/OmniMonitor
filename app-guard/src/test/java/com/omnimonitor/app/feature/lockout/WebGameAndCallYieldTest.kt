@@ -35,6 +35,6 @@ class WebGameAndCallYieldTest {
         )
         assertEquals(EnforcementAction.LOCKED_BUDGET_EXHAUSTED, res.action)
         assertEquals(tag, res.triggeringPackage)
-        assertTrue(ProtectedPackageGuard.shouldYieldOverlayForCallState(TelephonyManager.CALL_STATE_RINGING))
+        assertTrue(ProtectedPackageGuard.isCallRinging(TelephonyManager.CALL_STATE_RINGING, 0))
     }
 }

@@ -187,6 +187,7 @@ internal object GuardSettings {
         Setting("omni_daily_wrapup", "daily_wrapup_enabled"),
         Setting("omni_launch_prompt", "launch_time_prompt_enabled"),
         Setting("omni_child_space", "wind_down_min", Kind.NUMBER, 0..60),
+        Setting("omnimonitor_guard_idle_pause", "idle_pause_enabled"),
         Setting("omniguard_parent_mode", "child_shares_fingerprint"),
         Setting("omniguard_ota_prefs", "auto_update_enabled"),
         Setting(SHARED, "shared_phone_mode_enabled")

@@ -94,6 +94,8 @@ internal fun ParentDoorPage(
     val scope = rememberCoroutineScope()
     /** How the parent proved who they are. Null until then, and never saved. */
     var openedBy by remember { mutableStateOf<String?>(null) }
+    /** The accepted code. Stays null for a finger. */
+    var unlock by remember { mutableStateOf<ParentUnlock?>(null) }
     var picked by remember { mutableStateOf<ParentGrant?>(null) }
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -103,6 +105,7 @@ internal fun ParentDoorPage(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         code = ""
         openedBy = null
+        unlock = null
         onBack()
     }
     LaunchedEffect(openedBy, picked) {
@@ -134,13 +137,16 @@ internal fun ParentDoorPage(
                 )
             }
             code = ""
-            if (outcome.authorized) openedBy = "lock_screen" else error = outcome.message
+            if (outcome.authorized) {
+                unlock = outcome.unlock
+                openedBy = "lock_screen"
+            } else error = outcome.message
         }
     }
     fun give(grant: ParentGrant, session: AdultSessionDuration = AdultSessionDuration.UNTIL_CLOSE) {
         val source = openedBy ?: return
         work { ctx ->
-            val problem = withContext(ScreenWork.dispatcher) { applyGrant(ctx, target.ruleId, target.packageName, grant, source, session) }
+            val problem = withContext(ScreenWork.dispatcher) { applyGrant(ctx, target.ruleId, target.packageName, grant, source, session, unlock) }
             error = problem
             if (problem != null) return@work
             if (grant == ParentGrant.PARENT_MODE) confirmParentMode(ctx)

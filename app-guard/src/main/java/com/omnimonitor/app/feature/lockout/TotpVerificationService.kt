@@ -11,7 +11,13 @@ data class TotpChallengeOutcome(
     val usedRecoveryCode: Boolean = false,
     val message: String,
     /** The code came from the right authenticator but was used before or is off by a step. Not a guess. */
-    val genuineCode: Boolean = false
+    val genuineCode: Boolean = false,
+    /** What was typed, when it was right. */
+    val method: UnlockMethod? = null,
+    /** A wrong code that was really checked. Nothing is checked while entry is paused. */
+    val wrongGuess: Boolean = false,
+    /** Set by [TotpVerificationService.verifyWithPinOrTotp]. Pass it on with everything that is given because of it. */
+    val unlock: ParentUnlock? = null
 )
 
 object TotpVerificationService {
@@ -20,6 +26,9 @@ object TotpVerificationService {
     /**
      * Checks local Shared-Device Parent PIN first (if configured), then falls back to
      * RFC 6238 TOTP / single-use recovery code verification.
+     *
+     * Every door of the app comes through here, so each accepted or wrong code is written down here and nowhere else.
+     * [action] says in the activity list what was opened. [isReview] is for the page that shows that list.
      */
     suspend fun verifyWithPinOrTotp(
         context: android.content.Context,
@@ -27,9 +36,15 @@ object TotpVerificationService {
         candidate: String,
         nowUtcMs: Long,
         elapsedRealtimeMs: Long,
+        action: String = "Parent page opened",
+        isReview: Boolean = false,
         secretUnwrapper: (TotpConfigEntity) -> ByteArray = { TotpEngine.unwrapSecretWithKeystore(it) }
     ): TotpChallengeOutcome {
-        val outcome = checks.withLock { checkPinOrTotp(context, dao, candidate, nowUtcMs, elapsedRealtimeMs, secretUnwrapper) }
+        val checked = checks.withLock { checkPinOrTotp(context, dao, candidate, nowUtcMs, elapsedRealtimeMs, secretUnwrapper) }
+        val unlock = checked.method?.takeIf { checked.authorized }?.let { ParentUnlock(it, nowUtcMs) }
+        val outcome = checked.copy(unlock = unlock)
+        if (unlock != null) ParentAuditTracker.onCodeAccepted(context, dao, unlock, action, isReview)
+        else if (outcome.wrongGuess) ParentAuditTracker.onWrongCode(dao, nowUtcMs)
         if (outcome.authorized) {
             if (outcome.genuineCode) TrustedTimeClock.confirmAtLeast(context, TrustedTimeClock.codeCheckTime(nowUtcMs) - 30_000L)
             // The owner just proved who they are, so a key invalidated by a new fingerprint may be replaced.
@@ -59,12 +74,12 @@ object TotpVerificationService {
             // A PIN has no dash and at most 8 digits, so this never counts as a wrong PIN and works while PINs are locked.
             val outcome = verifyAndPersist(dao, trimmed, nowUtcMs, elapsedRealtimeMs, secretUnwrapper = secretUnwrapper)
             if (outcome.authorized) ParentCommandEngine.resetLocalPinFailures(context)
-            return outcome
+            return outcome.copy(wrongGuess = false)
         }
         val pin = ParentCommandEngine.verifyLocalParentPinWithGuard(
             context, trimmed, nowUtcMs, elapsedRealtimeMs, countFailure = false
         )
-        if (pin.authorized) return TotpChallengeOutcome(authorized = true, message = pin.message)
+        if (pin.authorized) return TotpChallengeOutcome(authorized = true, message = pin.message, method = UnlockMethod.PIN)
         val config = dao.getTotpConfig()
         if (config != null && config.enabled && trimmed.length == config.digits) {
             val outcome = verifyAndPersist(dao, trimmed, nowUtcMs, elapsedRealtimeMs, secretUnwrapper = secretUnwrapper)
@@ -73,10 +88,8 @@ object TotpVerificationService {
         }
         // Nothing matched: count one wrong PIN.
         val counted = ParentCommandEngine.verifyLocalParentPinWithGuard(context, trimmed, nowUtcMs, elapsedRealtimeMs)
-        if (!counted.authorized) {
-            ParentAuditTracker.recordPinFailure(dao, nowUtcMs, "Wrong PIN or code entered")
-        }
-        return TotpChallengeOutcome(authorized = false, message = counted.message)
+        // The first look already refused to check anything while entry is paused.
+        return TotpChallengeOutcome(authorized = false, message = counted.message, wrongGuess = pin.lockoutUntilUtc <= 0L)
     }
 
     private const val ENTER_CODE = "Enter your PIN or code."
@@ -131,7 +144,7 @@ object TotpVerificationService {
                         metadataJson = null
                     )
                 )
-                return TotpChallengeOutcome(authorized = true, usedRecoveryCode = true, message = "Recovery code accepted")
+                return TotpChallengeOutcome(authorized = true, usedRecoveryCode = true, message = "Recovery code accepted", method = UnlockMethod.RECOVERY)
             }
         }
 
@@ -172,7 +185,7 @@ object TotpVerificationService {
                         updatedAtUtc = nowUtcMs
                     )
                 )
-                TotpChallengeOutcome(authorized = true, message = "TOTP accepted", genuineCode = true)
+                TotpChallengeOutcome(authorized = true, message = "TOTP accepted", genuineCode = true, method = UnlockMethod.TOTP)
             }
             is TotpVerifyResult.ReplayRejected -> {
                 TotpChallengeOutcome(authorized = false, message = "That code was already used. Wait for the next one.", genuineCode = true)
@@ -209,6 +222,7 @@ object TotpVerificationService {
                 }
                 TotpChallengeOutcome(
                     authorized = false,
+                    wrongGuess = true,
                     message = if (lockoutUntilUtc > nowUtcMs) {
                         "That code did not match. " + paused(lockoutUntilUtc - nowUtcMs)
                     } else {

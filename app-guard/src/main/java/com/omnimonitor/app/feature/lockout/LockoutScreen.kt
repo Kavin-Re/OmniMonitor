@@ -78,6 +78,7 @@ import com.omnimonitor.app.core.qr.QrScannerDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -99,6 +100,11 @@ fun LockoutRoute(
 
     val rules by dao.observeRules().collectAsState(initial = emptyList())
     val events by dao.observeLockEvents(30).collectAsState(initial = emptyList())
+    // Asked for by kind, so that other events cannot push them out of the list.
+    val auditEvents by remember(dao) { dao.observeLockEventsOfTypes(ParentAuditTracker.AUDIT_EVENT_TYPES, 5) }
+        .collectAsState(initial = emptyList())
+    val latestAlert by remember(dao) { dao.observeLockEventsOfTypes(listOf(ParentAuditTracker.SUSPICIOUS), 1).map { it.firstOrNull() } }
+        .collectAsState(initial = null)
     val firewall by com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.state.collectAsState()
     val gamingDomainPackEnabled = firewall.gamingDomainPackEnabled
     val vpnDnsSinkholeActive = firewall.isActive
@@ -224,11 +230,12 @@ fun LockoutRoute(
     var zonePlanned by remember { mutableStateOf(GuardZone.planned(context)) }
     var showTechDiagnostics by remember { mutableStateOf(false) }
     var suspiciousDismissedVersion by remember { mutableIntStateOf(0) }
-    val suspiciousAlert = remember(events, suspiciousDismissedVersion) {
-        ParentAuditTracker.latestSuspiciousAlert(context, events)
+    val suspiciousAlert = remember(latestAlert, suspiciousDismissedVersion) {
+        ParentAuditTracker.visibleAlert(context, latestAlert)
     }
-    val auditRows = remember(events) {
-        ParentAuditTracker.auditRows(context, events)
+    // What parents opened and when is for parents only. Without a PIN on this phone there is nobody to hide it from.
+    val auditRows = remember(auditEvents, secretsVisible) {
+        if (secretsVisible) ParentAuditTracker.auditRows(auditEvents) else emptyList()
     }
 
     /** Some makers leave out a settings page. The main page always exists. */
@@ -242,6 +249,12 @@ fun LockoutRoute(
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         access = LiveAccess.read(context)
         statusMessage = if (granted) "Notifications are on." else "Notifications stay off. You can allow them here at any time."
+    }
+
+    val phonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        OwnerSession.onPickerResult()
+        access = LiveAccess.read(context)
+        setupPlan = SetupPlan.load(context, access, liveServiceRunning)
     }
 
     /** Android's own question when it can still be asked, otherwise the settings page. */
@@ -294,6 +307,7 @@ fun LockoutRoute(
             }
             SetupStep.SERVICE -> GameLockoutCoordinator.startEnforcementService(context)
             SetupStep.NOTIFICATIONS -> allowNotifications()
+            SetupStep.CALLS -> phonePermission.launch(android.Manifest.permission.READ_PHONE_STATE)
             SetupStep.WEB_FILTER -> fixWebFilter()
             SetupStep.DEVICE_ADMIN -> {
                 OwnerSession.keepThroughPicker()
@@ -438,7 +452,7 @@ fun LockoutRoute(
     /** Ending Parent Mode needs no PIN. Call the start only from inside gate.require. */
     suspend fun switchParentMode(start: Boolean) {
         withContext(ScreenWork.dispatcher) {
-            if (start) ParentModeManager.startForOwner(context, "console") else ParentModeManager.endNow(context)
+            if (start) ParentModeManager.startForOwner(context, OwnerSession.unlock) else ParentModeManager.endNow(context)
         }
         statusMessage = if (start) "Parent Mode is on. ${ParentModeManager.HOW_IT_ENDS}" else "Parent Mode is off. Limits work again."
         refreshState()
@@ -447,7 +461,7 @@ fun LockoutRoute(
     fun addTime(minutes: Int) = gate.require("Add ${minutesLabel(minutes)} for today") {
         scope.launch {
             val (result, now) = withContext(ScreenWork.dispatcher) {
-                val result = ExtraTime.add(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, minutes, "console")
+                val result = ExtraTime.add(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, minutes, "console", OwnerSession.unlock)
                 if (!result.isFull) {
                     GameLockoutCoordinator.releaseAllLocks(context)
                     GameLockoutCoordinator.tickEnforcement(context)
@@ -466,7 +480,7 @@ fun LockoutRoute(
     fun givePass(minutes: Int) = gate.require("Open everything for ${minutesLabel(minutes)}") {
         scope.launch {
             withContext(ScreenWork.dispatcher) {
-                startQuickPass(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, minutes, "console")
+                startQuickPass(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, minutes, "console", OwnerSession.unlock)
             }
             statusMessage = "Everything is open for ${minutesLabel(minutes)}."
             refreshState()
@@ -679,6 +693,23 @@ fun LockoutRoute(
                     OutlinedButton(onClick = { gate.require("Show new recovery codes") {} }) { Text("Show") }
                 }
             })
+            suspiciousAlert?.let { alert ->
+                add(AttentionItem("Suspicious PIN activity") {
+                    if (secretsVisible) {
+                        Text(
+                            alert.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = {
+                            gate.require("Dismiss suspicious PIN alert", isReview = true) {
+                                ParentAuditTracker.dismissSuspiciousAlert(context, alert.timestampUtc)
+                                suspiciousDismissedVersion++
+                            }
+                        }) { Text("Dismiss") }
+                    } else {
+                        TextButton(onClick = { gate.require("See what happened", isReview = true) {} }) { Text("See What Happened") }
+                    }
+                })
+            }
             if (setupPlan.isVisible) add(AttentionItem(setupTitle(setupPlan)) {
                 SetupPlanContent(
                     plan = setupPlan, busy = testingLock, problem = lockTestProblem,
@@ -757,21 +788,6 @@ fun LockoutRoute(
                     }) { Text("Done") }
                 })
             }
-            suspiciousAlert?.let { alert ->
-                add(AttentionItem("Suspicious PIN activity") {
-                    Text(
-                        alert.detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    TextButton(onClick = {
-                        gate.require("Dismiss suspicious PIN alert") {
-                            ParentAuditTracker.dismissSuspiciousAlert(context, alert.timestampUtc)
-                            suspiciousDismissedVersion++
-                        }
-                    }) { Text("Dismiss") }
-                })
-            }
             if (!isChildLocked && needsBackupBeforeRelease(backup.lastExportUtc)) add(AttentionItem("No backup yet") {
                 Text(
                     "This is a test version. Android removes it with all settings before the final version can be installed.",
@@ -798,7 +814,9 @@ fun LockoutRoute(
         when (selectedTab) {
             // TAB 0: OVERVIEW
             0 -> {
-                if (recoveryCodesToSave.isNotEmpty() || suspiciousAlert != null) {
+                // One card only, and two items with the same key would stop the app.
+                val attentionFirst = recoveryCodesToSave.isNotEmpty() || suspiciousAlert != null
+                if (attentionFirst) {
                     item(key = "attention") { AttentionStrip(attention) }
                 }
                 item(key = "hero") {
@@ -816,9 +834,9 @@ fun LockoutRoute(
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            auditRows.take(5).forEach { row ->
+                            auditRows.forEach { row ->
                                 Text(
-                                    "${row.timeLabel} · ${row.title}: ${row.detail}",
+                                    "${row.timeLabel} · ${row.title}" + if (row.detail.isBlank()) "" else ": ${row.detail}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (row.isAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -843,7 +861,7 @@ fun LockoutRoute(
                         }
                     }
                 }
-                if (recoveryCodesToSave.isEmpty() && attention.isNotEmpty()) item(key = "attention") { AttentionStrip(attention) }
+                if (!attentionFirst && attention.isNotEmpty()) item(key = "attention") { AttentionStrip(attention) }
                 item(key = "usage") {
                     UsageTimeCard(usageToday) {
                         OutlinedButton(onClick = { usageOpen = true }, modifier = Modifier.fillMaxWidth()) {
@@ -1076,7 +1094,7 @@ fun LockoutRoute(
                         }) {
                             SwitchLabel(
                                 "Pause timer if a game is left untouched (2m)",
-                                "Shows a 10s check when still with no touches (excludes video and browsers)"
+                                "Asks \"Still playing?\" first. Only for apps that Android calls games"
                             )
                         }
                     }

@@ -86,6 +86,12 @@ class FakeLockDao(private var totpConfig: TotpConfigEntity? = null) : LockDao {
         changed()
         return lastId
     }
+    override fun observeLockEventsOfTypes(types: List<String>, limit: Int): Flow<List<LockEventEntity>> =
+        observe { events.filter { it.eventType in types }.sortedByDescending { it.timestampUtc }.take(limit) }
+    override suspend fun updateLockEventDetail(id: Long, detail: String) {
+        events.replaceAll { if (it.id == id) it.copy(detail = detail) else it }
+        changed()
+    }
     override fun observeLockEvents(limit: Int) = observe { events.sortedByDescending { it.timestampUtc }.take(limit) }
     override suspend fun getLockEventsBetween(startUtc: Long, endUtc: Long) =
         events.filter { it.timestampUtc in startUtc..endUtc }.sortedByDescending { it.timestampUtc }

@@ -113,7 +113,8 @@ fun OwnerPageScreen(surface: GuardSurface, onAllowed: () -> Unit, onLeave: () ->
 private suspend fun allowPage(context: android.content.Context, surface: GuardSurface, code: String): TotpChallengeOutcome {
     val dao = AppDatabase.getInstance(context).lockDao()
     val outcome = TotpVerificationService.verifyWithPinOrTotp(
-        context, dao, code, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+        context, dao, code, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime(),
+        action = "Protected settings opened"
     )
     if (outcome.authorized) {
         OwnerWindow.open(endsOnLeave = true)

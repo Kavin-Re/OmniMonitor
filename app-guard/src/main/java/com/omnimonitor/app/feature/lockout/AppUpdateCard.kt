@@ -13,5 +13,5 @@ fun AppUpdateCard(gate: OwnerGateState, refreshKey: Any?, onMessage: (String) ->
     refreshKey = refreshKey,
     // On a child's phone the settings page would be closed again at once.
     beforePermissionPage = { OwnerWindow.open(endsOnLeave = true) },
-    ask = gate::require
+    ask = { label, action -> gate.require(label, action = action) }
 )

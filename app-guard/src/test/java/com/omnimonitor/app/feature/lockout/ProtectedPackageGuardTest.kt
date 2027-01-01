@@ -32,10 +32,11 @@ class ProtectedPackageGuardTest {
     }
 
     @Test
-    fun overlayYieldsDuringRingingOrOffhook() {
-        assertTrue(ProtectedPackageGuard.shouldYieldOverlayForCallState(TelephonyManager.CALL_STATE_RINGING))
-        assertTrue(ProtectedPackageGuard.shouldYieldOverlayForCallState(TelephonyManager.CALL_STATE_OFFHOOK))
-        assertFalse(ProtectedPackageGuard.shouldYieldOverlayForCallState(TelephonyManager.CALL_STATE_IDLE))
+    fun overlayYieldsWhileRinging_orWhenTheCallItselfIsInFront() {
+        assertTrue(ProtectedPackageGuard.shouldYieldForCall(TelephonyManager.CALL_STATE_RINGING, 0, "game"))
+        assertTrue(ProtectedPackageGuard.shouldYieldForCall(TelephonyManager.CALL_STATE_OFFHOOK, 0, "com.google.android.dialer"))
+        assertFalse(ProtectedPackageGuard.shouldYieldForCall(TelephonyManager.CALL_STATE_OFFHOOK, 0, "game"))
+        assertFalse(ProtectedPackageGuard.shouldYieldForCall(TelephonyManager.CALL_STATE_IDLE, 0, "com.google.android.dialer"))
     }
 
     @Test

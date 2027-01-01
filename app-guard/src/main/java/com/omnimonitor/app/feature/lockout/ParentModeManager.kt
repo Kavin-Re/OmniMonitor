@@ -44,6 +44,7 @@ object ParentModeManager {
     const val SCREEN_OFF_GRACE_MS = 20_000L
     const val HOME_IDLE_TIMEOUT_MS = 2L * 60_000L
     const val PARENT_MODE_NOTIF_ID = 9415
+    private const val PARENT_MODE_ACTION = "Parent Mode started"
     const val HOW_IT_ENDS = "Ends when the phone locks, after 2 minutes on the home screen, or after 1 hour."
 
     @Volatile
@@ -82,26 +83,23 @@ object ParentModeManager {
         if (!isOffered(context)) return TotpChallengeOutcome(false, message = "Parent Mode is not available on a child's phone.")
         val dao = AppDatabase.getInstance(context).lockDao()
         val outcome = TotpVerificationService.verifyWithPinOrTotp(
-            context, dao, code, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
+            context, dao, code, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime(), action = PARENT_MODE_ACTION
         )
-        if (outcome.authorized) startForOwner(context, outcome.message)
+        if (outcome.authorized) startForOwner(context, outcome.unlock)
         return outcome
     }
 
     /** Call only after the code was right, or inside an owner session. */
-    internal suspend fun startForOwner(context: Context, reason: String) {
+    internal suspend fun startForOwner(context: Context, unlock: ParentUnlock?) {
         val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
-        val method = ParentAuditTracker.normalizeMethod(reason)
-        startParentMode(context)
-        ParentAuditTracker.onParentModeStarted(method, nowUtc)
+        val nowElapsed = safeElapsedRealtime()
+        // Ends and records a mode that is over, so that only one that is really still on is continued.
+        val wasOn = isActive(context, nowElapsed)
+        startParentMode(context, nowElapsed)
+        ParentAuditTracker.onParentModeStarted(context, unlock, nowUtc, nowElapsed)
         val dao = AppDatabase.getInstance(context).lockDao()
-        OwnerAuth.recordEvent(dao, "PARENT_MODE_STARTED", "$method · $reason", nowUtc)
-        ParentAuditTracker.evaluateSuspiciousPinTriggers(
-            context = context,
-            dao = dao,
-            actionLabel = "Parent Mode started",
-            unlockMethod = method,
-            nowUtcMs = nowUtc
+        ParentAuditTracker.onGranted(
+            context, dao, ParentAuditTracker.MODE_STARTED, if (wasOn) "Again, for another hour" else "", PARENT_MODE_ACTION, unlock, nowUtc
         )
         GameLockoutCoordinator.releaseAllLocks(context)
         GameLockoutCoordinator.tickEnforcement(context)
@@ -110,9 +108,8 @@ object ParentModeManager {
     /** The parent hands the phone back: everything a code opened ends, also a session from before Parent Mode. */
     suspend fun endNow(context: Context) {
         endParentMode(context)
-        val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
-        ParentAuditTracker.onParentModeEnded(context, AppDatabase.getInstance(context).lockDao(), nowUtc)
         SharedAppSessionManager.endAdultSession(context)
+        ParentAuditTracker.flush(context)
         GameLockoutCoordinator.tickEnforcement(context)
     }
 
@@ -151,8 +148,20 @@ object ParentModeManager {
         nowElapsedMs: Long = safeElapsedRealtime()
     ): Long? = remainingMs(context, nowElapsedMs)?.let { nowUtc + it }
 
+    /** [endedAtElapsedMs]: when it is known better than "now at the latest". The phone may have slept since then. */
     @Synchronized
-    fun endParentMode(context: Context? = null) {
+    fun endParentMode(
+        context: Context? = null, nowElapsedMs: Long = safeElapsedRealtime(), endedAtElapsedMs: Long? = null
+    ) {
+        if (context != null) {
+            val saved = prefs(context)
+            val started = startedAtElapsedMs ?: saved.getLong(KEY_STARTED_ELAPSED, -1L).takeIf { it >= 0L }
+            val screenOff = screenOffSinceElapsedMs ?: saved.getLong(KEY_SCREEN_OFF_ELAPSED, -1L).takeIf { it >= 0L }
+            val ended = listOfNotNull(
+                endedAtElapsedMs ?: nowElapsedMs, started?.plus(MAX_DURATION_MS), screenOff?.plus(SCREEN_OFF_GRACE_MS)
+            ).min()
+            if (started != null) ParentAuditTracker.onParentModeEnded(context, ended)
+        }
         val wasOn = startedAtElapsedMs != null || (context != null && prefs(context).contains(KEY_STARTED_ELAPSED))
         startedAtElapsedMs = null
         screenOffSinceElapsedMs = null
@@ -184,7 +193,7 @@ object ParentModeManager {
         dreaming = isDream
         if (!isActive(context, nowElapsedMs)) return
         if (isKeyguardLocked) {
-            endParentMode(context)
+            endParentMode(context, nowElapsedMs)
         } else if (screenOffSinceElapsedMs == null) {
             screenOffSinceElapsedMs = nowElapsedMs
             context?.let { prefs(it).edit().putLong(KEY_SCREEN_OFF_ELAPSED, nowElapsedMs).apply() }
@@ -200,7 +209,7 @@ object ParentModeManager {
         wasUnlocked: Boolean = false
     ) {
         dreaming = false
-        if (isActive(context, nowElapsedMs) && (isKeyguardLocked || wasUnlocked)) endParentMode(context)
+        if (isActive(context, nowElapsedMs) && (isKeyguardLocked || wasUnlocked)) endParentMode(context, nowElapsedMs)
     }
 
     @Synchronized
@@ -214,7 +223,7 @@ object ParentModeManager {
         val started = startedAtElapsedMs ?: return false
         if (nowElapsedMs - started >= MAX_DURATION_MS || wasOffTooLong(nowElapsedMs)) {
             // Without a context the notification could not be removed, so the next call with one ends the mode.
-            context?.let(::endParentMode)
+            context?.let { endParentMode(it, nowElapsedMs) }
             return false
         }
         return true
@@ -237,7 +246,7 @@ object ParentModeManager {
 
         // A phone lock always ends Parent Mode immediately, even during the 20s screen-off grace.
         if (isKeyguardLocked) {
-            endParentMode(context)
+            endParentMode(context, nowElapsedMs)
             return false
         }
 
@@ -258,12 +267,13 @@ object ParentModeManager {
         if (onlyHome) {
             val idleAt = idleOnHomeSinceElapsedMs ?: nowElapsedMs.also { idleOnHomeSinceElapsedMs = it }
             if (nowElapsedMs - idleAt >= HOME_IDLE_TIMEOUT_MS) {
-                endParentMode(context)
+                endParentMode(context, nowElapsedMs, idleAt + HOME_IDLE_TIMEOUT_MS)
                 return false
             }
         } else {
             idleOnHomeSinceElapsedMs = null
         }
+        context?.let { ParentAuditTracker.onParentModeSeen(it, nowElapsedMs) }
         return true
     }
 
@@ -280,7 +290,11 @@ object ParentModeManager {
             prefs.contains(KEY_SCREEN_OFF_ELAPSED) ||
             mayHaveBeenLocked(context, nowElapsedMs - started)
         ) {
-            endParentMode(context)
+            // Nobody watched while the app was stopped, and after a restart of the phone its clock began again.
+            endParentMode(
+                context, nowElapsedMs,
+                if (prefs.contains(KEY_SCREEN_OFF_ELAPSED)) Long.MAX_VALUE else ParentAuditTracker.parentModeSeenElapsedMs(context) ?: started
+            )
             return
         }
         startedAtElapsedMs = started
@@ -297,7 +311,7 @@ object ParentModeManager {
      * The home app in use. Not every app that could be one: Settings has a hidden home page for the time before the
      * first unlock, and a parent in Settings is not idle.
      */
-    private fun resolveHomePackage(context: Context): Set<String> = runCatching {
+    internal fun resolveHomePackage(context: Context): Set<String> = runCatching {
         val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         setOfNotNull(context.packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName)
     }.getOrDefault(emptySet())

@@ -49,6 +49,7 @@ class IdlePauseDetectorTest {
 
         // With both live signals after 2 minutes, prompts for 10s "Still playing?"
         assertFalse(IdlePauseDetector.isIdlePromptDue(context, 120_999L, game, hasLiveAccessibility = true))
+        IdlePauseDetector.recordMotion(0f, 0f, 9.8f, nowElapsedMs = 120_000L) // The sensor is alive and the phone lies still.
         assertTrue(IdlePauseDetector.isIdlePromptDue(context, 121_000L, game, hasLiveAccessibility = true))
     }
 
@@ -58,22 +59,25 @@ class IdlePauseDetectorTest {
         IdlePauseDetector.setForegroundGame(context, game, nowElapsedMs = 1_000L)
         IdlePauseDetector.recordMotion(0f, 0f, 9.8f, nowElapsedMs = 1_000L)
 
+        IdlePauseDetector.recordMotion(0f, 0f, 9.8f, nowElapsedMs = 120_000L) // The sensor is alive and the phone lies still.
         assertTrue(IdlePauseDetector.isIdlePromptDue(context, 121_000L, game, hasLiveAccessibility = true))
-        IdlePauseDetector.snoozeAfterActiveConfirm(nowElapsedMs = 121_000L)
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 121_000L, game))
+        IdlePauseDetector.snoozeAfterActiveConfirm(game, nowElapsedMs = 121_000L)
+        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, game))
         assertFalse(IdlePauseDetector.isIdlePromptDue(context, 500_000L, game, hasLiveAccessibility = true))
 
         // Once snooze expires and 2m passes, prompt fires again; confirming idle pauses counting
+        val later = 121_000L + IdlePauseDetector.SNOOZE_AFTER_ACTIVE_CONFIRM_MS + IdlePauseDetector.IDLE_THRESHOLD_MS
+        IdlePauseDetector.recordMotion(0f, 0f, 9.8f, nowElapsedMs = later)
         assertTrue(
             IdlePauseDetector.isIdlePromptDue(
                 context,
-                121_000L + IdlePauseDetector.SNOOZE_AFTER_ACTIVE_CONFIRM_MS + IdlePauseDetector.IDLE_THRESHOLD_MS,
+                later,
                 game,
                 hasLiveAccessibility = true
             )
         )
-        IdlePauseDetector.markConfirmedIdle()
-        assertTrue(IdlePauseDetector.isPhoneLeftIdle(context, 1_200_000L, game))
+        IdlePauseDetector.markConfirmedIdle(game)
+        assertTrue(IdlePauseDetector.isPhoneLeftIdle(context, game))
     }
 
     @Test
@@ -87,6 +91,7 @@ class IdlePauseDetectorTest {
         IdlePauseDetector.recordMotion(0.30f, 0f, 9.8f, nowElapsedMs = 1_600L)
         IdlePauseDetector.recordMotion(0.45f, 0f, 9.8f, nowElapsedMs = 1_900L)
 
+        IdlePauseDetector.recordMotion(0.45f, 0f, 9.8f, nowElapsedMs = 121_000L)
         assertFalse(IdlePauseDetector.isIdlePromptDue(context, 121_500L, game, hasLiveAccessibility = true))
         assertTrue(IdlePauseDetector.isIdlePromptDue(context, 121_900L, game, hasLiveAccessibility = true))
     }
@@ -99,6 +104,7 @@ class IdlePauseDetectorTest {
 
         // Background/other app UI event does NOT reset game's idle timer
         IdlePauseDetector.recordUiInteraction("com.other.app", nowElapsedMs = 100_000L)
+        IdlePauseDetector.recordMotion(0f, 0f, 9.8f, nowElapsedMs = 120_000L) // The sensor is alive and the phone lies still.
         assertTrue(IdlePauseDetector.isIdlePromptDue(context, 121_000L, game, hasLiveAccessibility = true))
 
         // Active game's own UI event DOES reset it
@@ -118,7 +124,7 @@ class IdlePauseDetectorTest {
         )
         excluded.forEach { pkg ->
             assertTrue("Expected excluded: $pkg", IdlePauseDetector.isExcludedPackage(pkg))
-            assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 500_000L, pkg))
+            assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, pkg))
         }
     }
 

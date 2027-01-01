@@ -81,6 +81,7 @@ class LockedAppActivity : ComponentActivity() {
     private var isParentEntryState by mutableStateOf(false)
     private var isSharedChooserState by mutableStateOf(false)
     private var isIdleCheckState by mutableStateOf(false)
+    private var isInFront by mutableStateOf(false)
     private var isCallPauseState by mutableStateOf(false)
     private var sharedRemainingMinState by mutableIntStateOf(0)
     private var launchBudgetMinState by mutableIntStateOf(90)
@@ -110,6 +111,7 @@ class LockedAppActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isInFront = true
         BlockerLauncher.onLockScreenVisible(true)
         if (isSelfTest) LockSelfTest.onLockScreenShown()
         if (isLaunchPromptState) GameLaunchPromptManager.onPromptVisible(pkgNameState)
@@ -119,6 +121,9 @@ class LockedAppActivity : ComponentActivity() {
 
     override fun onPause() {
         BlockerLauncher.onLockScreenVisible(false)
+        isInFront = false
+        // The countdown stops with this page. Nobody may have "left" a game that is opened again behind it.
+        if (isIdleCheckState) IdlePauseDetector.clearConfirmedIdle()
         GameLaunchPromptManager.onPromptHidden()
         super.onPause()
     }
@@ -130,6 +135,17 @@ class LockedAppActivity : ComponentActivity() {
             GameLaunchPromptManager.markDeclined(pkgNameState)
             finish()
         }
+        if ((isIdleCheckState || isCallPauseState) && !isChangingConfigurations) finish()
+    }
+
+    private fun canShowCall(): Boolean =
+        checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Back to the page of the phone app, in case ours opened on top of it. Calls of other apps stay in their notification. */
+    private fun showCall() {
+        if (checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            runCatching { getSystemService(android.telecom.TelecomManager::class.java)?.showInCallScreen(false) }
+        }
     }
 
     private fun leaveSplitScreen() {
@@ -137,6 +153,11 @@ class LockedAppActivity : ComponentActivity() {
         when {
             isParentEntryState -> finish()
             isLaunchPromptState -> continueToApp()
+            isIdleCheckState -> {
+                IdlePauseDetector.snoozeAfterActiveConfirm(pkgNameState)
+                finish()
+            }
+            isCallPauseState -> finish()
             else -> goHome()
         }
     }
@@ -193,6 +214,7 @@ class LockedAppActivity : ComponentActivity() {
                 }
                 if (isCallPauseState) {
                     CallPauseScreen(
+                        onShowCall = ::showCall.takeIf { canShowCall() },
                         onCallFinished = ::finish,
                         onGoHome = ::goHome
                     )
@@ -200,12 +222,14 @@ class LockedAppActivity : ComponentActivity() {
                 }
                 if (isIdleCheckState) {
                     IdleCheckScreen(
+                        questionId = intentState?.getLongExtra(EXTRA_QUESTION_ID, 0L) ?: 0L,
+                        isInFront = isInFront,
                         onStillPlaying = {
-                            IdlePauseDetector.snoozeAfterActiveConfirm()
+                            IdlePauseDetector.snoozeAfterActiveConfirm(pkgName)
                             finish()
                         },
                         onConfirmedIdle = {
-                            IdlePauseDetector.markConfirmedIdle()
+                            if (isInFront) IdlePauseDetector.markConfirmedIdle(pkgName)
                         },
                         onResume = {
                             IdlePauseDetector.clearConfirmedIdle()
@@ -597,6 +621,7 @@ class LockedAppActivity : ComponentActivity() {
         fun idleCheckIntent(context: Context, packageName: String): Intent = Intent(context, LockedAppActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_IDLE_CHECK, true)
+            putExtra(EXTRA_QUESTION_ID, android.os.SystemClock.elapsedRealtimeNanos())
             putExtra(EXTRA_PACKAGE_NAME, packageName)
         }
 
@@ -623,6 +648,7 @@ class LockedAppActivity : ComponentActivity() {
         const val EXTRA_BUDGET_MINUTES = "extra_budget_minutes"
         const val EXTRA_SHARED_ZERO_BUDGET = "extra_shared_zero_budget"
         const val EXTRA_IDLE_CHECK = "extra_idle_check"
+        private const val EXTRA_QUESTION_ID = "extra_question_id"
         const val EXTRA_CALL_PAUSE = "extra_call_pause"
     }
 }
@@ -630,7 +656,8 @@ class LockedAppActivity : ComponentActivity() {
 @Composable
 private fun CallPauseScreen(
     onCallFinished: () -> Unit,
-    onGoHome: () -> Unit
+    onGoHome: () -> Unit,
+    onShowCall: (() -> Unit)?
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) {
@@ -663,6 +690,7 @@ private fun CallPauseScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+            onShowCall?.let { Button(onClick = it) { Text("Show Call") } }
             OutlinedButton(onClick = onGoHome) {
                 Text("Go to Home Screen")
             }
@@ -672,22 +700,23 @@ private fun CallPauseScreen(
 
 @Composable
 private fun IdleCheckScreen(
+    questionId: Long,
+    isInFront: Boolean,
     onStillPlaying: () -> Unit,
     onConfirmedIdle: () -> Unit,
     onResume: () -> Unit
 ) {
-    var secondsLeft by remember { mutableIntStateOf(10) }
-    var paused by remember { mutableStateOf(false) }
+    // Each question starts new. A rotation does not.
+    var secondsLeft by rememberSaveable(questionId) { mutableIntStateOf(10) }
+    val paused = secondsLeft <= 0
 
-    LaunchedEffect(paused) {
-        if (!paused) {
-            while (secondsLeft > 0) {
-                delay(1_000L)
-                secondsLeft--
-            }
-            paused = true
-            onConfirmedIdle()
+    LaunchedEffect(questionId, isInFront) {
+        if (!isInFront) return@LaunchedEffect
+        while (secondsLeft > 0) {
+            delay(1_000L)
+            secondsLeft--
         }
+        onConfirmedIdle()
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {

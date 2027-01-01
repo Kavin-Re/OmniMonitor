@@ -31,7 +31,14 @@ object OwnerSession {
     @Volatile
     private var openedAtElapsedMs = 0L
 
-    fun open(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+    @Volatile
+    private var openedWith: ParentUnlock? = null
+
+    /** The code that opened this session, or null when there is none, as right after the first PIN was chosen. */
+    val unlock: ParentUnlock? get() = openedWith.takeIf { isActive() }
+
+    fun open(nowElapsedMs: Long = SystemClock.elapsedRealtime(), unlock: ParentUnlock? = null) {
+        openedWith = unlock
         // A picker that never reported back must not keep this session open after the app is left.
         awaitingPickerResult = false
         openedAtElapsedMs = nowElapsedMs
@@ -49,6 +56,7 @@ object OwnerSession {
 
     fun clear() {
         awaitingPickerResult = false
+        openedWith = null
         _expiresAtElapsedMs.value = 0L
     }
 
@@ -186,20 +194,15 @@ object OwnerAuth {
         dao: LockDao,
         candidate: String,
         nowUtcMs: Long = TrustedTimeClock.now().trustedUtcMs,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+        isReview: Boolean = false
     ): TotpChallengeOutcome {
-        val outcome = TotpVerificationService.verifyWithPinOrTotp(context, dao, candidate, nowUtcMs, nowElapsedMs)
+        val outcome = TotpVerificationService.verifyWithPinOrTotp(
+            context, dao, candidate, nowUtcMs, nowElapsedMs, action = "Console unlocked", isReview = isReview
+        )
         if (outcome.authorized) {
-            OwnerSession.open(nowElapsedMs)
-            val method = ParentAuditTracker.normalizeMethod(outcome.message)
-            recordEvent(dao, "OWNER_SESSION_OPENED", "$method · ${outcome.message}", nowUtcMs, nowElapsedMs)
-            ParentAuditTracker.evaluateSuspiciousPinTriggers(
-                context = context,
-                dao = dao,
-                actionLabel = "Console unlocked",
-                unlockMethod = method,
-                nowUtcMs = nowUtcMs
-            )
+            OwnerSession.open(nowElapsedMs, outcome.unlock)
+            recordEvent(dao, "OWNER_SESSION_OPENED", outcome.method?.label.orEmpty(), nowUtcMs, nowElapsedMs)
         }
         return outcome
     }

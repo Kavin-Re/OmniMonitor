@@ -67,7 +67,8 @@ class GuardManageSpaceActivity : ComponentActivity() {
                                 dao,
                                 code,
                                 TrustedTimeClock.now().trustedUtcMs,
-                                SystemClock.elapsedRealtime()
+                                SystemClock.elapsedRealtime(),
+                                action = "Temporary files cleared"
                             ).also { if (!it.authorized) refusal = it.message }.authorized
                         }
                     }

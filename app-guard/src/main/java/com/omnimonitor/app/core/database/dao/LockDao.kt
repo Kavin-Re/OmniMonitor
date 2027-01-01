@@ -92,6 +92,12 @@ interface LockDao {
     @Query("SELECT * FROM lock_events ORDER BY timestampUtc DESC LIMIT :limit")
     fun observeLockEvents(limit: Int = 100): Flow<List<LockEventEntity>>
 
+    @Query("SELECT * FROM lock_events WHERE eventType IN (:types) ORDER BY timestampUtc DESC, id DESC LIMIT :limit")
+    fun observeLockEventsOfTypes(types: List<String>, limit: Int): Flow<List<LockEventEntity>>
+
+    @Query("UPDATE lock_events SET detail = :detail WHERE id = :id")
+    suspend fun updateLockEventDetail(id: Long, detail: String)
+
     @Query("SELECT * FROM lock_events WHERE timestampUtc BETWEEN :startUtc AND :endUtc ORDER BY timestampUtc DESC")
     suspend fun getLockEventsBetween(startUtc: Long, endUtc: Long): List<LockEventEntity>
 

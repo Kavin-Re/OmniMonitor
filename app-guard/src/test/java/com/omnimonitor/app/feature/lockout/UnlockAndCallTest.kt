@@ -104,7 +104,8 @@ class UnlockAndCallTest {
         assertTrue(ProtectedPackageGuard.shouldYieldForCall(idle, voip, "com.whatsapp"))
         assertTrue(ProtectedPackageGuard.shouldYieldForCall(idle, voip, "com.maker.dialer", defaultDialer = "com.maker.dialer"))
         assertTrue(ProtectedPackageGuard.shouldYieldForCall(TelephonyManager.CALL_STATE_RINGING, 0, "com.example.racer"))
-        assertTrue(ProtectedPackageGuard.shouldYieldForCall(idle, AudioManager.MODE_IN_CALL, "com.example.racer"))
+        assertFalse(ProtectedPackageGuard.shouldYieldForCall(idle, AudioManager.MODE_IN_CALL, "com.example.racer"))
+        assertTrue(ProtectedPackageGuard.shouldYieldForCall(idle, AudioManager.MODE_IN_CALL, "com.google.android.dialer"))
     }
 
     @Test
