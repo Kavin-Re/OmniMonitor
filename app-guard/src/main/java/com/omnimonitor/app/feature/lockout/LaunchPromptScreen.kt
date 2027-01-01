@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -47,6 +48,21 @@ import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
 import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
 import com.omnimonitor.app.ui.theme.OmniMotion
+
+internal const val BROWSE_NORMALLY_LABEL = "Use Browser Normally"
+
+/** For a limited website: the browser itself is not limited, so there is a way on that is not the home screen. */
+@Composable
+internal fun UseBrowserNormallyButton(onClick: () -> Unit, isMain: Boolean) {
+    val label: @Composable () -> Unit = {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(BROWSE_NORMALLY_LABEL)
+            Text("Opens a new tab. No game time is used.", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+    if (isMain) Button(onClick = onClick, modifier = Modifier.fillMaxWidth()) { label() }
+    else OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) { label() }
+}
 
 /** What is left of the daily limit, as the launch dialog says it. */
 internal data class TimeLeft(val remainingMin: Int, val budgetMin: Int) {
@@ -75,6 +91,7 @@ internal fun LaunchPromptScreen(
     onPlay: () -> Unit,
     breakAfterMin: Int = 0,
     breakMin: Int = 0,
+    onBrowseNormally: (() -> Unit)? = null,
     parentEntry: @Composable () -> Unit = {}
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -116,6 +133,7 @@ internal fun LaunchPromptScreen(
             GroupedSection(modifier = Modifier.widthIn(max = 480.dp)) {
                 // Two equal choices. A dialog that pushes one of them invites the other.
                 OutlinedButton(onClick = onPlay, modifier = Modifier.fillMaxWidth()) { Text("Play (${timeLeft.short} left)") }
+                onBrowseNormally?.let { UseBrowserNormallyButton(it, isMain = false) }
                 OutlinedButton(onClick = onNotNow, modifier = Modifier.fillMaxWidth()) { Text("Not Now") }
                 parentEntry()
             }

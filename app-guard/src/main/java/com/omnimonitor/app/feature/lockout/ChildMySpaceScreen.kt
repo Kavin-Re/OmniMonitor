@@ -1,9 +1,13 @@
 package com.omnimonitor.app.feature.lockout
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.omnimonitor.app.ui.components.SwitchRow
 import android.content.Context
-import android.os.SystemClock
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -76,7 +80,7 @@ import kotlinx.coroutines.withContext
 /**
  * Calm 3-tab "My Space" shell shown ONLY inside OmniMonitor when Child Mode is active.
  * Keeps the phone itself 100% normal; hides all admin/surveillance chrome and jargon.
- * Quietly opens a Parent TOTP door on long-press of the "My Space" title or footer version.
+ * The line at the bottom, or a long press on the title, leads a parent into the console.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -155,10 +159,25 @@ fun ChildMySpaceScreen(
     var parentTotpInput by remember { mutableStateOf("") }
     var parentDoorError by remember { mutableStateOf<String?>(null) }
 
+    // A code that was typed and left behind must not wait here for the next person.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { parentTotpInput = "" }
+    fun unlockParent() {
+        val entered = parentTotpInput
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) { OwnerAuth.unlock(context, dao, entered) }
+            parentTotpInput = ""
+            parentDoorError = outcome.message.takeIf { !outcome.authorized }
+            if (outcome.authorized) {
+                showParentDoor = false
+                onParentUnlocked()
+            }
+        }
+    }
+
     if (showChildScanner) {
         QrScannerDialog(
-            title = "Scan Primary Phone QR",
-            hint = "Scan your Primary Phone's pairing QR or +15m pass QR.",
+            title = "Scan the Parent's QR Code",
+            hint = "Scan the code on the parent's phone to connect, or to get extra time.",
             onScanned = { raw ->
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
@@ -187,19 +206,13 @@ fun ChildMySpaceScreen(
                 parentTotpInput = ""
                 parentDoorError = null
             },
-            title = { Text("Primary Phone Access") },
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            title = { Text("For Parents") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Enter the 6-digit Primary Phone TOTP code to open full controls.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = parentTotpInput,
-                        onValueChange = { parentTotpInput = it },
-                        label = { Text("6-digit TOTP or Recovery Code") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OwnerCodeField(
+                        parentTotpInput, { parentTotpInput = it }, PARENT_DOOR_INPUT_TAG, onDone = ::unlockParent,
+                        label = "PIN or code from the parent's phone"
                     )
                     if (parentDoorError != null) {
                         Text(parentDoorError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -217,26 +230,12 @@ fun ChildMySpaceScreen(
                                 onParentUnlocked()
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("Reset to Just Me (No PIN/TOTP Configured)") }
+                        ) { Text("Use Without a Parent (No PIN Is Set)") }
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    scope.launch {
-                        val outcome = withContext(Dispatchers.IO) {
-                            OwnerAuth.unlock(context, dao, parentTotpInput)
-                        }
-                        if (outcome.authorized) {
-                            showParentDoor = false
-                            parentTotpInput = ""
-                            parentDoorError = null
-                            onParentUnlocked()
-                        } else {
-                            parentDoorError = outcome.message
-                        }
-                    }
-                }) { Text("Unlock") }
+                Button(enabled = parentTotpInput.isNotBlank(), onClick = ::unlockParent) { Text("Open Console") }
             },
             dismissButton = {
                 TextButton(onClick = { showParentDoor = false }) { Text("Cancel") }
@@ -282,7 +281,7 @@ fun ChildMySpaceScreen(
                         .fillMaxWidth()
                         .combinedClickable(
                             onClick = {},
-                            onLongClickLabel = "Open Primary Phone access",
+                            onLongClickLabel = "Open the parent console",
                             onLongClick = { showParentDoor = true }
                         )
                 ) {
@@ -758,9 +757,9 @@ fun ChildMySpaceScreen(
                                     restrictedLabels,
                                     TrustedTimeClock.now().trustedUtcMs
                                 ).toTokenString()
-                            }) { Text("Share Restricted Apps QR") }
+                            }) { Text("Show List as QR Code") }
                             Text(
-                                "Next to other children's phones, the Primary Phone lists this one as " +
+                                "Next to other children's phones, the parent's phone lists this one as " +
                                     "${ChildPhone.labelOf(remember { ParentCommandEngine.getDeviceTag(context) })}.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -768,7 +767,7 @@ fun ChildMySpaceScreen(
                             if (statusQrToken != null) {
                                 QrCodeCard(
                                     payload = statusQrToken!!,
-                                    label = "Primary Phone scans to see restricted apps",
+                                    label = "The parent's phone scans this",
                                     sizeDp = 150.dp
                                 )
                             }
@@ -860,7 +859,7 @@ fun ChildMySpaceScreen(
                                     onClick = { showChildScanner = true },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Scan Pass QR")
+                                    Text("Scan QR Code")
                                 }
                             }
                             if (todayCycleKey.isNotEmpty()) {
@@ -895,7 +894,7 @@ fun ChildMySpaceScreen(
                                 ) { Text("Share Link via WhatsApp / SMS") }
                                 QrCodeCard(
                                     payload = askQrPayload!!,
-                                    label = "Primary Phone scans to respond (+${askMinutes}m)",
+                                    label = "The parent's phone scans this to answer",
                                     sizeDp = 160.dp
                                 )
                             }
@@ -951,18 +950,7 @@ fun ChildMySpaceScreen(
 
             item {
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "OmniGuard • Calm Space",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(
-                            onClick = {},
-                            onLongClickLabel = "Open Primary Phone access",
-                            onLongClick = { showParentDoor = true }
-                        )
-                )
+                TextButton(onClick = { showParentDoor = true }, modifier = Modifier.fillMaxWidth()) { Text(PARENT_DOOR_LABEL) }
             }
         }
     }

@@ -142,7 +142,7 @@ class PairingSecretAndPinTest {
 
         lockOut()
         ParentCommandEngine.clearLocalParentPin(context)
-        assertEquals("No Quick PIN configured", ParentCommandEngine.verifyLocalParentPinWithGuard(context, "2222", 1_000L, 5_000L).message)
+        assertEquals("No PIN is set", ParentCommandEngine.verifyLocalParentPinWithGuard(context, "2222", 1_000L, 5_000L).message)
     }
 
     @Test

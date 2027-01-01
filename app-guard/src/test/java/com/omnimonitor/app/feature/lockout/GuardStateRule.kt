@@ -53,6 +53,8 @@ class GuardStateRule : ExternalResource() {
         UrlBarGamingWatcher.interactiveWindowPackages = emptySet()
         UrlBarGamingWatcher.pictureInPicturePackages = emptySet()
         clearFlow(UrlBarGamingWatcher, "_lastMatch")
+        setStatic(UrlBarGamingWatcher, "heldBack", null)
+        setStatic(UrlBarGamingWatcher, "leavingUntilElapsedMs", 0L)
         setStatic(TrustedTimeClock, "appContext", null)
         clearFileProviderPaths()
         setStatic(TrustedTimeClock, "behindWallClock", false)

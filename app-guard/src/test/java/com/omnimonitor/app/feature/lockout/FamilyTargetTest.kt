@@ -319,7 +319,7 @@ class FamilyTargetTest {
     fun theParentReadsTheReasonAndOldAppsStillWork() {
         report(anna, "PASS", until = now + 15 * 60_000L)
         val clock = GuardStatusResolver.formatUntilClock(now + 15 * 60_000L)
-        assertEquals("20m / 60m used • Pass active until $clock", ChildReports.all(context).single().summary)
+        assertEquals("20m / 60m used • Quick Pass until $clock", ChildReports.all(context).single().summary)
         oldReport(ben)
         assertEquals("20m / 60m used • Active", ChildReports.all(context).single { it.tag == ben }.summary)
         report(anna, "SOMETHING_NEW", at = now + 1_000L)

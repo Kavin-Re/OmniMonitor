@@ -31,6 +31,8 @@ data class ProtectionGap(val fromUtc: Long, val toUtc: Long, val webFilterOnly: 
 object ProtectionHeartbeat {
     private const val PREFS = "omni_heartbeat"
     private const val GAP_MS = 5 * 60_000L
+    /** So long after an update the restart belongs to the update. Android then may start the app only when it is opened. */
+    private const val UPDATE_GRACE_MS = 30 * 60_000L
     private const val SAVE_EVERY_MS = 30_000L
 
     @Volatile private var lastTickUptime = 0L
@@ -46,7 +48,8 @@ object ProtectionHeartbeat {
         nowUtc: Long = System.currentTimeMillis(),
         uptimeMs: Long = SystemClock.uptimeMillis(),
         elapsedMs: Long = SystemClock.elapsedRealtime(),
-        bootCount: Int = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
+        bootCount: Int = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0),
+        updatedUtc: Long = lastUpdateUtc(context)
     ): ProtectionGap? {
         lastTickUptime = uptimeMs
         if (uptimeMs - savedUptime in 0 until SAVE_EVERY_MS) return null
@@ -58,8 +61,16 @@ object ProtectionHeartbeat {
         prefs.edit().putLong("utc", nowUtc).putLong("uptime", uptimeMs).putInt("boot", bootCount).apply()
         if (previousUtc == 0L || awakeWithoutTick < GAP_MS) return null
         val from = if (sameBoot) previousUtc else maxOf(previousUtc, nowUtc - elapsedMs)
+        if (updatedUtc in previousUtc..nowUtc && nowUtc - updatedUtc <= UPDATE_GRACE_MS) {
+            // Installing an update always stops the app. Only a time without protection before that is worth a warning.
+            val awakeBeforeUpdate = awakeWithoutTick - (nowUtc - updatedUtc)
+            return if (awakeBeforeUpdate >= GAP_MS && from < updatedUtc) ProtectionGap(from, updatedUtc) else null
+        }
         return if (from < nowUtc) ProtectionGap(from, nowUtc) else null
     }
+
+    private fun lastUpdateUtc(context: Context): Long =
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime }.getOrDefault(0L)
 
     /** Writes the gap down, shows it here and queues it for the parent's phone. */
     suspend fun report(context: Context, gap: ProtectionGap) {

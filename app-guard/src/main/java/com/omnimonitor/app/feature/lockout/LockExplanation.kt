@@ -11,7 +11,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /** Why a rule locks an app now. [untilUtc] is null when only a change to the rule ends it. */
-data class LockExplanation(val ruleName: String, val cause: String, val untilUtc: Long?) {
+data class LockExplanation(
+    val ruleName: String,
+    val cause: String,
+    val untilUtc: Long?,
+    /** False while something else than the used-up time keeps the app closed, such as Night Quiet. */
+    val opensWithExtraTime: Boolean = false
+) {
     fun opensAgain(nowUtc: Long, zone: ZoneId = ZoneId.systemDefault()): String {
         if (untilUtc == null) return "A parent can open it again."
         val now = Instant.ofEpochMilli(nowUtc).atZone(zone).toLocalDate()
@@ -49,20 +55,21 @@ data class LockExplanation(val ruleName: String, val cause: String, val untilUtc
             nowUtc: Long
         ): LockExplanation? {
             val causes = buildList {
-                allowance.lockNowUntilUtc?.let { add(LockExplanation(rule.name, "Paused by a parent", it)) }
+                allowance.lockNowUntilUtc?.let { add(LockExplanation(rule.displayName, "Paused by a parent", it)) }
                 for (timer in timers.filter { it.expiresAtUtc > nowUtc }) {
                     when (timer.timerType) {
-                        "STUDY_SPRINT" -> add(LockExplanation(rule.name, "Study time", timer.expiresAtUtc))
-                        "COOLDOWN" -> add(LockExplanation(rule.name, "Time for a short break", timer.expiresAtUtc))
+                        "STUDY_SPRINT" -> add(LockExplanation(rule.displayName, "Study time", timer.expiresAtUtc))
+                        "COOLDOWN" -> add(LockExplanation(rule.displayName, "Time for a short break", timer.expiresAtUtc))
                     }
                 }
                 for (window in schedules.filter { ScheduleAndBurstEngine.isWithinSchedule(it, nowUtc) }) {
-                    add(LockExplanation(rule.name, window.name, endOf(window, nowUtc)))
+                    add(LockExplanation(rule.displayName, window.name, endOf(window, nowUtc)))
                 }
+                val onlyTimeIsMissing = isEmpty()
                 if (usedMs >= allowance.effectiveBudgetMs) {
                     val minutes = allowance.effectiveBudgetMs / 60_000L
                     val cause = if (minutes == 0L) "No play time is planned" else if (minutes == 1L) "Today's 1 minute is used up" else "Today's $minutes minutes are used up"
-                    add(LockExplanation(rule.name, cause, WeekendPool.nextPlayUtcMs(rule, nowUtc, allowance.holidayGraceMinutes)))
+                    add(LockExplanation(rule.displayName, cause, WeekendPool.nextPlayUtcMs(rule, nowUtc, allowance.holidayGraceMinutes), onlyTimeIsMissing))
                 }
             }
             return causes.maxByOrNull { it.untilUtc ?: Long.MAX_VALUE }

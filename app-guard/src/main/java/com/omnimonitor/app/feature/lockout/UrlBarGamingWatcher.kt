@@ -101,6 +101,7 @@ object UrlBarGamingWatcher {
         val matched = GamingDomainPack.matchesGamingDomain(text.toString(), customDomains)
             ?: SharedAppSessionManager.matchesSharedWebDomain(text.toString())
         if (matched == null) {
+            if (heldBack?.browserPackage == browserPackage && WebAddress.leadingAddress(text) != null) heldBack = null
             val prev = _lastMatch.value
             if (prev?.browserPackage == browserPackage) {
                 val looksLikeNavigatedUrl = WebAddress.leadingAddress(text) != null
@@ -117,13 +118,44 @@ object UrlBarGamingWatcher {
             observedAtUtc = System.currentTimeMillis(),
             observedAtElapsedMs = elapsedMs
         ).also {
-            _lastMatch.value = it
+            if (elapsedMs < leavingUntilElapsedMs && browserPackage == leavingBrowser) heldBack = it else _lastMatch.value = it
             BlockedPage.remember(browserPackage, text, elapsedMs)
         }
     }
 
+    /** How long the old page may still be on screen after "Use Browser Normally", before the new tab covers it. */
+    internal const val LEAVE_SETTLE_MS = 2_000L
+
+    @Volatile
+    private var leavingBrowser: String? = null
+
+    @Volatile
+    private var leavingUntilElapsedMs = 0L
+
+    /** The limited page was seen again while it was being left. It counts as open if nothing else came instead. */
+    @Volatile
+    private var heldBack: UrlMatchObservation? = null
+
+    /** The limited page that is open now. */
+    fun openPage(nowElapsedMs: Long = UrlMatchObservation.safeElapsedRealtime()): UrlMatchObservation? {
+        val held = heldBack
+        if (held != null && nowElapsedMs >= leavingUntilElapsedMs) {
+            heldBack = null
+            _lastMatch.value = held
+        }
+        return _lastMatch.value
+    }
+
+    /** The user chose a normal tab instead of the limited page. Otherwise its last moments on screen would lock again. */
+    fun onPageLeft(browserPackage: String, nowElapsedMs: Long = UrlMatchObservation.safeElapsedRealtime()) {
+        onAddressCleared(browserPackage)
+        leavingBrowser = browserPackage
+        leavingUntilElapsedMs = nowElapsedMs + LEAVE_SETTLE_MS
+    }
+
     /** The browser shows an empty address bar, so the page seen before is gone. */
     fun onAddressCleared(browserPackage: String) {
+        if (heldBack?.browserPackage == browserPackage) heldBack = null
         if (_lastMatch.value?.browserPackage == browserPackage) _lastMatch.value = null
     }
 
@@ -154,6 +186,8 @@ object UrlBarGamingWatcher {
         _isRunning.value = false
         interactiveWindowPackages = emptySet()
         pictureInPicturePackages = emptySet()
+        heldBack = null
+        leavingUntilElapsedMs = 0L
         _lastMatch.value = null
     }
 
@@ -201,6 +235,26 @@ object BlockedPage {
     internal fun remember(browser: String, text: CharSequence, nowElapsedMs: Long) {
         last = WebAddress.leadingAddress(text)?.let { Page(browser, it, nowElapsedMs) }
     }
+
+    /** The browser that showed the page of [lockedPackage], such as "webgame:poki.com". */
+    fun browserOf(lockedPackage: String, nowElapsedMs: Long = UrlMatchObservation.safeElapsedRealtime()): String? {
+        val domain = lockedPackage.removePrefix("webgame:")
+        UrlBarGamingWatcher.lastMatch.value?.let { if (it.matchedDomain == domain) return it.browserPackage }
+        return last?.takeIf {
+            nowElapsedMs - it.atElapsedMs in 0..KEEP_MS && (
+                GamingDomainPack.matchesGamingDomain(it.address) == domain ||
+                    SharedAppSessionManager.matchesSharedWebDomain(it.address) == domain
+                )
+        }?.browser
+    }
+
+    /** A new tab in [browser], or in the phone's main browser when it is not known. */
+    fun normalTabIntent(browser: String?): android.content.Intent =
+        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/"))
+            .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+            .setPackage(browser)
+            .putExtra(android.provider.Browser.EXTRA_CREATE_NEW_TAB, true)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
 
     /** Null when the lock was not for this page, or when it is too long ago to still be wanted. */
     fun reopenIntent(

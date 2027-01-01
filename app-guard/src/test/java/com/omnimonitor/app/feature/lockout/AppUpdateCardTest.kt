@@ -66,7 +66,7 @@ class AppUpdateCardTest {
 
     private fun enterPin() {
         compose.waitUntil(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("4829")
+        compose.typeCode(OWNER_GATE_INPUT_TAG, "4829")
         compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
     }
 
@@ -82,7 +82,7 @@ class AppUpdateCardTest {
         assertTrue(active())
         showCard()
         waitFor("Not checked yet")
-        assertTrue(shows("${BuildConfig.VERSION_NAME} (version code ${BuildConfig.VERSION_CODE})"))
+        assertTrue(shows("${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"))
         assertFalse(shows("Download & Install"))
         compose.onNode(isToggleable()).performScrollTo().performClick()
         compose.waitUntil(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }

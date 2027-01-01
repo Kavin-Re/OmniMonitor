@@ -40,6 +40,7 @@ import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
+import com.omnimonitor.app.feature.lockout.ChildHomeScreen
 import com.omnimonitor.app.feature.lockout.ChildModePolicy
 import com.omnimonitor.app.feature.lockout.ChildMySpaceScreen
 import com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer
@@ -53,6 +54,7 @@ import com.omnimonitor.app.feature.lockout.SharedAppSessionManager
 import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.omnimonitor.app.feature.lockout.OwnerAuth
 import com.omnimonitor.app.feature.lockout.OwnerSession
 import com.omnimonitor.app.feature.lockout.OwnerWindow
 import com.omnimonitor.app.feature.lockout.SelfProtection
@@ -61,6 +63,7 @@ import com.omnimonitor.app.feature.lockout.rememberOwnerSessionSeconds
 import com.omnimonitor.app.ui.theme.OmniMonitorTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class GuardMainActivity : ComponentActivity() {
     private var deepLinkStatus by mutableStateOf<String?>(null)
@@ -109,12 +112,14 @@ class GuardMainActivity : ComponentActivity() {
                     var usageAccessGranted by remember {
                         mutableStateOf(PermissionChecker.hasUsageStatsPermission(this@GuardMainActivity))
                     }
+                    var resumes by remember { mutableIntStateOf(0) }
                     val lifecycleOwner = LocalLifecycleOwner.current
                     DisposableEffect(lifecycleOwner) {
                         val obs = LifecycleEventObserver { _, event ->
                             if (event == Lifecycle.Event.ON_RESUME) {
                                 usageAccessGranted = PermissionChecker.hasUsageStatsPermission(this@GuardMainActivity)
                                 policyRestricted = readPolicyRestricted()
+                                resumes++
                             }
                         }
                         lifecycleOwner.lifecycle.addObserver(obs)
@@ -133,6 +138,19 @@ class GuardMainActivity : ComponentActivity() {
                     LaunchedEffect(navigationRequestState) {
                         if (openUsageState && !GuardBackup.isWaitingForPin(this@GuardMainActivity)) showSharedSetup = false
                     }
+                    // Null until it is known. Nothing is shown meanwhile, so the console never flashes in front of a child.
+                    var hasCredential by remember {
+                        mutableStateOf(true.takeIf { ParentCommandEngine.hasLocalParentPin(this@GuardMainActivity) })
+                    }
+                    LaunchedEffect(ownerUnlocked, resumes) {
+                        hasCredential = withContext(Dispatchers.IO) {
+                            OwnerAuth.isCredentialConfigured(
+                                applicationContext, AppDatabase.getInstance(applicationContext).lockDao()
+                            )
+                        }
+                    }
+                    val waitsForPin = showSharedSetup && GuardBackup.isWaitingForPin(this@GuardMainActivity)
+                    val showsChildHome = BuildConfig.SHARED_PHONE_ONLY && !ownerUnlocked && !waitsForPin
                     Column(modifier = Modifier.fillMaxSize()) {
                         deepLinkStatus?.let { msg ->
                             Card(
@@ -166,6 +184,13 @@ class GuardMainActivity : ComponentActivity() {
                             openUsage = openUsageState,
                             navigationRequest = navigationRequestState
                         )
+                    } else if (showsChildHome && hasCredential != false) {
+                        // A code opens the session, and with it the console on the Overview or where a link pointed to.
+                        if (hasCredential == true) {
+                            // The first setup is over. What is left of it waits in the console.
+                            LaunchedEffect(Unit) { showSharedSetup = false }
+                            ChildHomeScreen(openUsage = openUsageState, navigationRequest = navigationRequestState)
+                        }
                     } else if (showSharedSetup) {
                         FirstRunSetupScreen(
                             ownerUnlocked = ownerUnlocked,
@@ -177,7 +202,8 @@ class GuardMainActivity : ComponentActivity() {
                         LockoutRoute(
                             usageAccessGranted = usageAccessGranted,
                             initialTabIndex = initialTabIndexState,
-                            openUsage = openUsageState,
+                            // The child's page showed it already, and whoever unlocks wants the console.
+                            openUsage = openUsageState && hasCredential != true,
                             navigationRequest = navigationRequestState
                         )
                     }
@@ -198,6 +224,13 @@ class GuardMainActivity : ComponentActivity() {
         super.onResume()
         // Coming back means that the owner is done with the system pages.
         OwnerWindow.close()
+        // Back from a settings page that the setup opened. From here on leaving the app locks it again.
+        OwnerSession.onPickerResult()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        OwnerSession.onTouched()
     }
 
     override fun onStop() {

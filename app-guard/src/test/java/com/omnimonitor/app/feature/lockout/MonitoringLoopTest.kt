@@ -95,8 +95,8 @@ class MonitoringLoopTest {
         assertEquals(GameLockoutCoordinator.FAST_TICK_MS, GameLockoutCoordinator.nextTickDelayMs(context, wokenByWindows = false))
     }
 
-    private fun beat(utc: Long, uptime: Long, elapsed: Long = uptime, boot: Int = 1) =
-        ProtectionHeartbeat.beat(context, utc, uptime, elapsed, boot)
+    private fun beat(utc: Long, uptime: Long, elapsed: Long = uptime, boot: Int = 1, updated: Long = 0L) =
+        ProtectionHeartbeat.beat(context, utc, uptime, elapsed, boot, updated)
 
     @Test
     fun aKilledMonitorIsReportedButASleepingPhoneIsNot() {
@@ -105,6 +105,26 @@ class MonitoringLoopTest {
         assertNull(beat(t0 + 120 * minute, 2 * minute, elapsed = 121 * minute))
         val gap = beat(t0 + 140 * minute, 20 * minute, elapsed = 141 * minute)
         assertEquals(ProtectionGap(t0 + 120 * minute, t0 + 140 * minute), gap)
+    }
+
+    @Test
+    fun anAppUpdateIsNoReasonForAWarning() {
+        beat(t0, 1 * minute)
+        // Installed after one minute. The app runs again nine minutes later, when somebody opens it.
+        assertNull(beat(t0 + 10 * minute, 11 * minute, updated = t0 + 1 * minute))
+        // The same update does not excuse a later gap.
+        assertNotNull(beat(t0 + 30 * minute, 31 * minute, updated = t0 + 1 * minute))
+    }
+
+    @Test
+    fun aGapBeforeTheUpdateStillCounts_andALongOneAfterItToo() {
+        beat(t0, 1 * minute)
+        assertEquals(
+            ProtectionGap(t0, t0 + 40 * minute), beat(t0 + 42 * minute, 43 * minute, updated = t0 + 40 * minute)
+        )
+        assertEquals(
+            ProtectionGap(t0 + 42 * minute, t0 + 142 * minute), beat(t0 + 142 * minute, 143 * minute, updated = t0 + 43 * minute)
+        )
     }
 
     @Test

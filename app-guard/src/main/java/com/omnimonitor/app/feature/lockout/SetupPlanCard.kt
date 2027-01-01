@@ -17,8 +17,10 @@ import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.resilience.OemCompatibilityRegistry
 import com.omnimonitor.app.ui.components.GroupedSection
 
+internal fun setupTitle(plan: SetupPlan): String =
+    if (plan.next == null) "Websites cannot be watched" else "Setup • ${plan.position} of ${plan.steps.size}"
+
 /** The one card that leads through the setup. It shows one step at a time and goes away when nothing is left. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SetupPlanCard(
     plan: SetupPlan,
@@ -30,27 +32,32 @@ fun SetupPlanCard(
     modifier: Modifier = Modifier
 ) {
     if (!plan.isVisible) return
+    GroupedSection(title = setupTitle(plan), modifier = modifier) { SetupPlanContent(plan, busy, problem, onStep, onDone) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SetupPlanContent(
+    plan: SetupPlan, busy: Boolean, problem: String?, onStep: (SetupStep) -> Unit, onDone: (SetupStep) -> Unit
+) {
     var showsAll by remember { mutableStateOf(false) }
-    val step = plan.next
-    GroupedSection(title = if (step == null) "Website watching is off" else "Setup • ${plan.position} of ${plan.steps.size}", modifier = modifier) {
-        if (step != null) {
-            Text(step.title, style = MaterialTheme.typography.titleSmall)
-            val why = if (step == SetupStep.MAKER) OemCompatibilityRegistry.evaluate().recommendedAction else step.why
-            Text(why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (step == SetupStep.PROOF && problem != null) {
-                Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !busy, onClick = { onStep(step) }) { Text(if (busy) "Testing…" else step.button) }
-                // Android does not tell whether the maker's own page was changed.
-                if (step == SetupStep.MAKER) TextButton(onClick = { onDone(step) }) { Text("I Did This") }
-                if (step == SetupStep.PROOF) TextButton(enabled = !busy, onClick = { onDone(step) }) { Text("Skip") }
-                if (plan.open.size > 1) {
-                    TextButton(onClick = { showsAll = !showsAll }) { Text(if (showsAll) "Hide the rest" else "What is left") }
-                }
-            }
-            if (showsAll) plan.open.drop(1).forEach { Text("• ${it.title}", style = MaterialTheme.typography.bodySmall) }
+    plan.next?.let { step ->
+        Text(step.title, style = MaterialTheme.typography.titleSmall)
+        val why = if (step == SetupStep.MAKER) OemCompatibilityRegistry.evaluate().recommendedAction else step.why
+        Text(why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (step == SetupStep.PROOF && problem != null) {
+            Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        plan.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = !busy, onClick = { onStep(step) }) { Text(if (busy) "Testing…" else step.button) }
+            // Android does not tell whether the maker's own page was changed.
+            if (step == SetupStep.MAKER) TextButton(onClick = { onDone(step) }) { Text("I Did This") }
+            if (step == SetupStep.PROOF) TextButton(enabled = !busy, onClick = { onDone(step) }) { Text("Skip") }
+            if (plan.open.size > 1) {
+                TextButton(onClick = { showsAll = !showsAll }) { Text(if (showsAll) "Hide the Rest" else "What Is Left") }
+            }
+        }
+        if (showsAll) plan.open.drop(1).forEach { Text("• ${it.title}", style = MaterialTheme.typography.bodySmall) }
     }
+    plan.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }

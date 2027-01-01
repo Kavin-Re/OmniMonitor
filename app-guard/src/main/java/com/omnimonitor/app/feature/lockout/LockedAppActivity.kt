@@ -3,16 +3,13 @@ package com.omnimonitor.app.feature.lockout
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,20 +22,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,23 +46,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.password
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
+import com.omnimonitor.app.core.datastore.OmniThemeMode
 import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.qr.QrScannerDialog
 import com.omnimonitor.app.ui.components.GroupedSection
@@ -179,10 +165,17 @@ class LockedAppActivity : ComponentActivity() {
             val isSharedChooser = isSharedChooserState
             val sharedRemainingMin = sharedRemainingMinState
             val sharedZeroBudget = sharedZeroBudgetState
+            val isNight = remember(intentState) {
+                ScheduleAndBurstEngine.isWithinSchedule(
+                    GameLockoutCoordinator.sleepSchedule, TrustedTimeClock.now(context = applicationContext).trustedUtcMs
+                )
+            }
             val prefs = remember { DataPlanPreferences(applicationContext) }
             val planSettings by prefs.settings.collectAsState(initial = DataPlanSettings())
             OmniMonitorTheme(
-                themeMode = planSettings.themeMode,
+                // A bright page at night wakes up. The light theme waits until the morning here.
+                themeMode = if (isNight && planSettings.themeMode != OmniThemeMode.AMOLED_DARK) OmniThemeMode.CHARCOAL_DARK
+                else planSettings.themeMode,
                 useDynamicColor = planSettings.useDynamicColor
             ) {
                 if (isSelfTest) {
@@ -198,15 +191,10 @@ class LockedAppActivity : ComponentActivity() {
                     return@OmniMonitorTheme
                 }
                 val scope = rememberCoroutineScope()
-                var checking by remember { mutableStateOf(false) }
-                var totpCode by remember { mutableStateOf("") }
-                var useRecoveryText by remember { mutableStateOf(false) }
                 var feedback by remember { mutableStateOf<String?>(null) }
                 var showPassScanner by remember { mutableStateOf(false) }
                 var askQrToken by remember { mutableStateOf<String?>(null) }
                 var askMinutes by remember { mutableIntStateOf(15) }
-                // The parent may leave with Home, the power button or for a call. The code must not wait for the next person.
-                LifecycleEventEffect(Lifecycle.Event.ON_STOP) { totpCode = "" }
                 val offersParentMode = remember { ParentModeManager.isOffered(applicationContext) }
                 var countdownSec by rememberSaveable(intentState) { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
                 val sem = LocalOmniSemanticColors.current
@@ -237,6 +225,7 @@ class LockedAppActivity : ComponentActivity() {
                     }
                 }
 
+                val browseNormally: (() -> Unit)? = if (pkgName.startsWith("webgame:")) ::useBrowserNormally else null
                 if (isLaunchPromptState) {
                     LaunchPromptScreen(
                         appLabel = appLabel,
@@ -246,6 +235,7 @@ class LockedAppActivity : ComponentActivity() {
                         onPlay = ::continueToApp,
                         breakAfterMin = intentState?.getIntExtra(EXTRA_BREAK_AFTER_MINUTES, 0) ?: 0,
                         breakMin = intentState?.getIntExtra(EXTRA_BREAK_MINUTES, 0) ?: 0,
+                        onBrowseNormally = browseNormally,
                         parentEntry = { if (offersParentMode) ParentModeEntry(onStarted = ::continueToApp) }
                     )
                     return@OmniMonitorTheme
@@ -320,7 +310,7 @@ class LockedAppActivity : ComponentActivity() {
                                 .then(if (isMindfulPause) Modifier.scale(breathScale) else Modifier)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isMindfulPause) sem.infoContainer else sem.warningContainer
+                                    sem.infoContainer
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -345,14 +335,13 @@ class LockedAppActivity : ComponentActivity() {
                         StatusPill(
                             text = when {
                                 openAgain -> "Ready"
-                                isSharedChooser -> "Shared App"
+                                isSharedChooser && !sharedZeroBudget -> "Before You Start"
                                 isMindfulPause -> "Mindful Pause"
-                                else -> "Saved for Later"
+                                else -> "See You Later"
                             },
                             tone = when {
                                 openAgain -> StatusTone.GOOD
-                                isMindfulPause || isSharedChooser -> StatusTone.INFO
-                                else -> StatusTone.WARNING
+                                else -> StatusTone.INFO
                             }
                         )
                         Spacer(Modifier.height(10.dp))
@@ -391,16 +380,20 @@ class LockedAppActivity : ComponentActivity() {
                         explanation?.let { (lock, opensAgain) ->
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "Rule: ${lock.ruleName}\n${lock.cause}. $opensAgain",
+                                text = listOfNotNull(
+                                    // Only a rule with a name of its own says more than the sentence below.
+                                    "Rule: ${lock.ruleName}".takeIf { ruleId != GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID },
+                                    "${lock.cause}. $opensAgain"
+                                ).joinToString("\n"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = if (ParentCommandEngine.getPairedSecretBase32(applicationContext) != null) {
-                                    "You can ask for more time or go Home."
+                                    "Your progress is fine. You can ask for more time."
                                 } else {
-                                    "You can ask a parent or go Home."
+                                    "You can ask a parent for more time."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -408,8 +401,10 @@ class LockedAppActivity : ComponentActivity() {
                             )
                         }
 
+                        val extraTimeBlockedBy = explanation?.first?.takeIf { !it.opensWithExtraTime }
+                            ?.let { "Extra minutes alone would not open it now: ${it.cause}." }
                         Spacer(Modifier.height(22.dp))
-                        GroupedSection {
+                        GroupedSection(modifier = Modifier.widthIn(max = 480.dp)) {
                             if (openAgain) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -427,7 +422,9 @@ class LockedAppActivity : ComponentActivity() {
                                     offersParentMode = offersParentMode,
                                     onDone = ::finish,
                                     onLeave = ::goHome,
-                                    onScanPass = { showPassScanner = true }
+                                    onScanPass = { showPassScanner = true },
+                                    onBrowseNormally = browseNormally,
+                                    extraTimeBlockedBy = extraTimeBlockedBy
                                 )
                             } else if (isMindfulPause) {
                                 Row(
@@ -448,138 +445,13 @@ class LockedAppActivity : ComponentActivity() {
                                         Text(if (countdownSec > 0) "Open in ${countdownSec}s" else "Open")
                                     }
                                 }
+                                browseNormally?.let { UseBrowserNormallyButton(it, isMain = false) }
                             } else {
-                                if (!useRecoveryText) {
-                                    val hasLocalPin = remember { ParentCommandEngine.hasLocalParentPin(applicationContext) }
-                                    val isSoloUnpaired = remember {
-                                        ParentCommandEngine.getRole(applicationContext) == DeviceRole.STANDALONE &&
-                                            ParentCommandEngine.getPairedSecretBase32(applicationContext) == null
-                                    }
-                                    Text(
-                                        text = when {
-                                            hasLocalPin -> "Parent: enter your PIN or code"
-                                            isSoloUnpaired -> "Set a PIN in OmniGuard to unlock here"
-                                            else -> "Enter the 6-digit code from the parent's phone"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    SegmentedOtpRow(
-                                        code = totpCode,
-                                        onCodeChange = { next ->
-                                            totpCode = next.filter { it.isDigit() }.take(8)
-                                        }
-                                    )
+                                browseNormally?.let { UseBrowserNormallyButton(it, isMain = true) }
+                                if (browseNormally == null) {
+                                    Button(onClick = ::goHome, modifier = Modifier.fillMaxWidth()) { Text("Go Home") }
                                 } else {
-                                    OutlinedTextField(
-                                        value = totpCode,
-                                        onValueChange = { totpCode = it.take(24) },
-                                        label = { Text("Recovery Code (e.g. ABCD-1234)") },
-                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-
-                                TextButton(
-                                    onClick = {
-                                        useRecoveryText = !useRecoveryText
-                                        totpCode = ""
-                                    }
-                                ) {
-                                    Text(if (useRecoveryText) "Use PIN or code instead" else "Use a recovery code instead")
-                                }
-
-                                if (feedback != null) {
-                                    Text(
-                                        text = feedback!!,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Button(
-                                        enabled = totpCode.isNotBlank() && !checking,
-                                        onClick = {
-                                            checking = true
-                                            scope.launch {
-                                                val outcome = withContext(Dispatchers.IO) {
-                                                    unlockFor15Minutes(applicationContext, ruleId, totpCode, "runtime")
-                                                }
-                                                checking = false
-                                                totpCode = ""
-                                                if (outcome.authorized) finishUnlocked() else feedback = outcome.message
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Unlock 15m")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { goHome() },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Go Home")
-                                    }
-                                }
-                                if (offersParentMode) {
-                                    OutlinedButton(
-                                        enabled = totpCode.isNotBlank() && !checking,
-                                        onClick = {
-                                            checking = true
-                                            scope.launch {
-                                                val outcome = withContext(Dispatchers.IO) {
-                                                    ParentModeManager.unlock(applicationContext, totpCode)
-                                                }
-                                                checking = false
-                                                totpCode = ""
-                                                if (outcome.authorized) {
-                                                    confirmParentMode(applicationContext)
-                                                    finishUnlocked()
-                                                } else {
-                                                    feedback = outcome.message
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(PARENT_MODE_START_LABEL)
-                                    }
-                                    ParentModeHint()
-                                }
-                                if (offersParentMode &&
-                                    !ParentModeManager.isChildSharesFingerprint(applicationContext) &&
-                                    com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            com.omnimonitor.app.core.security.AppLockGuard.promptBiometricOwnerOnly(
-                                                activity = this@LockedAppActivity,
-                                                onUnlocked = {
-                                                    scope.launch {
-                                                        val dao = AppDatabase.getInstance(applicationContext).lockDao()
-                                                        val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                                        val pass = TimedPassAndFriction.createTimedPass(ruleId, 15, nowUtc, "owner_biometric")
-                                                        withContext(Dispatchers.IO) {
-                                                            GameLockoutCoordinator.stopStudySprint(applicationContext)
-                                                            GrantsLedger.startPass(applicationContext, pass)
-                                                            GameLockoutCoordinator.releaseAllLocks(applicationContext)
-                                                        }
-                                                        finishUnlocked()
-                                                    }
-                                                },
-                                                onError = { err -> feedback = err }
-                                            )
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text("Unlock 15m with Fingerprint")
-                                    }
+                                    OutlinedButton(onClick = ::goHome, modifier = Modifier.fillMaxWidth()) { Text("Go Home") }
                                 }
                                 val isPairedFamily = remember {
                                     ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
@@ -607,7 +479,7 @@ class LockedAppActivity : ComponentActivity() {
                                             onClick = { showPassScanner = true },
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Text("Scan Pass QR")
+                                            Text("Scan QR Code")
                                         }
                                         OutlinedButton(
                                             onClick = {
@@ -623,7 +495,7 @@ class LockedAppActivity : ComponentActivity() {
                                             },
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Text("Send +${askMinutes}m")
+                                            Text("Ask for +${askMinutes}m")
                                         }
                                     }
                                 }
@@ -636,18 +508,54 @@ class LockedAppActivity : ComponentActivity() {
                                     ) { Text("Share Link via WhatsApp / SMS") }
                                     QrCodeCard(
                                         payload = askQrToken!!,
-                                        label = "Primary Phone scans this to approve",
+                                        label = "The parent's phone scans this to approve",
                                         sizeDp = 150.dp
                                     )
                                 }
+                                feedback?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        if (!openAgain && !isSharedChooser && !isMindfulPause) {
+                            Spacer(Modifier.height(12.dp))
+                            GroupedSection(modifier = Modifier.widthIn(max = 480.dp)) {
+                                val hasLocalPin = remember { ParentCommandEngine.hasLocalParentPin(applicationContext) }
+                                val isSoloUnpaired = remember {
+                                    ParentCommandEngine.getRole(applicationContext) == DeviceRole.STANDALONE &&
+                                        ParentCommandEngine.getPairedSecretBase32(applicationContext) == null
+                                }
+                                ParentPanel(
+                                    target = ParentPanelTarget(
+                                        ruleId = ruleId,
+                                        packageName = pkgName,
+                                        grants = listOfNotNull(
+                                            ParentGrant.ADD_15, ParentGrant.ADD_30, ParentGrant.PASS_15,
+                                            ParentGrant.PARENT_MODE.takeIf { offersParentMode }
+                                        ),
+                                        extraTimeBlockedBy = extraTimeBlockedBy
+                                    ),
+                                    startOpen = true,
+                                    codeLabel = if (hasLocalPin || isSoloUnpaired) "PIN or 6-digit code" else "6-digit code from the parent's phone",
+                                    hint = "No PIN is set on this phone yet. Set one in OmniGuard first.".takeIf { !hasLocalPin && isSoloUnpaired },
+                                    askFingerprint = if (offersParentMode &&
+                                        !ParentModeManager.isChildSharesFingerprint(applicationContext) &&
+                                        com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)
+                                    ) { onConfirmed, onError ->
+                                        com.omnimonitor.app.core.security.AppLockGuard.promptBiometricOwnerOnly(
+                                            activity = this@LockedAppActivity, onUnlocked = onConfirmed, onError = onError
+                                        )
+                                    } else null,
+                                    onGranted = { finishUnlocked() }
+                                )
                             }
                         }
                     }
                 }
                 if (showPassScanner) {
                     QrScannerDialog(
-                        title = "Scan Primary Phone Pass QR",
-                        hint = "Scan a +5m / +15m / +30m pass QR from the Primary Phone.",
+                        title = "Scan the Parent's QR Code",
+                        hint = "On the parent's phone, open OmniGuard and choose how much time to give. Then scan the code it shows.",
                         onScanned = { raw ->
                             scope.launch {
                                 val dao = AppDatabase.getInstance(applicationContext).lockDao()
@@ -694,6 +602,17 @@ class LockedAppActivity : ComponentActivity() {
                 .putExtra("navigate_to", "lockout")
         )
         finish()
+    }
+
+    /** Only the page is limited, not the browser. The page stays limited and asks again when it comes back. */
+    private fun useBrowserNormally() {
+        val browser = BlockedPage.browserOf(pkgNameState)
+        browser?.let { UrlBarGamingWatcher.onPageLeft(it) }
+        if (isLaunchPromptState) GameLaunchPromptManager.markDeclined(pkgNameState)
+        val opened = listOf(browser, null).distinct().any { target ->
+            runCatching { startActivity(BlockedPage.normalTabIntent(target)) }.isSuccess
+        }
+        if (opened) finish() else goHome()
     }
 
     private fun goHome() {
@@ -759,62 +678,5 @@ private fun SelfTestScreen(onDone: () -> Unit) {
             Text("This screen covers a locked app. It closes by itself.", textAlign = TextAlign.Center)
             Button(onClick = onDone) { Text("Close") }
         }
-    }
-}
-
-@Composable
-private fun SegmentedOtpRow(
-    code: String,
-    onCodeChange: (String) -> Unit
-) {
-    val focusRequester = remember { FocusRequester() }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { focusRequester.requestFocus() }
-                ) {
-        BasicTextField(
-            value = code,
-            onValueChange = onCodeChange,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusRequester(focusRequester)
-                .semantics {
-                    contentDescription = "PIN or code"
-                    password()
-                },
-            decorationBox = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val boxCount = maxOf(6, code.length.coerceAtMost(8))
-                    repeat(boxCount) { index ->
-                        val ch = if (code.getOrNull(index) != null) "•" else ""
-                        val focused = index == code.length.coerceAtMost(boxCount - 1)
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(
-                                width = if (focused) 2.dp else 1.dp,
-                                color = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            )
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = ch,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        )
     }
 }

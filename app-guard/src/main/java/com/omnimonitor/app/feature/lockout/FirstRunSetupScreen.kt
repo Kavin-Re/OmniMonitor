@@ -1,11 +1,13 @@
 package com.omnimonitor.app.feature.lockout
 
 import com.omnimonitor.app.ui.components.SwitchRow
+import android.app.Activity
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +29,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omniguard.app.RootShellExecutor
 import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.notifications.NotificationAccess
 import com.omnimonitor.app.core.resilience.ProcessRestarter
 import com.omnimonitor.app.ui.components.GroupedSection
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +57,11 @@ fun FirstRunSetupScreen(
     val codes by OwnerSetupSecrets.recoveryCodes.collectAsState()
     val restored = remember { GuardBackup.notice(context)?.takeIf { it.needsPin } }
     SecureWindowEffect(codes.isNotEmpty())
+    var asksForNotifications by rememberSaveable { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onFinished() }
+    fun finishOrAsk() {
+        if (NotificationAccess.canAsk(context as? Activity)) asksForNotifications = true else onFinished()
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -62,7 +71,7 @@ fun FirstRunSetupScreen(
         verticalArrangement = Arrangement.Center
     ) {
         Text(
-            if (restored != null) "Backup Restored" else "OmniGuard • Shared Phone Setup",
+            if (restored != null) "Backup Restored" else "Set Up OmniGuard",
             style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold
         )
         Spacer(Modifier.height(6.dp))
@@ -70,13 +79,28 @@ fun FirstRunSetupScreen(
             // The app was left with codes on screen. The console asks for the PIN before showing them.
             codes.isNotEmpty() && !ownerUnlocked -> LaunchedEffect(Unit) { onOpenConsole() }
             codes.isNotEmpty() -> GroupedSection(title = "Save your recovery codes") {
-                RecoveryCodesPanel(codes, "Saved — Open OmniGuard") {
+                RecoveryCodesPanel(codes, "Saved, Continue") {
                     OwnerSetupSecrets.markRecoveryCodesSaved()
-                    onFinished()
+                    finishOrAsk()
                 }
             }
-            restored != null -> NewPinAfterRestore(restored, onFinished)
-            else -> NewSetup(onFinished, onOpenConsole, onRestored)
+            asksForNotifications -> GroupedSection(title = "Turn on time reminders") {
+                Text(
+                    "OmniGuard says when 5 minutes and 1 minute are left, and shows when Parent Mode is on. Without " +
+                        "notifications, games seem to close without a warning.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Button(
+                    onClick = {
+                        NotificationAccess.markAsked(context)
+                        notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Allow Notifications") }
+                TextButton(onClick = onFinished, modifier = Modifier.fillMaxWidth()) { Text("Not Now") }
+            }
+            restored != null -> NewPinAfterRestore(restored, ::finishOrAsk)
+            else -> NewSetup(::finishOrAsk, onOpenConsole, onRestored)
         }
     }
 }
@@ -90,7 +114,7 @@ private fun NewPinAfterRestore(notice: GuardBackup.RestoreNotice, onFinished: ()
     var message by remember { mutableStateOf<String?>(null) }
     GroupedSection(title = "Choose a new PIN") {
         Text("The PIN is not part of a backup. Earlier recovery codes that were not used yet still work.", style = MaterialTheme.typography.bodySmall)
-        NewPinFields(newPin, "New Quick PIN (4–8 digits)")
+        NewPinFields(newPin, "New parent PIN, 4 to 8 digits")
         Button(
             onClick = {
                 message = newPin.problem
@@ -101,7 +125,7 @@ private fun NewPinAfterRestore(notice: GuardBackup.RestoreNotice, onFinished: ()
                 }
             },
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Set PIN & Open OmniGuard") }
+        ) { Text("Save PIN and Continue") }
         message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
     Spacer(Modifier.height(12.dp))
@@ -129,38 +153,44 @@ private fun NewSetup(onFinished: () -> Unit, onOpenConsole: () -> Unit, onRestor
     }
 
     Text(
-        "Set a PIN. Games and videos follow a daily limit, and your PIN pauses the limits until the phone locks.",
-        style = MaterialTheme.typography.bodySmall,
+        "For a phone that you and your child share. Games and videos get a daily limit. Calls, messages, banking and work " +
+            "stay open.",
+        style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     Spacer(Modifier.height(16.dp))
-    GroupedSection(title = "Shared Phone Defaults") {
-        NewPinFields(newPin, "4–8 Digit Quick PIN")
-        SwitchRow(checked = includeYoutube, onCheckedChange = { includeYoutube = it }) {
-            Text("Include YouTube (App + Browser)")
-        }
-        SwitchRow(checked = includeSpotify, onCheckedChange = { includeSpotify = it }) {
-            Text("Include Spotify")
-        }
+    GroupedSection(title = "1. Choose a parent PIN") {
+        Text(
+            "Your child should not know it. You need it to add time, pause the limits or change them.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        NewPinFields(newPin, "Parent PIN, 4 to 8 digits")
+    }
+    Spacer(Modifier.height(12.dp))
+    GroupedSection(title = "2. Time per day") {
+        MinuteChips(listOf(30, 60, 90, 120), limitMins) { limitMins = it }
+        Text(
+            "For all games and limited apps together. You can change it at any time.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    GroupedSection(title = "3. What counts besides games") {
+        SwitchRow(checked = includeYoutube, onCheckedChange = { includeYoutube = it }) { SwitchLabel("YouTube", "In the app and in browsers") }
+        SwitchRow(checked = includeSpotify, onCheckedChange = { includeSpotify = it }) { SwitchLabel("Spotify") }
         SwitchRow(checked = protectItself, onCheckedChange = { protectItself = it }) {
-            Text("Ask for the PIN before OmniGuard can be removed")
+            SwitchLabel("Keep OmniGuard installed", "Asks for the PIN before it can be removed")
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(30, 60, 90).forEach { m ->
-                if (limitMins == m) {
-                    Button(onClick = {}, modifier = Modifier.weight(1f)) { Text("${m}m") }
-                } else {
-                    OutlinedButton(onClick = { limitMins = m }, modifier = Modifier.weight(1f)) { Text("${m}m") }
-                }
-            }
-        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Button(
             onClick = {
                 setupMsg = newPin.problem
                 if (setupMsg != null) return@Button
                 scope.launch {
                     if (!isAllowed()) {
-                        setupMsg = "This phone already has a lock. Open the full console and unlock it there first."
+                        setupMsg = "This phone already has a lock. Tap \"Skip for Now\" and unlock it there first."
                         return@launch
                     }
                     val report = withContext(Dispatchers.IO) {
@@ -172,9 +202,13 @@ private fun NewSetup(onFinished: () -> Unit, onOpenConsole: () -> Unit, onRestor
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (hasRoot) "Enable Shared Phone + Root Guard" else "Enable Shared Phone Mode")
+            Text("Save and Continue")
         }
         setupMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        Text(
+            "Next: your recovery codes, then the permissions that Android asks for, one at a time.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
     Spacer(Modifier.height(8.dp))
     if (restoreOpen) {
@@ -185,18 +219,18 @@ private fun NewSetup(onFinished: () -> Unit, onOpenConsole: () -> Unit, onRestor
                 onClick = {
                     scope.launch {
                         if (isAllowed()) backup.chooseRestoreFile()
-                        else restoreMsg = "This phone already has a lock. Open the full console and unlock it there first."
+                        else restoreMsg = "This phone already has a lock. Tap \"Skip for Now\" and unlock it there first."
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text(if (backup.busy) "Restoring…" else "Choose the .ombk File") }
+            ) { Text(if (backup.busy) "Restoring…" else "Choose the Backup File") }
             restoreMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
     } else {
-        OutlinedButton(onClick = { restoreOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("Restore a Backup") }
+        OutlinedButton(onClick = { restoreOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("I Have a Backup") }
     }
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        TextButton(onClick = onOpenConsole) { Text("Open Full Guard Console") }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        TextButton(onClick = onOpenConsole) { Text("Skip for Now") }
     }
 }
 

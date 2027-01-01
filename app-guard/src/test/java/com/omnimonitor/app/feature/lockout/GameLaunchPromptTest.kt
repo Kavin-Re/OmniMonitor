@@ -236,7 +236,7 @@ class GameLaunchPromptTest {
         ActivityScenario.launch<LockedAppActivity>(dialog()).use {
             compose.onNodeWithContentDescription("42 minutes left of your 60 minutes today").assertIsDisplayed()
             compose.onNodeWithText(game).assertIsDisplayed()
-            for (text in listOf("is Resting", "Saved for Later", "Unlock 15m", "Rule:")) assertFalse(text, shows(text))
+            for (text in listOf("is Resting", "Saved for Later", ParentGrant.PASS_15.chip, "Rule:")) assertFalse(text, shows(text))
         }
     }
 
@@ -315,7 +315,7 @@ class GameLaunchPromptTest {
                 .putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, game)
                 .putExtra(LockedAppActivity.EXTRA_REASON, "Time is up")
             scenario.onActivity { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it, lock) }
-            compose.waitUntil(10_000) { shows("Time is up") && shows("Unlock 15m") }
+            compose.waitUntil(10_000) { shows("Time is up") && shows(ParentGrant.PASS_15.chip) }
             assertFalse(shows("Play ("))
         }
     }

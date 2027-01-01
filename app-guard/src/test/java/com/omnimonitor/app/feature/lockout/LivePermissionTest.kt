@@ -12,7 +12,7 @@ import org.robolectric.shadows.ShadowSettings
 
 /** Permissions change in split screen, without this screen being resumed. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = android.app.Application::class)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp", application = android.app.Application::class)
 class LivePermissionTest {
     @get:Rule(order = 0)
     val state = GuardStateRule()

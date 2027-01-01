@@ -10,11 +10,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Proof that the phone's owner entered a PIN, code or recovery code in the last [TTL_MS].
- * It lives in memory only, uses the monotonic clock, and ends when the app leaves the screen.
+ * Proof that the phone's owner entered a PIN, code or recovery code. It ends [TTL_MS] after the last touch, [MAX_MS] after
+ * the code at the latest, and when the app leaves the screen. It lives in memory only and uses the monotonic clock.
  */
 object OwnerSession {
     const val TTL_MS = 2 * 60_000L
+    const val MAX_MS = 10 * 60_000L
+
+    /** Touches come many times a second, and each new end time redraws the screen. */
+    private const val EXTEND_STEP_MS = 5_000L
 
     private val _expiresAtElapsedMs = MutableStateFlow(0L)
 
@@ -24,10 +28,23 @@ object OwnerSession {
     @Volatile
     private var awaitingPickerResult = false
 
+    @Volatile
+    private var openedAtElapsedMs = 0L
+
     fun open(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         // A picker that never reported back must not keep this session open after the app is left.
         awaitingPickerResult = false
+        openedAtElapsedMs = nowElapsedMs
         _expiresAtElapsedMs.value = nowElapsedMs + TTL_MS
+    }
+
+    /** The owner touched the unlocked screen. Without this the console would close in the middle of a change. */
+    fun onTouched(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        val current = _expiresAtElapsedMs.value
+        if (!isActive(nowElapsedMs)) return
+        val next = minOf(nowElapsedMs + TTL_MS, openedAtElapsedMs + MAX_MS)
+        // Compared, so that a touch in the moment of "Lock" does not open the session again.
+        if (next - current >= EXTEND_STEP_MS) _expiresAtElapsedMs.compareAndSet(current, next)
     }
 
     fun clear() {
@@ -43,7 +60,8 @@ object OwnerSession {
 
     /**
      * A file picker or a system consent screen covers the app and stops it. Call this just before opening one the
-     * owner asked for, so its result still arrives in an unlocked app. The two-minute limit keeps running.
+     * owner asked for, or one of Android's settings pages, so its result still arrives in an unlocked app. The two-minute
+     * limit keeps running, and a dark screen ends the session.
      */
     fun keepThroughPicker() {
         awaitingPickerResult = true

@@ -45,11 +45,11 @@ fun GuardStatus.headline(): String {
     fun clock(utc: Long) = GuardStatusResolver.formatUntilClock(utc)
     fun time(ms: Long) = formatUsageDuration(ms)
     return when (this) {
-        GuardStatus.Paused -> "Limit is paused"
+        GuardStatus.Paused -> "Limits are off"
         is GuardStatus.ParentMode -> "Parent Mode on"
         is GuardStatus.LockedByParent -> "Paused by a parent"
-        is GuardStatus.StudySprint -> "Study sprint until ${clock(untilUtc)}"
-        is GuardStatus.Pass -> "Pass active until ${clock(untilUtc)}"
+        is GuardStatus.StudySprint -> "Study time until ${clock(untilUtc)}"
+        is GuardStatus.Pass -> "Quick Pass until ${clock(untilUtc)}"
         is GuardStatus.NightQuiet -> "Night Quiet until ${clock(untilUtc)}"
         is GuardStatus.Study -> "Study time until ${clock(untilUtc)}"
         is GuardStatus.Break -> "Break until ${clock(untilUtc)}"

@@ -273,9 +273,9 @@ class UsageTimeTest {
 
     @Test
     fun theConsoleHasTheNewControls() {
-        compose.setContent { LockoutRoute(usageAccessGranted = true) }
+        compose.setContent { LockoutRoute(usageAccessGranted = true, initialTabIndex = 2) }
         val list = compose.onNode(hasScrollToNodeAction())
-        for (text in listOf("Show remaining time dialog on game launch", "Daily wrap-up notification")) {
+        for (text in listOf("Show the time left before a game starts", "Evening summary")) {
             list.performScrollToNode(hasText(text))
             compose.onNodeWithText(text).performClick()
         }

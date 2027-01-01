@@ -99,7 +99,7 @@ class LockScreenTest {
                 compose.onAllNodesWithText("Rule: Evening games", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithText("Today's 60 minutes are used up. Opens again", substring = true).assertExists()
-            compose.onNodeWithText("You can ask a parent or go Home.").assertExists()
+            compose.onNodeWithText("You can ask a parent for more time.").assertExists()
         }
     }
 

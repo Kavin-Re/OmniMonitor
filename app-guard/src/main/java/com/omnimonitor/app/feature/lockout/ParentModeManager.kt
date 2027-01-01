@@ -84,13 +84,16 @@ object ParentModeManager {
         val outcome = TotpVerificationService.verifyWithPinOrTotp(
             context, dao, code, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
         )
-        if (outcome.authorized) {
-            startParentMode(context)
-            OwnerAuth.recordEvent(dao, "PARENT_MODE_STARTED", outcome.message)
-            GameLockoutCoordinator.releaseAllLocks(context)
-            GameLockoutCoordinator.tickEnforcement(context)
-        }
+        if (outcome.authorized) startForOwner(context, outcome.message)
         return outcome
+    }
+
+    /** Call only after the code was right, or inside an owner session. */
+    internal suspend fun startForOwner(context: Context, reason: String) {
+        startParentMode(context)
+        OwnerAuth.recordEvent(AppDatabase.getInstance(context).lockDao(), "PARENT_MODE_STARTED", reason)
+        GameLockoutCoordinator.releaseAllLocks(context)
+        GameLockoutCoordinator.tickEnforcement(context)
     }
 
     /** The parent hands the phone back: everything a code opened ends, also a session from before Parent Mode. */

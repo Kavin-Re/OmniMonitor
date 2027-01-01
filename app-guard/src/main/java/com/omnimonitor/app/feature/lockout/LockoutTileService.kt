@@ -7,7 +7,6 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.omniguard.app.GuardMainActivity
-import com.omnimonitor.app.core.database.AppDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -21,18 +20,18 @@ class LockoutTileService : TileService() {
             val enabled = status != GuardStatus.Paused
             qsTile?.apply {
                 state = if (enabled) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-                label = "Game Lock"
+                label = "OmniGuard"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     subtitle = when (status) {
-                        GuardStatus.Paused -> "Paused"
+                        GuardStatus.Paused -> "Limits off"
                         is GuardStatus.ParentMode -> "Parent Mode on"
-                        is GuardStatus.LockedByParent -> "Locked by parent"
-                        is GuardStatus.StudySprint -> "Study sprint"
-                        is GuardStatus.Pass -> "Pass active"
+                        is GuardStatus.LockedByParent -> "Paused by parent"
+                        is GuardStatus.StudySprint -> "Study time"
+                        is GuardStatus.Pass -> "Quick Pass"
                         is GuardStatus.NightQuiet -> "Night Quiet"
                         is GuardStatus.Study -> "Study time"
                         is GuardStatus.Break -> "On break"
-                        is GuardStatus.SaveGrace -> "Saving..."
+                        is GuardStatus.SaveGrace -> "Time to save"
                         is GuardStatus.Exhausted -> if (status.nonePlanned) "No play today" else "Time up"
                         is GuardStatus.Available -> "${(status.leftMs / 60_000L).coerceAtLeast(1)}m left"
                     }

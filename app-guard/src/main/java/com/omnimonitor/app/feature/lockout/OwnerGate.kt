@@ -4,12 +4,11 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -25,9 +24,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
@@ -106,40 +102,34 @@ fun OwnerGateDialog(gate: OwnerGateState) {
     var input by remember(pending) { mutableStateOf("") }
     var error by remember(pending) { mutableStateOf<String?>(null) }
     var checking by remember(pending) { mutableStateOf(false) }
+    fun submit() {
+        if (checking) return
+        checking = true
+        scope.launch {
+            val outcome = gate.submit(input)
+            checking = false
+            if (!outcome.authorized) {
+                input = ""
+                error = outcome.message
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = { gate.pending = null },
         // The dialog has its own window, so the screen's secure flag does not cover it.
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text("Owner check") },
+        title = { Text("Parent PIN needed") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(pending.label, style = MaterialTheme.typography.bodyMedium)
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    label = { Text("Quick PIN, 6-digit code or recovery code") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag(OWNER_GATE_INPUT_TAG)
-                )
+                OwnerCodeField(input, { input = it }, OWNER_GATE_INPUT_TAG, onDone = ::submit)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = {
             Button(
                 enabled = input.isNotBlank() && !checking,
-                onClick = {
-                    checking = true
-                    scope.launch {
-                        val outcome = gate.submit(input)
-                        checking = false
-                        if (!outcome.authorized) {
-                            input = ""
-                            error = outcome.message
-                        }
-                    }
-                }
+                onClick = ::submit
             ) { Text("Unlock") }
         },
         dismissButton = {

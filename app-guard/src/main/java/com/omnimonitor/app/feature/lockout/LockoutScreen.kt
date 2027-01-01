@@ -3,28 +3,20 @@ package com.omnimonitor.app.feature.lockout
 import com.omnimonitor.app.ui.components.SwitchRow
 import com.omnimonitor.app.core.notifications.NotificationAccess
 import com.omniguard.app.PrivilegedShellExecutor
-import com.omniguard.app.RootShellExecutor
-import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,14 +24,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,30 +41,31 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.omnimonitor.app.ui.components.AppIconCache
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.SegmentedPillTabs
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
 import com.omnimonitor.app.ui.components.VpnSlotDialog
-import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
 import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
-import com.omnimonitor.app.core.database.entity.LockRuleEntity
 import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
 import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
@@ -84,6 +79,7 @@ import kotlinx.coroutines.flow.first
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -160,7 +156,6 @@ fun LockoutRoute(
     val recoveryCodesToSave by OwnerSetupSecrets.recoveryCodes.collectAsState()
     var totpConfirmInput by remember { mutableStateOf("") }
     val newPin = remember { NewPinState() }
-    var manualPkgInput by remember { mutableStateOf("") }
     var gameSearch by remember { mutableStateOf("") }
     var sleepEnabled by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.enabled) }
     var studyEnabled by remember { mutableStateOf(GameLockoutCoordinator.studySchedule.enabled) }
@@ -168,7 +163,14 @@ fun LockoutRoute(
     var customRuleName by remember { mutableStateOf("") }
     var customRuleMins by remember { mutableStateOf("30") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
-    val backup = rememberBackupActions { statusMessage = it }
+    var lockKnown by remember { mutableStateOf(false) }
+    val backup = rememberBackupActions {
+        statusMessage = it
+        // A file picker can stay open longer than the console stays unlocked, and then nobody would see the message here.
+        if (sharedOnly && lockKnown && !noUnlockNeeded && !OwnerSession.isActive()) {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     var restoreNotice by remember { mutableStateOf(GuardBackup.notice(context)) }
     var showAdbSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
@@ -189,23 +191,35 @@ fun LockoutRoute(
     }
     var testingLock by remember { mutableStateOf(false) }
     var lockTestProblem by remember { mutableStateOf<String?>(null) }
-    var useShuffledKeypad by remember { mutableStateOf(false) }
-    var shuffledDigits by remember { mutableStateOf((0..9).shuffled()) }
-    val isFocusFirstMode = remember {
-        com.omnimonitor.app.core.datastore.DataPlanPreferences.getAppExperienceModeSync(context) ==
-            com.omnimonitor.app.core.datastore.AppExperienceMode.FOCUS_FIRST
-    }
+    /** Set with every change made here, so that the numbers at the top follow at once. */
+    var changes by remember { mutableIntStateOf(0) }
+    val today = rememberTimeToday(changes)
+    /** Extra minutes that wait for a last look at where today's time went. */
+    var reviewedMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
+    var choosesTime by rememberSaveable { mutableStateOf(false) }
+    val offersParentMode = remember(deviceRole) { ParentModeManager.isOffered(context) }
+    var limitedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var ruleMembers by remember { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
+    var showOtherApps by rememberSaveable { mutableStateOf(false) }
+    var otherApps by remember { mutableStateOf<List<OtherApp>>(emptyList()) }
+    val spotifyInstalled = remember { runCatching { context.packageManager.getPackageInfo(SPOTIFY, 0) }.isSuccess }
+    var countOnlyYoutube by remember { mutableStateOf(GameLockoutCoordinator.isCountOnlyYoutubeEnabled(context)) }
+    var blockShorts by remember { mutableStateOf(UrlBarGamingWatcher.loadShortsBlockingPref(context)) }
+    var sleepStart by remember { mutableIntStateOf(GameLockoutCoordinator.sleepSchedule.startMinuteOfDay) }
+    var sleepEnd by remember { mutableIntStateOf(GameLockoutCoordinator.sleepSchedule.endMinuteOfDay) }
+    var showMoreRules by rememberSaveable { mutableStateOf(false) }
+    var holidayGraceOn by remember { mutableStateOf(false) }
+    var grayscaleWindDown by remember { mutableStateOf(false) }
+    var canUseShell by remember { mutableStateOf(false) }
+    var pinConfigured by remember { mutableStateOf(ParentCommandEngine.hasLocalParentPin(context)) }
+    var editsPin by remember { mutableStateOf(false) }
     var launchPromptEnabled by remember { mutableStateOf(GameLaunchPromptManager.isEnabled(context)) }
     var wrapUpEnabled by remember { mutableStateOf(DailyWrapUpNotifier.isEnabled(context)) }
-    var parentModeOn by remember { mutableStateOf(ParentModeManager.isActive(context)) }
-    var pausedToday by remember { mutableStateOf(false) }
-    var allowedTodayMs by remember { mutableStateOf<Long?>(null) }
-    var guardStatus by remember { mutableStateOf<GuardStatus?>(null) }
     var childSharesFingerprint by remember { mutableStateOf(ParentModeManager.isChildSharesFingerprint(context)) }
     var widgetFeedback by remember { mutableStateOf<String?>(null) }
     var zoneQuestion by remember { mutableStateOf(GuardZone.question(context)) }
     var zonePlanned by remember { mutableStateOf(GuardZone.planned(context)) }
-    var showTechDiagnostics by remember { mutableStateOf(!isFocusFirstMode) }
+    var showTechDiagnostics by remember { mutableStateOf(false) }
 
     /** Some makers leave out a settings page. The main page always exists. */
     fun openSettings(intent: Intent) {
@@ -249,9 +263,12 @@ fun LockoutRoute(
     /** Opens what the next step of the setup needs. Coming back from there reads everything again. */
     fun runSetupStep(step: SetupStep) {
         SetupProgress.markTried(context, step)
+        // Each page is outside the app. Without this the parent would type the PIN again after every single step.
+        if (step != SetupStep.SERVICE && step != SetupStep.PROOF) OwnerSession.keepThroughPicker()
         val own = Uri.parse("package:${context.packageName}")
         when (step) {
             SetupStep.RESTRICTED -> gate.require("Allow restricted settings") {
+                OwnerSession.keepThroughPicker()
                 SetupProgress.onRestrictedPageOpened(context)
                 if (!OwnerWindow.openAppInfo(context)) statusMessage = "Open OmniGuard's App Info in Settings."
             }
@@ -261,6 +278,7 @@ fun LockoutRoute(
                 openSettings(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             SetupStep.BATTERY -> openSettings(BatteryRequest.intent(context))
             SetupStep.MAKER -> gate.require("Open the battery settings") {
+                OwnerSession.keepThroughPicker()
                 OwnerWindow.open(endsOnLeave = true)
                 OemCompatibilityRegistry.openOemAutostartOrBatterySettings(context)
             }
@@ -312,19 +330,22 @@ fun LockoutRoute(
             noUnlockNeeded = OwnerAuth.needsNoUnlock(context, dao)
             val nowUtc = TrustedTimeClock.now().trustedUtcMs
             usageToday = UsageSessionAggregator.today(dao, defaultRule, nowUtc)
-            GrantsLedger.allowance(context, defaultRule, TrustedTimeClock.now(context = context).trustedUtcMs).let {
-                allowedTodayMs = it.effectiveBudgetMs
-                pausedToday = it.lockNow
-            }
-            guardStatus = GuardStatusResolver.load(context).first
+            lockKnown = true
+            holidayGraceOn = GrantsLedger.allowance(context, defaultRule, TrustedTimeClock.now(context = context).trustedUtcMs)
+                .holidayGraceMinutes > 0
             zoneQuestion = GuardZone.question(context)
             pendingRequests = ParentCommandEngine.getPendingChildRequests(context)
             familyChildren = FamilyCommands.children(context)
             if (familyChildren.none { it.tag == commandTarget }) commandTarget = null
             zonePlanned = GuardZone.planned(context)
-            parentModeOn = ParentModeManager.isActive(context)
+            pinConfigured = ParentCommandEngine.hasLocalParentPin(context)
             childSharesFingerprint = ParentModeManager.isChildSharesFingerprint(context)
             GuardWidgetProvider.requestUpdate(context)
+            ruleMembers = dao.observeRules().first().associate { rule ->
+                rule.ruleId to dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.mapTo(mutableSetOf()) { it.packageName }
+            }
+            limitedPackages = ruleMembers[defaultRule.ruleId].orEmpty()
+            canUseShell = PrivilegedShellExecutor.isAvailable()
             ruleUsage = dao.observeRules().first().associate { it.ruleId to FocusStreakTracker.load(dao, it, nowUtc) }
             val a11yExpected = ParentCommandEngine.hasLocalParentPin(context) || defaultRule.enabled || SelfProtection.isGuarding(context)
             healthStatus = ProtectionHealthMonitor.evaluate(
@@ -335,6 +356,7 @@ fun LockoutRoute(
                 heartbeatAgeMs = ProtectionHeartbeat.ageMs()
             )
         }
+        changes++
     }
 
     // Call only from inside gate.require.
@@ -356,12 +378,8 @@ fun LockoutRoute(
     val partnerMode = totpConfig?.partnerMode == true
     val mainRule = rules.firstOrNull { it.ruleId == GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }
     val mainUsage = ruleUsage[GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID]
-    val usedMin = (mainUsage?.today?.usedMs ?: 0L) / 60_000L
     val budgetMin = (mainRule?.dailyBudgetMs ?: 0L) / 60_000L
     val weekendOnly = mainRule?.weekendOnly == true
-    // With extra time and Holiday Grace, as the launch dialog and the widget count it.
-    val todayMin = allowedTodayMs?.div(60_000L) ?: budgetMin
-    val progress = if (todayMin > 0L) (usedMin.toFloat() / todayMin.toFloat()).coerceIn(0f, 1f) else 1f
 
     val secureScreen = partnerMode || generatedCommandToken != null || showQrScanner || ownerUnlocked ||
         pendingTotpSecret != null || recoveryCodesToSave.isNotEmpty()
@@ -383,10 +401,10 @@ fun LockoutRoute(
         }
         if (enable) GameLockoutCoordinator.startEnforcementService(context)
         statusMessage = when {
-            !enable -> "Game guard paused."
-            weekends && LiveAccess.read(context).usage -> "Weekend-Only Pool is on: ${WeekendPool.SUMMARY}."
+            !enable -> "Limits are off until you turn them on again."
+            weekends && LiveAccess.read(context).usage -> "Weekends only: ${WeekendPool.SUMMARY}."
             !LiveAccess.read(context).usage -> "The limit is saved, but nothing is counted until Usage Access is allowed."
-            else -> "Active: ${minutes}m/day limit."
+            else -> "The limit is ${minutesLabel(minutes)} a day."
         }
         refreshState()
     }
@@ -403,8 +421,70 @@ fun LockoutRoute(
             }
         }
         GameLockoutCoordinator.startEnforcementService(context)
-        statusMessage = if (pause) "Games are paused for today. A pass or Parent Mode opens them earlier." else "Games follow the daily limit again."
+        statusMessage = if (pause) "Games are paused for the rest of today. A Quick Pass or Parent Mode opens them earlier." else "Games follow the daily limit again."
         refreshState()
+    }
+
+    /** Ending Parent Mode needs no PIN. Call the start only from inside gate.require. */
+    suspend fun switchParentMode(start: Boolean) {
+        withContext(Dispatchers.IO) {
+            if (start) ParentModeManager.startForOwner(context, "console") else ParentModeManager.endNow(context)
+        }
+        statusMessage = if (start) "Parent Mode is on. ${ParentModeManager.HOW_IT_ENDS}" else "Parent Mode is off. Limits work again."
+        refreshState()
+    }
+
+    fun addTime(minutes: Int) = gate.require("Add ${minutesLabel(minutes)} for today") {
+        scope.launch {
+            val (result, now) = withContext(Dispatchers.IO) {
+                val result = ExtraTime.add(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, minutes, "console")
+                if (!result.isFull) {
+                    GameLockoutCoordinator.releaseAllLocks(context)
+                    GameLockoutCoordinator.tickEnforcement(context)
+                }
+                result to TimeToday.load(context)
+            }
+            statusMessage = when {
+                result.isFull -> ExtraTime.FULL
+                now.closedBy != null -> "Added ${minutesLabel(minutes)} for today, but ${now.closedBy} still keeps games closed. A Quick Pass opens them now."
+                else -> "Added ${minutesLabel(minutes)}. ${formatUsageDuration(result.leftMs)} left today."
+            }
+            refreshState()
+        }
+    }
+
+    fun givePass(minutes: Int) = gate.require("Open everything for ${minutesLabel(minutes)}") {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                startQuickPass(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, minutes, "console")
+            }
+            statusMessage = "Everything is open for ${minutesLabel(minutes)}."
+            refreshState()
+        }
+    }
+
+    // Call only from inside gate.require.
+    fun setLimited(packages: List<String>, limited: Boolean, name: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                packages.forEach {
+                    GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, it, limited)
+                }
+            }
+            refreshState()
+            statusMessage = when {
+                limited && packages.none { it in limitedPackages } -> "$name cannot be limited, because the phone needs it."
+                limited -> "$name: limited."
+                else -> "$name: no limit."
+            }
+        }
+    }
+
+    // Call only from inside gate.require.
+    fun setSleepWindow(startMin: Int, endMin: Int) {
+        GameLockoutCoordinator.setSleepWindow(context, startMin, endMin)
+        sleepStart = startMin
+        sleepEnd = endMin
     }
 
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -432,12 +512,42 @@ fun LockoutRoute(
     val effectiveRole = if (isOwner && !sharedOnly) DeviceRole.CHILD_MANAGED else deviceRole
     val isChildLocked = ChildModePolicy.isChildRestricted(effectiveRole, isOwner)
 
+    if (choosesTime) {
+        ChooseTimeDialog(
+            closedBy = today?.closedBy,
+            onAdd = {
+                choosesTime = false
+                reviewedMinutes = it
+            },
+            onPass = {
+                choosesTime = false
+                givePass(it)
+            },
+            onDismiss = { choosesTime = false }
+        )
+    }
+    reviewedMinutes?.let { minutes ->
+        ExtraTimeReviewDialog(
+            minutes = minutes,
+            ruleId = GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+            closedBy = today?.closedBy,
+            onConfirm = {
+                reviewedMinutes = null
+                addTime(minutes)
+            },
+            onDismiss = { reviewedMinutes = null }
+        )
+    }
     OwnerGateDialog(gate)
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 1 && otherApps.isEmpty()) otherApps = withContext(Dispatchers.IO) { findOtherApps(context) }
+    }
 
     if (showQrScanner) {
         QrScannerDialog(
-            title = "Scan Family / TOTP QR",
-            hint = "Scan 2-Min Pair QR, Primary Phone Command QR, Time Request QR, or otpauth:// QR.",
+            title = "Scan a QR code",
+            hint = "Scan the code that the other phone shows.",
             onScanned = { raw ->
                 scope.launch {
                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
@@ -497,147 +607,47 @@ fun LockoutRoute(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Game Lockout & Focus", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            val subtitle = when (effectiveRole) {
-                DeviceRole.CHILD_MANAGED -> "Personal space • Protected by Focus Guard"
-                DeviceRole.ADULT_PARENT -> "Family plan • Paired phone"
-                DeviceRole.STANDALONE -> "Simple daily game limits, scheduled focus blocks & second-device lock."
-            }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                "OmniGuard", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
             )
+            when {
+                !lockKnown || noUnlockNeeded -> Unit
+                ownerUnlocked -> TextButton(onClick = {
+                    OwnerSession.clear()
+                    statusMessage = "Locked. Changes need the PIN again."
+                }) { Text("Lock Console") }
+                else -> Button(onClick = { gate.require("Unlock the console") {} }) { Text("Unlock") }
+            }
         }
 
-        // Pinned Pill Tab Bar so switching tabs works regardless of scroll position
+        // Pinned, so that switching works wherever the list is scrolled to.
         SegmentedPillTabs(
             tabs = tabs,
             selectedIndex = selectedTab,
             onSelect = { selectedTab = it }
         )
 
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-
-        if (statusMessage != null) {
-            item {
-                GroupedSection {
-                    Text(statusMessage!!, style = MaterialTheme.typography.bodySmall)
-                }
+        statusMessage?.let { message ->
+            LaunchedEffect(message) {
+                kotlinx.coroutines.delay(8_000L + message.length * 60L)
+                statusMessage = null
             }
+            MessageBar(message) { statusMessage = null }
         }
 
-        if (!noUnlockNeeded) {
-            item {
-                GroupedSection {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (ownerUnlocked) {
-                                "Owner unlocked • Locks in ${ownerSessionSeconds / 60}m ${ownerSessionSeconds % 60}s or when you leave"
-                            } else {
-                                "Changes need your PIN or code"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (ownerUnlocked) {
-                            OutlinedButton(onClick = {
-                                OwnerSession.clear()
-                                statusMessage = "Locked now."
-                            }) { Text("Lock Now") }
-                        } else {
-                            Button(onClick = { gate.require("Unlock owner controls") {} }) { Text("Unlock") }
-                        }
-                    }
+        val attention = buildList {
+            if (recoveryCodesToSave.isNotEmpty()) add(AttentionItem("Save your recovery codes") {
+                if (secretsVisible) {
+                    RecoveryCodesPanel(recoveryCodesToSave, "I Saved Them") { OwnerSetupSecrets.markRecoveryCodesSaved() }
+                } else {
+                    Text("They open OmniGuard if you forget your PIN.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { gate.require("Show new recovery codes") {} }) { Text("Show") }
                 }
-            }
-        }
-
-        if (recoveryCodesToSave.isNotEmpty()) {
-            item {
-                GroupedSection(title = "Save your recovery codes") {
-                    if (secretsVisible) {
-                        RecoveryCodesPanel(recoveryCodesToSave, "I Saved Them") { OwnerSetupSecrets.markRecoveryCodesSaved() }
-                    } else {
-                        Text("New recovery codes are waiting.", style = MaterialTheme.typography.bodySmall)
-                        OutlinedButton(onClick = { gate.require("Show new recovery codes") {} }) { Text("Show") }
-                    }
-                }
-            }
-        }
-
-        restoreNotice?.let { notice ->
-            item {
-                GroupedSection(title = "Backup restored") {
-                    RestoreNoticeContent(notice)
-                    TextButton(onClick = {
-                        gate.require("Close this list") {
-                            GuardBackup.dismissNotice(context)
-                            restoreNotice = null
-                        }
-                    }) { Text("Done") }
-                }
-            }
-        }
-
-        if (!isChildLocked && needsBackupBeforeRelease(backup.lastExportUtc)) {
-            item {
-                GroupedSection(title = "Save a backup before you install the signed version") {
-                    Text(
-                        "This is a test build. Android removes it, with all its settings, before the signed version can be installed.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedButton(onClick = { selectedTab = 3 }) { Text("Open Backup") }
-                }
-            }
-        }
-
-        if (zoneQuestion != null || zonePlanned != null) {
-            item {
-                GroupedSection(title = "Time zone of the limits") {
-                    val asked = zoneQuestion
-                    if (asked == null) {
-                        Text("Limits change to $zonePlanned at the next daily reset.", style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        Text(
-                            "You are in a new time zone. Use ${GuardZone.name(asked)} for limits? It starts with the next daily reset.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {
-                                gate.require("Change the time zone of the limits") {
-                                    scope.launch {
-                                        GuardZone.use(context, asked, TrustedTimeClock.now(context = context).trustedUtcMs)
-                                        refreshState()
-                                    }
-                                }
-                            }) { Text("Use It") }
-                            OutlinedButton(onClick = {
-                                gate.require("Keep the time zone of the limits") {
-                                    GuardZone.keep(context, asked)
-                                    zoneQuestion = null
-                                }
-                            }) { Text("Keep ${GuardZone.id(context)}") }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (setupPlan.isVisible) {
-            item {
-                SetupPlanCard(
+            })
+            if (setupPlan.isVisible) add(AttentionItem(setupTitle(setupPlan)) {
+                SetupPlanContent(
                     plan = setupPlan, busy = testingLock, problem = lockTestProblem,
                     onStep = ::runSetupStep,
                     onDone = { step ->
@@ -645,714 +655,498 @@ fun LockoutRoute(
                         setupPlan = SetupPlan.load(context, access, liveServiceRunning)
                     }
                 )
-            }
-        }
-
-        openGap?.let { gap ->
-            item {
-                GroupedSection(title = "OmniGuard was not running") {
+            })
+            // One tap is enough for this one, so it does not wait for its turn in the setup.
+            if (!access.notifications && setupPlan.next != SetupStep.NOTIFICATIONS) add(AttentionItem("Notifications are off") {
+                Text(SetupStep.NOTIFICATIONS.why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick = { allowNotifications() }) { Text(SetupStep.NOTIFICATIONS.button) }
+            })
+            openGap?.let { gap ->
+                add(AttentionItem("Limits were off for a while") {
                     val maker = remember { OemCompatibilityRegistry.evaluate() }
-                    Text(gap.describe() + ".", style = MaterialTheme.typography.bodyMedium)
-                    Text(maker.recommendedAction, style = MaterialTheme.typography.bodySmall)
+                    Text(gap.describe() + ".", style = MaterialTheme.typography.bodySmall)
                     Text(
-                        "Then restart the phone. If it stops again, this message comes back.",
-                        style = MaterialTheme.typography.bodySmall
+                        "So that it does not happen again: ${maker.recommendedAction}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             gate.require("Open the battery settings") {
                                 OwnerWindow.open(endsOnLeave = true)
+                                OwnerSession.keepThroughPicker()
                                 OemCompatibilityRegistry.openOemAutostartOrBatterySettings(context)
                             }
-                        }) { Text("Open settings") }
+                        }) { Text("Open Settings") }
                         TextButton(onClick = {
                             gate.require("Clear this warning") {
                                 ProtectionHeartbeat.dismissGap(context)
                                 openGap = null
                             }
-                        }) { Text("Done") }
+                        }) { Text("Got It") }
+                    }
+                })
+            }
+            if (zoneQuestion != null || zonePlanned != null) add(AttentionItem("Time zone of the limits") {
+                val asked = zoneQuestion
+                if (asked == null) {
+                    Text("Limits change to $zonePlanned at the next daily reset.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(
+                        "You are in a new time zone. Use ${GuardZone.name(asked)} for limits? It starts with the next daily reset.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            gate.require("Change the time zone of the limits") {
+                                scope.launch {
+                                    GuardZone.use(context, asked, TrustedTimeClock.now(context = context).trustedUtcMs)
+                                    refreshState()
+                                }
+                            }
+                        }) { Text("Use It") }
+                        OutlinedButton(onClick = {
+                            gate.require("Keep the time zone of the limits") {
+                                GuardZone.keep(context, asked)
+                                zoneQuestion = null
+                            }
+                        }) { Text("Keep ${GuardZone.id(context)}") }
                     }
                 }
+            })
+            restoreNotice?.let { notice ->
+                add(AttentionItem("Backup restored") {
+                    RestoreNoticeContent(notice)
+                    TextButton(onClick = {
+                        gate.require("Close this list") {
+                            GuardBackup.dismissNotice(context)
+                            restoreNotice = null
+                        }
+                    }) { Text("Done") }
+                })
             }
+            if (!isChildLocked && needsBackupBeforeRelease(backup.lastExportUtc)) add(AttentionItem("No backup yet") {
+                Text(
+                    "This is a test version. Android removes it with all settings before the final version can be installed.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(onClick = { selectedTab = 3 }) { Text("Open Backup") }
+            })
         }
+
+        val listState = rememberLazyListState()
+        // New codes are shown only once, so they come into view wherever they were made.
+        LaunchedEffect(recoveryCodesToSave.isNotEmpty(), selectedTab) {
+            listState.scrollToItem(0)
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+        if (selectedTab != 0 && recoveryCodesToSave.isNotEmpty()) item(key = "codes") { AttentionStrip(attention.take(1)) }
 
         when (selectedTab) {
             // TAB 0: OVERVIEW
             0 -> {
-                if (parentModeOn) {
-                    item {
-                        GroupedSection(title = "Parent Mode Is On") {
-                            Text("Limits are paused. ${ParentModeManager.HOW_IT_ENDS}", style = MaterialTheme.typography.bodySmall)
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) { ParentModeManager.endNow(context) }
-                                        refreshState()
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("End Now") }
+                if (recoveryCodesToSave.isNotEmpty()) item(key = "attention") { AttentionStrip(attention) }
+                item(key = "hero") {
+                    TimeHero(today, forChild = false) {
+                        liveBanner?.let {
+                            Text(
+                                "${GameLockoutCoordinator.getHumanAppLabel(context, it.packageName)} • ${liveStatusText(it.action)}",
+                                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium
+                            )
                         }
-                    }
-                }
-                item {
-                    val sem = LocalOmniSemanticColors.current
-                    val left = (todayMin - usedMin).coerceAtLeast(0L)
-                    val ringColor = when {
-                        progress >= 0.95f -> sem.critical
-                        progress >= 0.75f -> sem.warning
-                        else -> sem.good
-                    }
-                    val trackColor = MaterialTheme.colorScheme.surfaceVariant
-                    GroupedSection {
                         SwitchRow(
                             checked = mainRule?.enabled == true,
                             onCheckedChange = { on ->
-                                gate.require(if (on) "Turn on the game limit" else "Pause the game limit") {
+                                gate.require(if (on) "Turn limits on" else "Turn limits off") {
                                     scope.launch { applyQuickPreset(budgetMin.toInt(), on, weekendOnly) }
                                 }
                             }
                         ) {
-                            Box(
-                                modifier = Modifier.size(72.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val stroke = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
-                                    drawArc(color = trackColor, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = stroke)
-                                    drawArc(color = ringColor, startAngle = -90f, sweepAngle = (1f - progress) * 360f, useCenter = false, style = stroke)
-                                }
-                                Text(
-                                    text = "${left}m",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    // The same words as on the widget. Before the first read only the switch is known.
-                                    text = (guardStatus ?: GuardStatus.Paused.takeIf { mainRule?.enabled != true })?.headline() ?: "Focus Guard Active",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "${usedMin}m used • ${left}m left of ${todayMin}m",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            SwitchLabel("Limits", if (mainRule == null) null else if (mainRule.enabled) WeekendPool.describe(mainRule) else "Off until you turn them on again")
                         }
-
                         val streak = mainUsage?.streak
                         if (streak != null && streak.streakDays > 0) {
                             StatusPill(
-                                text = "Focus Streak: ${streak.streakDays}d under budget (${streak.totalMinutesSaved}m saved)",
+                                text = if (streak.streakDays == 1) "1 day within the limit" else "${streak.streakDays} days in a row within the limit",
                                 tone = StatusTone.GOOD
                             )
                         }
-
-                            Text("1-Tap Focus Presets", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = {
-                                    gate.require(if (pausedToday) "Resume games for today" else "Pause games for today") {
-                                        scope.launch { setPausedToday(!pausedToday) }
-                                    }
-                                }) { Text(if (pausedToday) "Resume Today" else "Pause for Today", maxLines = 1) }
-                                OutlinedButton(onClick = {
-                                    gate.require("Set the daily limit to 30 minutes") {
-                                        scope.launch { applyQuickPreset(30, true) }
-                                    }
-                                }) { Text("30m", maxLines = 1) }
-                                OutlinedButton(onClick = {
-                                    gate.require("Set the daily limit to 60 minutes") {
-                                        scope.launch { applyQuickPreset(60, true) }
-                                    }
-                                }) { Text("60m", maxLines = 1) }
-                            }
-                            SwitchRow(
-                                checked = weekendOnly,
-                                onCheckedChange = { on ->
-                                    gate.require(if (on) "Turn on the Weekend-Only Pool" else "Go back to ${budgetMin}m every day") {
-                                        scope.launch { applyQuickPreset(budgetMin.toInt(), on || mainRule?.enabled == true, on) }
-                                    }
-                                }
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Weekend-Only Pool")
-                                    Text(
-                                        WeekendPool.SUMMARY,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                if (liveBanner != null) {
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(liveStatusText(liveBanner!!.action), fontWeight = FontWeight.Bold)
-                                Text("${GameLockoutCoordinator.getHumanAppLabel(context, liveBanner!!.packageName)} • ${liveBanner!!.remainingBudgetMs / 60_000L}m left today")
-                            }
-                        }
                     }
                 }
-
-                item {
+                if (recoveryCodesToSave.isEmpty() && attention.isNotEmpty()) item(key = "attention") { AttentionStrip(attention) }
+                item(key = "usage") {
                     UsageTimeCard(usageToday) {
                         OutlinedButton(onClick = { usageOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("See When & Where")
-                        }
-                    }
-                }
-
-                item {
-                    GroupedSection(title = "Time Reminders") {
-                        SwitchRow(
-                            checked = launchPromptEnabled,
-                            onCheckedChange = { on ->
-                                gate.require("Change the dialog on game launch") {
-                                    launchPromptEnabled = on
-                                    GameLaunchPromptManager.setEnabled(context, on)
-                                }
-                            }
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Show remaining time dialog on game launch")
-                                if (!canDrawOverlays && !liveA11yEnabled) {
-                                    Text(
-                                        "Needs the overlay permission or the Browser/App Watcher.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                        if (deviceRole != DeviceRole.CHILD_MANAGED) {
-                            SwitchRow(
-                                checked = childSharesFingerprint,
-                                onCheckedChange = { on ->
-                                    gate.require("Change fingerprint unlock") {
-                                        childSharesFingerprint = on
-                                        ParentModeManager.setChildSharesFingerprint(context, on)
-                                    }
-                                }
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("A child's finger is saved on this phone")
-                                    Text(
-                                        "Then a fingerprint does not open limits, only the PIN or a code.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                        SwitchRow(
-                            checked = wrapUpEnabled,
-                            onCheckedChange = { on ->
-                                gate.require("Change the daily wrap-up") {
-                                    wrapUpEnabled = on
-                                    DailyWrapUpNotifier.setEnabled(context, on)
-                                    if (on && !access.notifications) allowNotifications()
-                                }
-                            }
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Daily wrap-up notification")
-                                Text(
-                                    if (access.notifications) "A quiet summary after ${DailyWrapUpNotifier.FIRST_HOUR}:00."
-                                    else "Notifications are off, so it cannot appear.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        OutlinedButton(onClick = { pinWidget() }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Add Home Screen Widget")
-                        }
-                        widgetFeedback?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-
-                item { LockSelfTestCard() }
-
-                item {
-                    GroupedSection(title = "Quick Toggles") {
-                            SwitchRow(checked = sleepEnabled, onCheckedChange = { on ->
-                                gate.require(if (on) "Turn on Night Quiet" else "Turn off Night Quiet") {
-                                    sleepEnabled = on
-                                    GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
-                                }
-                            }) {
-                                Text(GameLockoutCoordinator.sleepSchedule.name)
-                            }
-                            var holidayGraceOn by remember { mutableStateOf(false) }
-                            LaunchedEffect(Unit) {
-                                holidayGraceOn = withContext(Dispatchers.IO) {
-                                    val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
-                                    GrantsLedger.allowance(context, rule, TrustedTimeClock.now(context = context).trustedUtcMs)
-                                        .holidayGraceMinutes > 0
-                                }
-                            }
-                            SwitchRow(
-                                checked = holidayGraceOn,
-                                onCheckedChange = { enabled ->
-                                    gate.require("Change Holiday Grace") {
-                                        val mins = if (enabled) 30 else 0
-                                        scope.launch(Dispatchers.IO) {
-                                            val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
-                                            GrantsLedger.setHolidayGrace(
-                                                context, rule, mins, TrustedTimeClock.now(context = context).trustedUtcMs, "owner"
-                                            )
-                                        }
-                                        holidayGraceOn = enabled
-                                        if (deviceRole == DeviceRole.ADULT_PARENT) {
-                                            FamilyCommands.send(context, ParentCommandType.SET_HOLIDAY_GRACE, mins, tag = null)
-                                        }
-                                        statusMessage = if (enabled) "Holiday Grace (+30m a day) enabled for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "Holiday Grace turned off."
-                                    }
-                                }
-                            ) {
-                                Text("Holiday Grace (+30m extra)")
-                            }
-                            SwitchRow(
-                                checked = mindfulPauseEnabled,
-                                onCheckedChange = { on ->
-                                    gate.require("Change the mindful pause") {
-                                        mindfulPauseEnabled = on
-                                        GameLockoutCoordinator.setMindfulPauseEnabled(context, on)
-                                    }
-                                }
-                            ) {
-                                Text("10s Mindful Pause Before Games")
-                            }
-                            SwitchRow(
-                                checked = gamingDomainPackEnabled,
-                                onCheckedChange = { on ->
-                                    gate.require("Change web game blocking") {
-                                        WebGameBlocking.setEnabled(context, on)
-                                    }
-                                }
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Block Web Games in Browsers")
-                                    WebGameBlocking.inAppPagesNote(firewall)?.let { note ->
-                                        Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                            SwitchRow(
-                                checked = vpnDnsSinkholeActive,
-                                onCheckedChange = { enable ->
-                                    gate.require(if (enable) "Turn on the DNS sinkhole" else "Turn off the DNS sinkhole") {
-                                        if (enable) {
-                                            if (android.net.VpnService.prepare(context) != null) {
-                                                askForVpnSlot = true
-                                            } else {
-                                                WebGameBlocking.setSinkholeEnabled(context, true)
-                                                WebFilterWatch.start(context)
-                                            }
-                                        } else {
-                                            val stopIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
-                                                action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_STOP
-                                            }
-                                            WebGameBlocking.setSinkholeEnabled(context, false)
-                                            context.startService(stopIntent)
-                                        }
-                                    }
-                                }
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Local DNS Sinkhole (In-App WebViews)")
-                                    Text(
-                                        if (firewall.isActive && firewall.bypassedByPrivateDns) {
-                                            "Private DNS is set to a provider in Android's network settings, so it goes around " +
-                                                "this filter. Set it to Automatic."
-                                        } else if (firewall.dnsSinkholePaused) {
-                                            "Paused while apps are blocked from the internet."
-                                        } else {
-                                            "Needed for pages that open inside apps such as Telegram or Discord. Blocks web games and YouTube there."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            if (!isChildLocked) {
-                                OutlinedButton(onClick = {
-                                    gate.require("Unlock all apps") {
-                                        scope.launch {
-                                            val count = withContext(Dispatchers.IO) {
-                                                GrantsLedger.endLockNow(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
-                                                GameLockoutCoordinator.releaseAllLocks(context)
-                                            }
-                                            statusMessage = "Unlocked all ($count entries restored)."
-                                            refreshState()
-                                        }
-                                    }
-                                }) {
-                                    Text("Unlock All Apps Now")
-                                }
-                            }
-                    }
-                }
-
-                if (deviceRole == DeviceRole.STANDALONE) {
-                    item {
-                        var includeSpotify by remember { mutableStateOf(true) }
-                        var includeYoutube by remember { mutableStateOf(true) }
-                        var pinConfigured by remember { mutableStateOf(ParentCommandEngine.hasLocalParentPin(context)) }
-                        GroupedSection(title = "Shared Phone Mode (1 Device)") {
-                            Text(
-                                text = "Share one phone cleanly: Calls, Messages, Banking & Work stay open, while Games, YouTube & Spotify stay locked behind a Quick PIN & Night Quiet.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            StatusPill(
-                                text = if (pinConfigured) "Quick PIN active" else "No Quick PIN set yet",
-                                tone = if (pinConfigured) StatusTone.GOOD else StatusTone.WARNING
-                            )
-                            SwitchRow(checked = includeYoutube, onCheckedChange = { includeYoutube = it }) {
-                                Text("Include YouTube in Shared Lock", style = MaterialTheme.typography.bodyMedium)
-                            }
-                            SwitchRow(checked = includeSpotify, onCheckedChange = { includeSpotify = it }) {
-                                Text("Include Spotify in Shared Lock", style = MaterialTheme.typography.bodyMedium)
-                            }
-                            var countOnlyYoutube by remember {
-                                mutableStateOf(GameLockoutCoordinator.isCountOnlyYoutubeEnabled(context))
-                            }
-                            SwitchRow(
-                                checked = countOnlyYoutube,
-                                onCheckedChange = { on ->
-                                    gate.require("Change how YouTube is counted") {
-                                        countOnlyYoutube = on
-                                        GameLockoutCoordinator.setCountOnlyYoutubeEnabled(context, on)
-                                        statusMessage = if (on) {
-                                            "YouTube set to Count-Only on this device (never closed/locked)."
-                                        } else {
-                                            "YouTube set to normal quota enforcement."
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text(
-                                    "Count YouTube in session time, but never close/lock it",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            var blockShorts by remember {
-                                mutableStateOf(UrlBarGamingWatcher.loadShortsBlockingPref(context))
-                            }
-                            SwitchRow(
-                                checked = blockShorts,
-                                onCheckedChange = { on ->
-                                    gate.require("Change Shorts blocking") {
-                                        blockShorts = on
-                                        UrlBarGamingWatcher.setShortsBlockingEnabled(context, on)
-                                        statusMessage = if (on) {
-                                            "YouTube Shorts guard enabled (App + Browser /shorts/)."
-                                        } else {
-                                            "YouTube Shorts guard disabled."
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text(
-                                    "Block YouTube Shorts (App + Browser)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            NewPinFields(newPin, if (pinConfigured) "New Quick PIN (4–8 digits, optional)" else "Set 4–8 Digit Quick PIN")
-                            SwitchRow(
-                                checked = useShuffledKeypad,
-                                onCheckedChange = {
-                                    useShuffledKeypad = it
-                                    if (it) shuffledDigits = (0..9).shuffled()
-                                }
-                            ) {
-                                Text("Shuffled keypad (anti-shoulder-surfing)", style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (useShuffledKeypad) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    shuffledDigits.chunked(5).forEach { rowDigits ->
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            rowDigits.forEach { digit ->
-                                                OutlinedButton(
-                                                    onClick = { newPin.type(digit) },
-                                                    modifier = Modifier.weight(1f)
-                                                ) { Text(digit.toString()) }
-                                            }
-                                        }
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OutlinedButton(
-                                            onClick = { newPin.backspace() },
-                                            modifier = Modifier.weight(1f)
-                                        ) { Text("⌫ Backspace") }
-                                        OutlinedButton(
-                                            onClick = { shuffledDigits = (0..9).shuffled() },
-                                            modifier = Modifier.weight(1f)
-                                        ) { Text("Reshuffle") }
-                                    }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = {
-                                    gate.require("Change Shared Phone Mode and its PIN") {
-                                        scope.launch {
-                                            // With a PIN already set, empty fields mean that it stays.
-                                            if (!pinConfigured || !newPin.isEmpty) {
-                                                newPin.problem?.let {
-                                                    statusMessage = it
-                                                    return@launch
-                                                }
-                                                ParentCommandEngine.setLocalParentPin(context, newPin.pin)
-                                                pinConfigured = true
-                                                // Whoever set the PIN is the owner, so show them the codes without asking again.
-                                                OwnerSession.open()
-                                                withContext(Dispatchers.IO) { OwnerSetupSecrets.ensureRecoveryCodes(dao) }
-                                            }
-                                            withContext(Dispatchers.IO) {
-                                                GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify, includeYoutube)
-                                            }
-                                            newPin.clear()
-                                            statusMessage = "Shared Phone Mode active (Games${if (includeYoutube) " + YouTube" else ""}${if (includeSpotify) " + Spotify" else ""} & Night Quiet locked)."
-                                            refreshState()
-                                        }
-                                    }
-                                }) {
-                                    Text(if (pinConfigured) "Activate Shared Mode" else "Set PIN & Activate")
-                                }
-                                if (pinConfigured) {
-                                    OutlinedButton(onClick = {
-                                        gate.require("Remove the Quick PIN") {
-                                            ParentCommandEngine.clearLocalParentPin(context)
-                                            pinConfigured = false
-                                            newPin.clear()
-                                            statusMessage = "Quick PIN cleared."
-                                            scope.launch {
-                                                // Without any code left, nobody could get past the protection.
-                                                withContext(Dispatchers.IO) { SelfProtection.reconcile(context, dao) }
-                                                refreshState()
-                                            }
-                                        }
-                                    }) { Text("Clear PIN") }
-                                }
-                            }
-                            if (pinConfigured) {
-                                OutlinedButton(
-                                    onClick = {
-                                        gate.require("Create new recovery codes") {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) { OwnerSetupSecrets.createRecoveryCodes(dao) }
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("Generate 1-Tap Emergency Recovery Codes") }
-                            }
+                            Text(SEE_WHEN_AND_WHERE)
                         }
                     }
                 }
             }
 
-            // TAB 1: GAMES
+            // TAB 1: APPS
             1 -> {
                 item {
                     OutlinedTextField(
                         value = gameSearch,
                         onValueChange = { gameSearch = it },
-                        label = { Text("Filter detected games") },
+                        label = { Text("Search all apps") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = manualPkgInput,
-                            onValueChange = { manualPkgInput = it },
-                            label = { Text("Add app package") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(onClick = {
-                            gate.require("Add an app to the limit") {
-                                val pkg = manualPkgInput.trim()
-                                if (pkg.isNotEmpty()) {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, pkg, true)
-                                        }
-                                        manualPkgInput = ""
-                                        statusMessage = "Added $pkg (if non-protected)."
-                                        refreshState()
-                                    }
+                val query = gameSearch.trim()
+                fun matches(label: String, pkg: String) =
+                    query.isEmpty() || label.contains(query, ignoreCase = true) || pkg.contains(query, ignoreCase = true)
+                if (query.isEmpty()) item(key = "media") {
+                    GroupedSection(title = "Videos, music and websites") {
+                        SwitchRow(checked = YOUTUBE in limitedPackages, onCheckedChange = { on ->
+                            gate.require("Change whether YouTube is limited") { setLimited(listOf(YOUTUBE), on, "YouTube") }
+                        }) { SwitchLabel("YouTube", "In the app and in browsers") }
+                        if (YOUTUBE in limitedPackages) {
+                            SwitchRow(checked = countOnlyYoutube, onCheckedChange = { on ->
+                                gate.require("Change how YouTube is counted") {
+                                    countOnlyYoutube = on
+                                    GameLockoutCoordinator.setCountOnlyYoutubeEnabled(context, on)
+                                    statusMessage = if (on) "YouTube uses up time, but is never closed." else "YouTube closes when the time is up."
                                 }
-                            }
-                        }) { Text("Add") }
-                    }
-                }
-                val filteredGames = discoveredGames.filter {
-                    gameSearch.isBlank() || it.label.contains(gameSearch, ignoreCase = true) || it.packageName.contains(gameSearch, ignoreCase = true)
-                }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            gate.require("Add all listed apps to the limit") {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        filteredGames.forEach { g ->
-                                            GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, g.packageName, true)
-                                        }
-                                    }
-                                    statusMessage = "Included ${filteredGames.size} games."
-                                    refreshState()
-                                }
-                            }
-                        }) { Text("Select All (${filteredGames.size})") }
-                        OutlinedButton(onClick = {
-                            gate.require("Remove all listed apps from the limit") {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        filteredGames.forEach { g ->
-                                            GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, g.packageName, false)
-                                        }
-                                    }
-                                    statusMessage = "Excluded ${filteredGames.size} games."
-                                    refreshState()
-                                }
-                            }
-                        }) { Text("Clear All") }
-                    }
-                }
-                items(filteredGames, key = { it.packageName }) { game ->
-                    GroupedSection {
-                        SwitchRow(
-                            checked = game.includedInPool,
-                            onCheckedChange = { include ->
-                                gate.require("Change which apps are limited") {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, game.packageName, include)
-                                        }
-                                        refreshState()
-                                    }
-                                }
-                            }
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(game.label, fontWeight = FontWeight.Medium)
-                                val sub = if (game.classification == GameClassification.PWA_HEURISTIC_CANDIDATE) {
-                                    "${game.packageName} • WebAPK/Instant Game (tap to confirm)"
-                                } else game.packageName
-                                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            }) { SwitchLabel("Count YouTube, but never close it", "For learning videos") }
                         }
+                        SwitchRow(checked = blockShorts, onCheckedChange = { on ->
+                            gate.require("Change Shorts blocking") {
+                                blockShorts = on
+                                UrlBarGamingWatcher.setShortsBlockingEnabled(context, on)
+                                statusMessage = if (on) "YouTube Shorts are blocked." else "YouTube Shorts are allowed."
+                            }
+                        }) { SwitchLabel("Block YouTube Shorts", "Other YouTube videos still play") }
+                        if (spotifyInstalled) SwitchRow(checked = SPOTIFY in limitedPackages, onCheckedChange = { on ->
+                            gate.require("Change whether Spotify is limited") { setLimited(listOf(SPOTIFY), on, "Spotify") }
+                        }) { SwitchLabel("Spotify") }
+                        SwitchRow(checked = gamingDomainPackEnabled, onCheckedChange = { on ->
+                            gate.require("Change web game limits") { WebGameBlocking.setEnabled(context, on) }
+                        }) { SwitchLabel("Limit game websites", WebGameBlocking.inAppPagesNote(firewall) ?: "Such as poki.com, in any browser") }
+                        SwitchRow(checked = vpnDnsSinkholeActive, onCheckedChange = { enable ->
+                            gate.require(if (enable) "Turn on the web filter" else "Turn off the web filter") {
+                                if (enable) {
+                                    if (android.net.VpnService.prepare(context) != null) {
+                                        askForVpnSlot = true
+                                    } else {
+                                        WebGameBlocking.setSinkholeEnabled(context, true)
+                                        WebFilterWatch.start(context)
+                                    }
+                                } else {
+                                    val stopIntent = Intent(context, com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService::class.java).apply {
+                                        action = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.ACTION_STOP
+                                    }
+                                    WebGameBlocking.setSinkholeEnabled(context, false)
+                                    context.startService(stopIntent)
+                                }
+                            }
+                        }) {
+                            SwitchLabel(
+                                "Web filter inside other apps",
+                                if (firewall.isActive && firewall.bypassedByPrivateDns) {
+                                    "Private DNS in Android's network settings goes around this filter. Set it to Automatic."
+                                } else if (firewall.dnsSinkholePaused) {
+                                    "Paused while apps are blocked from the internet."
+                                } else {
+                                    "For pages that open inside apps such as Telegram or Discord. Android shows a key symbol while it is on."
+                                }
+                            )
+                        }
+                    }
+                }
+                val shown = discoveredGames.filter { (query.isNotEmpty() || it.packageName !in MEDIA_PACKAGES) && matches(it.label, it.packageName) }
+                for ((title, group, limits) in listOf(
+                    Triple("Limited", shown.filter { it.includedInPool }, false), Triple("Games without a limit", shown.filter { !it.includedInPool }, true)
+                )) {
+                    if (group.isEmpty()) continue
+                    item(key = title) {
+                        Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "$title (${group.size})", style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)
+                            )
+                            if (group.size > 1) TextButton(onClick = {
+                                gate.require(if (limits) "Limit ${group.size} apps" else "Stop limiting ${group.size} apps") {
+                                    setLimited(group.map { it.packageName }, limits, "${group.size} apps")
+                                }
+                            }) { Text(if (limits) "Limit All" else "Limit None") }
+                        }
+                    }
+                    items(group, key = { it.packageName }) { game ->
+                        AppLimitRow(
+                            game.label, game.packageName, checked = game.includedInPool,
+                            note = "Looks like a game from a website. Turn it on if it is one."
+                                .takeIf { game.classification == GameClassification.PWA_HEURISTIC_CANDIDATE },
+                            onChange = { on ->
+                                gate.require("Change which apps are limited") { setLimited(listOf(game.packageName), on, game.label) }
+                            }
+                        )
+                    }
+                }
+                if (query.isEmpty() && !showOtherApps) item(key = "other") {
+                    OutlinedButton(onClick = { showOtherApps = !showOtherApps }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Limit Another App")
+                    }
+                } else {
+                    val known = discoveredGames.mapTo(mutableSetOf()) { it.packageName }
+                    val others = otherApps.filter { it.packageName !in known && it.packageName !in MEDIA_PACKAGES && matches(it.label, it.packageName) }
+                    item(key = "other") {
+                        Text(
+                            when {
+                                others.isNotEmpty() -> "Other apps (${others.size})"
+                                shown.isNotEmpty() -> ""
+                                else -> "No app found. Calls, messages, banking and Android's own apps are never limited."
+                            },
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
+                    }
+                    items(others, key = { it.packageName }) { app ->
+                        AppLimitRow(app.label, app.packageName, checked = false, note = null, onChange = { on ->
+                            gate.require("Change which apps are limited") { setLimited(listOf(app.packageName), on, app.label) }
+                        })
                     }
                 }
             }
 
-            // TAB 2: SCHEDULES & RULES
+            // TAB 2: RULES
             2 -> {
                 item {
-                    GroupedSection(title = "Focus Schedules") {
-                            var sleepLabel by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.name) }
-                            SwitchRow(checked = sleepEnabled, onCheckedChange = { on ->
-                                gate.require(if (on) "Turn on Night Quiet" else "Turn off Night Quiet") {
-                                    sleepEnabled = on
-                                    GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
-                                }
-                            }) {
-                                Text(sleepLabel)
-                            }
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                listOf(
-                                    Triple("22:00–06:30", 22 * 60, 6 * 60 + 30),
-                                    Triple("22:30–06:30", 22 * 60 + 30, 6 * 60 + 30),
-                                    Triple("23:00–07:00", 23 * 60, 7 * 60)
-                                ).forEach { (lbl, startMin, endMin) ->
-                                    FilterChip(
-                                        selected = GameLockoutCoordinator.sleepSchedule.startMinuteOfDay == startMin &&
-                                            GameLockoutCoordinator.sleepSchedule.endMinuteOfDay == endMin,
-                                        onClick = {
-                                            gate.require("Change the Night Quiet hours") {
-                                                GameLockoutCoordinator.setSleepWindow(context, startMin, endMin)
-                                                sleepLabel = GameLockoutCoordinator.sleepSchedule.name
-                                            }
-                                        },
-                                        label = { Text(lbl, maxLines = 1) }
-                                    )
-                                }
-                            }
-                            SwitchRow(checked = studyEnabled, onCheckedChange = { on ->
-                                gate.require(if (on) "Turn on Study Lockout" else "Turn off Study Lockout") {
-                                    studyEnabled = on
-                                    GameLockoutCoordinator.setScheduleEnabled(context, "study", on)
-                                }
-                            }) {
-                                Text("Study Lockout (09:00–12:00)")
-                            }
+                    GroupedSection(title = "Play time") {
+                        ChoiceRow(
+                            selected = mainRule?.enabled == true && !weekendOnly,
+                            onSelect = {
+                                gate.require("Use the same limit every day") { scope.launch { applyQuickPreset(budgetMin.toInt().coerceAtLeast(5), true) } }
+                            },
+                            title = "Every day", detail = "The same limit each day, for all games and limited apps together."
+                        )
+                        MinuteChips(listOf(30, 45, 60, 90, 120), budgetMin.toInt().takeIf { !weekendOnly && mainRule?.enabled == true }) { minutes ->
+                            gate.require("Set the daily limit to ${minutesLabel(minutes)}") { scope.launch { applyQuickPreset(minutes, true) } }
+                        }
+                        ChoiceRow(
+                            selected = mainRule?.enabled == true && weekendOnly,
+                            onSelect = {
+                                gate.require("Allow games only on weekends") { scope.launch { applyQuickPreset(budgetMin.toInt(), true, weekends = true) } }
+                            },
+                            title = "Weekends only", detail = WeekendPool.SUMMARY
+                        )
+                        if (mainRule?.enabled == false) {
+                            Text("Limits are off now. Choosing one of these turns them on.", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Create Custom Rule", fontWeight = FontWeight.SemiBold)
+                    GroupedSection(title = "Times without games") {
+                        SwitchRow(checked = sleepEnabled, onCheckedChange = { on ->
+                            gate.require(if (on) "Turn on Night Quiet" else "Turn off Night Quiet") {
+                                sleepEnabled = on
+                                GameLockoutCoordinator.setScheduleEnabled(context, "sleep", on)
+                            }
+                        }) { SwitchLabel("Night Quiet", "Games stay closed from ${GameLockoutCoordinator.formatMinuteOfDay(sleepStart)} to ${GameLockoutCoordinator.formatMinuteOfDay(sleepEnd)}") }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SLEEP_TIMES.forEach { (startMin, endMin) ->
+                                FilterChip(
+                                    selected = sleepStart == startMin && sleepEnd == endMin,
+                                    onClick = { gate.require("Change the Night Quiet hours") { setSleepWindow(startMin, endMin) } },
+                                    label = { Text("${GameLockoutCoordinator.formatMinuteOfDay(startMin)}–${GameLockoutCoordinator.formatMinuteOfDay(endMin)}", maxLines = 1) }
+                                )
+                            }
+                        }
+                        SwitchRow(checked = studyEnabled, onCheckedChange = { on ->
+                            gate.require(if (on) "Turn on study time" else "Turn off study time") {
+                                studyEnabled = on
+                                GameLockoutCoordinator.setScheduleEnabled(context, "study", on)
+                            }
+                        }) { SwitchLabel("Study time", "Games stay closed from 09:00 to 12:00") }
+                    }
+                }
+                item {
+                    GroupedSection(title = "Reminders") {
+                        SwitchRow(checked = launchPromptEnabled, onCheckedChange = { on ->
+                            gate.require("Change the question before a game") {
+                                launchPromptEnabled = on
+                                GameLaunchPromptManager.setEnabled(context, on)
+                            }
+                        }) {
+                            SwitchLabel(
+                                "Show the time left before a game starts",
+                                "Works after \"Display over other apps\" is allowed in the setup.".takeIf { !canDrawOverlays && !liveA11yEnabled }
+                            )
+                        }
+                        SwitchRow(checked = mindfulPauseEnabled, onCheckedChange = { on ->
+                            gate.require("Change the pause before a game") {
+                                mindfulPauseEnabled = on
+                                GameLockoutCoordinator.setMindfulPauseEnabled(context, on)
+                            }
+                        }) { SwitchLabel("10-second pause before a game", "A breath to decide whether to play") }
+                        SwitchRow(checked = wrapUpEnabled, onCheckedChange = { on ->
+                            gate.require("Change the daily wrap-up") {
+                                wrapUpEnabled = on
+                                DailyWrapUpNotifier.setEnabled(context, on)
+                                if (on && !access.notifications) allowNotifications()
+                            }
+                        }) {
+                            SwitchLabel(
+                                "Evening summary",
+                                if (access.notifications) "A quiet notification after ${DailyWrapUpNotifier.FIRST_HOUR}:00"
+                                else "Notifications are off, so it cannot appear"
+                            )
+                        }
+                        OutlinedButton(onClick = { pinWidget() }, modifier = Modifier.fillMaxWidth()) { Text("Add Home Screen Widget") }
+                        widgetFeedback?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                item {
+                    MoreSection("More options", "Exact times, holidays, study timer and extra rules", showMoreRules) { showMoreRules = !showMoreRules }
+                }
+                if (showMoreRules) {
+                    item {
+                        GroupedSection(title = "Exact times") {
+                            var minutes by remember(budgetMin) { mutableFloatStateOf(budgetMin.coerceIn(5, 240).toFloat()) }
+                            TimeSlider("Limit per day", minutesLabel(minutes.toInt()), minutes, 5f..240f, 5) { minutes = it }
+                            OutlinedButton(
+                                enabled = minutes.toLong() != budgetMin || weekendOnly,
+                                onClick = { gate.require("Set the daily limit to ${minutesLabel(minutes.toInt())}") { scope.launch { applyQuickPreset(minutes.toInt(), true) } } },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Use ${minutesLabel(minutes.toInt())} Every Day") }
+                            // Evening hours after midnight continue past 24, so that the slider runs in one direction.
+                            var start by remember(sleepStart) { mutableFloatStateOf((if (sleepStart < 12 * 60) sleepStart + 1440 else sleepStart).toFloat()) }
+                            var end by remember(sleepEnd) { mutableFloatStateOf(sleepEnd.toFloat()) }
+                            val startMin = start.toInt() % 1440
+                            TimeSlider("Night Quiet starts", GameLockoutCoordinator.formatMinuteOfDay(startMin), start, 18 * 60f..25 * 60f, 15) { start = it }
+                            TimeSlider("Night Quiet ends", GameLockoutCoordinator.formatMinuteOfDay(end.toInt()), end, 4 * 60f..11 * 60f, 15) { end = it }
+                            OutlinedButton(
+                                enabled = startMin != sleepStart || end.toInt() != sleepEnd,
+                                onClick = { gate.require("Change the Night Quiet hours") { setSleepWindow(startMin, end.toInt()) } },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Use These Night Hours") }
+                        }
+                    }
+                    item {
+                        GroupedSection(title = "Holidays and study") {
+                            SwitchRow(checked = holidayGraceOn, onCheckedChange = { enabled ->
+                                gate.require("Change the holiday bonus") {
+                                    val mins = if (enabled) 30 else 0
+                                    holidayGraceOn = enabled
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                                            GrantsLedger.setHolidayGrace(
+                                                context, rule, mins, TrustedTimeClock.now(context = context).trustedUtcMs, "owner"
+                                            )
+                                        }
+                                        refreshState()
+                                    }
+                                    if (deviceRole == DeviceRole.ADULT_PARENT) {
+                                        FamilyCommands.send(context, ParentCommandType.SET_HOLIDAY_GRACE, mins, tag = null)
+                                    }
+                                    statusMessage = if (enabled) "30 extra minutes a day for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "The holiday bonus is off."
+                                }
+                            }) { SwitchLabel("Holiday bonus", "30 extra minutes a day for the next ${GrantsLedger.HOLIDAY_GRACE_DAYS} days") }
+                            TitleAndNote("Study timer", "Closes games and limited apps for a while, starting now.")
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(25, 45, 60).forEach { sprintMin ->
+                                    OutlinedButton(onClick = {
+                                        gate.require("Start a study timer") {
+                                            scope.launch {
+                                                val applied = withContext(Dispatchers.IO) { GameLockoutCoordinator.startStudySprint(context, sprintMin) }
+                                                statusMessage = "Study time for ${applied}m. A Quick Pass ends it earlier."
+                                                refreshState()
+                                            }
+                                        }
+                                    }) { Text("$sprintMin min", maxLines = 1) }
+                                }
+                                TextButton(onClick = {
+                                    gate.require("Stop the study timer") {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { GameLockoutCoordinator.stopStudySprint(context) }
+                                            statusMessage = "The study timer is off."
+                                            refreshState()
+                                        }
+                                    }
+                                }) { Text("Stop") }
+                            }
+                            if (canUseShell) SwitchRow(checked = grayscaleWindDown, onCheckedChange = { on ->
+                                gate.require("Change the grey screen") {
+                                    scope.launch(Dispatchers.IO) {
+                                        val ok = DeviceOwnerEnforcer.setGrayscaleWindDown(on)
+                                        withContext(Dispatchers.Main) {
+                                            if (ok) grayscaleWindDown = on
+                                            else statusMessage = "Android refused this change."
+                                        }
+                                    }
+                                }
+                            }) { SwitchLabel("Grey screen", "Takes the colors away, so the phone is less tempting") }
+                            // It is signed for a second phone, which the shared flavor does not have.
+                            if (!sharedOnly) OutlinedButton(
+                                onClick = {
+                                    gate.require("Create a check-in QR code") {
+                                        val b = ParentCommandEngine.getPairedSecretBase32(context)
+                                        if (b == null) {
+                                            statusMessage = "Pair the two phones first, in the Family tab."
+                                        } else {
+                                            generatedCommandToken = ParentCommandEngine.signCommand(
+                                                TotpEngine.decodeBase32(b),
+                                                ParentCommandType.LOCK_NOW,
+                                                GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
+                                                0,
+                                                ParentCommandEngine.nextParentSequence(context),
+                                                TrustedTimeClock.now().trustedUtcMs
+                                            ).toTokenString()
+                                            statusMessage = "The code is ready in the Family tab. Scanning it pauses games."
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("QR Code That Pauses Games") }
+                        }
+                    }
+                    item {
+                        GroupedSection(title = "Extra rules") {
+                            TitleAndNote("A separate limit for some apps", "For example 20 minutes of one game, on top of the daily limit.")
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(
                                     value = customRuleName,
                                     onValueChange = { customRuleName = it },
-                                    label = { Text("Rule Name") },
+                                    label = { Text("Name") },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f)
                                 )
                                 OutlinedTextField(
                                     value = customRuleMins,
-                                    onValueChange = { customRuleMins = it.filter { ch -> ch.isDigit() } },
-                                    label = { Text("Min/day") },
+                                    onValueChange = { customRuleMins = it.filter { ch -> ch.isDigit() }.take(3) },
+                                    label = { Text("Minutes") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(0.5f)
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(0.6f)
                                 )
-                                Button(onClick = {
-                                    gate.require("Create a rule") {
-                                        val mins = customRuleMins.toIntOrNull() ?: 30
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { GameLockoutCoordinator.createCustomRule(context, customRuleName, mins) }
-                                            customRuleName = ""
-                                            statusMessage = "Created rule ($mins m/day)."
-                                            refreshState()
-                                        }
-                                    }
-                                }) { Text("Create") }
                             }
+                            OutlinedButton(onClick = {
+                                gate.require("Create a rule") {
+                                    val mins = customRuleMins.toIntOrNull() ?: 30
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { GameLockoutCoordinator.createCustomRule(context, customRuleName, mins) }
+                                        customRuleName = ""
+                                        statusMessage = "The rule is ready. Choose its apps now."
+                                        refreshState()
+                                    }
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Create Rule") }
                         }
                     }
-                }
-                items(rules, key = { it.ruleId }) { rule ->
-                    val usage = ruleUsage[rule.ruleId]?.today
-                    var expandedRuleApps by remember(rule.ruleId) { mutableStateOf(false) }
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(rules.filter { it.ruleId != GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }, key = { it.ruleId }) { rule ->
+                        val usedRuleMin = (ruleUsage[rule.ruleId]?.today?.usedMs ?: 0L) / 60_000L
+                        var expandedRuleApps by remember(rule.ruleId) { mutableStateOf(false) }
+                        val members = ruleMembers[rule.ruleId].orEmpty()
+                        GroupedSection {
                             SwitchRow(
                                 checked = rule.enabled,
                                 onCheckedChange = { on ->
@@ -1366,162 +1160,137 @@ fun LockoutRoute(
                                     }
                                 }
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(rule.name, fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        "Used: ${(usage?.usedMs ?: 0L) / 60_000L} min • ${WeekendPool.describe(rule)} • Reset ${rule.resetHour}:00",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
+                                SwitchLabel(
+                                    rule.name,
+                                    "${usedRuleMin}m used • ${WeekendPool.describe(rule)} • " +
+                                        if (members.isEmpty()) "no apps chosen yet" else if (members.size == 1) "1 app" else "${members.size} apps"
+                                )
                             }
-                            if (rule.ruleId != GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = { expandedRuleApps = !expandedRuleApps }) {
-                                        Text(if (expandedRuleApps) "Hide Apps" else "Pick Apps")
-                                    }
-                                    OutlinedButton(onClick = {
-                                        gate.require("Delete ${rule.name}") {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) { dao.deleteCustomRuleWithMembers(rule.ruleId) }
-                                                statusMessage = "Deleted rule ${rule.name}."
-                                                refreshState()
-                                            }
-                                        }
-                                    }) { Text("Delete") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { expandedRuleApps = !expandedRuleApps }) {
+                                    Text(if (expandedRuleApps) "Hide Apps" else "Choose Apps")
                                 }
-                                if (expandedRuleApps && discoveredGames.isNotEmpty()) {
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        discoveredGames.take(8).forEach { app ->
-                                            FilterChip(
-                                                selected = false,
-                                                onClick = {
-                                                    gate.require("Add an app to ${rule.name}") {
-                                                        scope.launch {
-                                                            withContext(Dispatchers.IO) {
-                                                                GameLockoutCoordinator.setAppPoolMembership(context, rule.ruleId, app.packageName, included = true)
-                                                            }
-                                                            statusMessage = "Added ${app.label} to ${rule.name}."
-                                                            refreshState()
+                                TextButton(onClick = {
+                                    gate.require("Delete ${rule.name}") {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { dao.deleteCustomRuleWithMembers(rule.ruleId) }
+                                            statusMessage = "Deleted ${rule.name}."
+                                            refreshState()
+                                        }
+                                    }
+                                }) { Text("Delete") }
+                            }
+                            if (expandedRuleApps && discoveredGames.isEmpty()) {
+                                Text("No games found on this phone.", style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (expandedRuleApps) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    discoveredGames.forEach { app ->
+                                        val isMember = app.packageName in members
+                                        FilterChip(
+                                            selected = isMember,
+                                            onClick = {
+                                                gate.require("Change the apps of ${rule.name}") {
+                                                    scope.launch {
+                                                        withContext(Dispatchers.IO) {
+                                                            GameLockoutCoordinator.setAppPoolMembership(context, rule.ruleId, app.packageName, included = !isMember)
                                                         }
+                                                        refreshState()
                                                     }
-                                                },
-                                                label = { Text("+ ${app.label}") }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                item {
-                    var grayscaleWindDown by remember { mutableStateOf(false) }
-                    val canUseShell by produceState(false) {
-                        value = withContext(Dispatchers.IO) { PrivilegedShellExecutor.isAvailable() }
-                    }
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Focus Sprints, Wind-Down & Earn Time", fontWeight = FontWeight.SemiBold)
-                            if (canUseShell) {
-                                SwitchRow(
-                                    checked = grayscaleWindDown,
-                                    onCheckedChange = { on ->
-                                        gate.require("Change grayscale") {
-                                            scope.launch(Dispatchers.IO) {
-                                                val ok = DeviceOwnerEnforcer.setGrayscaleWindDown(on)
-                                                withContext(Dispatchers.Main) {
-                                                    grayscaleWindDown = if (ok) on else grayscaleWindDown
-                                                    statusMessage = if (ok) "Grayscale Wind-Down ${if (on) "ON" else "OFF"}." else "Requires root or Shizuku."
                                                 }
-                                            }
-                                        }
-                                    }
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Grayscale Wind-Down")
-                                        Text(
-                                            "Turns the display grey. Needs root or Shizuku.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            label = { Text(app.label) }
                                         )
                                     }
                                 }
-                            }
-                            Text("Study Sprint Allowlist (pauses distracting apps):", style = MaterialTheme.typography.bodySmall)
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(25, 45, 60).forEach { sprintMin ->
-                                    OutlinedButton(
-                                        onClick = {
-                                            gate.require("Start a study sprint") {
-                                                scope.launch {
-                                                    val applied = withContext(Dispatchers.IO) {
-                                                        GameLockoutCoordinator.startStudySprint(context, sprintMin)
-                                                    }
-                                                    statusMessage = "Study Sprint active for ${applied}m."
-                                                    refreshState()
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("${sprintMin}m", maxLines = 1) }
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        gate.require("Stop the study sprint") {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) { GameLockoutCoordinator.stopStudySprint(context) }
-                                                statusMessage = "Study Sprint stopped."
-                                                refreshState()
-                                            }
-                                        }
-                                    }
-                                ) { Text("Stop") }
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        gate.require("Award 15 minutes") {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    GameLockoutCoordinator.grantEarnedTimeMinutes(context, 15, "chore_or_study")
-                                                }
-                                                statusMessage = "Awarded +15m Earn Time credit."
-                                                refreshState()
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Earn Time +15m") }
-                                // It is signed for a second phone, which the shared flavor does not have.
-                                if (!sharedOnly) OutlinedButton(
-                                    onClick = {
-                                        gate.require("Create a TapBlok QR") {
-                                            val b = ParentCommandEngine.getPairedSecretBase32(context)
-                                            if (b == null) {
-                                                statusMessage = "Pair a Primary/Household phone first to sign TapBlok check-in QR."
-                                            } else {
-                                                generatedCommandToken = ParentCommandEngine.signCommand(
-                                                    TotpEngine.decodeBase32(b),
-                                                    ParentCommandType.LOCK_NOW,
-                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                    0,
-                                                    ParentCommandEngine.nextParentSequence(context),
-                                                    TrustedTimeClock.now().trustedUtcMs
-                                                ).toTokenString()
-                                                statusMessage = "Household TapBlok Check-In QR ready in Family tab."
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("TapBlok QR") }
                             }
                         }
                     }
                 }
             }
 
-            // TAB 3: SECURITY, TOTP & RECOVERY
+            // TAB 3: GUARD
             3 -> {
+                if (deviceRole == DeviceRole.STANDALONE) item {
+                    GroupedSection(title = "Parent PIN") {
+                        StatusPill(
+                            text = if (pinConfigured) "PIN is set" else "No PIN yet",
+                            tone = if (pinConfigured) StatusTone.GOOD else StatusTone.WARNING
+                        )
+                        if (!pinConfigured) Text("Without a PIN anyone can change the limits.", style = MaterialTheme.typography.bodySmall)
+                        if (pinConfigured && !editsPin) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { editsPin = !editsPin }) { Text("Change PIN") }
+                                OutlinedButton(onClick = {
+                                    gate.require("Create new recovery codes") {
+                                        scope.launch { withContext(Dispatchers.IO) { OwnerSetupSecrets.createRecoveryCodes(dao) } }
+                                    }
+                                }) { Text("New Recovery Codes") }
+                            }
+                            Text(
+                                "Recovery codes open OmniGuard if you forget the PIN. New ones replace the old ones.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            NewPinFields(newPin, "New PIN, 4 to 8 digits")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    gate.require(if (pinConfigured) "Change the PIN" else "Set a PIN") {
+                                        scope.launch {
+                                            newPin.problem?.let {
+                                                statusMessage = it
+                                                return@launch
+                                            }
+                                            val isFirst = !pinConfigured
+                                            ParentCommandEngine.setLocalParentPin(context, newPin.pin)
+                                            pinConfigured = true
+                                            editsPin = false
+                                            newPin.clear()
+                                            // Whoever set the PIN is the owner, so show them the codes without asking again.
+                                            OwnerSession.open()
+                                            withContext(Dispatchers.IO) {
+                                                OwnerSetupSecrets.ensureRecoveryCodes(dao)
+                                                if (isFirst) {
+                                                    GameLockoutCoordinator.activateSharedDeviceDefaults(
+                                                        context, includeSpotify = true, includeYoutube = true
+                                                    )
+                                                }
+                                            }
+                                            statusMessage = if (isFirst) "The PIN is set. Games, YouTube and Spotify are limited, and Night Quiet is on." else "The PIN is changed."
+                                            refreshState()
+                                        }
+                                    }
+                                }) { Text("Save PIN") }
+                                if (pinConfigured) {
+                                    TextButton(onClick = { editsPin = !editsPin; newPin.clear() }) { Text("Cancel") }
+                                    TextButton(onClick = {
+                                        gate.require("Remove the PIN, so that anyone can change the limits") {
+                                            ParentCommandEngine.clearLocalParentPin(context)
+                                            pinConfigured = false
+                                            editsPin = false
+                                            newPin.clear()
+                                            statusMessage = "The PIN is removed."
+                                            scope.launch {
+                                                // Without any code left, nobody could get past the protection.
+                                                withContext(Dispatchers.IO) { SelfProtection.reconcile(context, dao) }
+                                                refreshState()
+                                            }
+                                        }
+                                    }) { Text("Remove PIN", color = MaterialTheme.colorScheme.error) }
+                                }
+                            }
+                        }
+                        SwitchRow(
+                            checked = childSharesFingerprint,
+                            onCheckedChange = { on ->
+                                gate.require("Change fingerprint unlock") {
+                                    childSharesFingerprint = on
+                                    ParentModeManager.setChildSharesFingerprint(context, on)
+                                }
+                            }
+                        ) { SwitchLabel("My child's finger is saved on this phone", "Then a fingerprint never opens limits, only the PIN or a code") }
+                    }
+                }
                 item {
                     SelfProtectionCard(
                         gate = gate,
@@ -1539,166 +1308,145 @@ fun LockoutRoute(
                     AppUpdateCard(gate = gate, refreshKey = listOf(resumeTick, access), onMessage = { statusMessage = it })
                 }
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Second-Device Lock (TOTP)", fontWeight = FontWeight.SemiBold)
+                    GroupedSection(title = "Codes from a second phone") {
+                        Text(
+                            "An authenticator app on your own phone shows a new 6-digit code every 30 seconds. It works here like the PIN.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (totpConfig?.enabled == true) StatusPill(text = "On", tone = StatusTone.GOOD)
+                        val pendingSecret = pendingTotpSecret
+                        if (pendingSecret == null) OutlinedButton(onClick = {
+                            gate.require("Set up codes from a second phone") {
+                                scope.launch {
+                                    OwnerSetupSecrets.beginTotpSetup()
+                                    totpConfirmInput = ""
+                                }
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) { Text(if (totpConfig?.enabled == true) "Set Up Again" else "Set Up") }
+
+                        if (totpConfig?.enabled == true) {
+                            SwitchRow(checked = partnerMode, onCheckedChange = { on ->
+                                gate.require("Change screenshot protection") {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { totpConfig?.let { dao.upsertTotpConfig(it.copy(partnerMode = on)) } }
+                                        refreshState()
+                                    }
+                                }
+                            }) { SwitchLabel("Somebody else holds the codes", "Blocks screenshots of this app") }
+                        }
+                        if (pendingSecret != null && !secretsVisible) {
+                            OutlinedButton(onClick = { gate.require("Continue the setup of the codes") {} }) { Text("Continue Setup") }
+                        }
+                        if (pendingSecret != null && secretsVisible) {
+                            val otpUri = TotpEngine.buildOtpAuthUri("User", "OmniMonitor", pendingSecret)
+                            Text("1. Add this key to the authenticator app on your own phone.", style = MaterialTheme.typography.bodyMedium)
+                            Text(pendingSecret, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = {
-                                    gate.require("Set up the authenticator lock") {
+                                OutlinedButton(onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("OmniGuard authenticator link", otpUri))
+                                    statusMessage = "Copied. Paste it into the authenticator app."
+                                }) { Text("Copy Link") }
+                                OutlinedButton(onClick = {
+                                    OwnerSession.keepThroughPicker()
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(otpUri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                                        .onFailure {
+                                            OwnerSession.onPickerResult()
+                                            statusMessage = "No authenticator app found on this phone."
+                                        }
+                                }) { Text("Open App") }
+                            }
+                            Text("2. Type the 6-digit code that it shows.", style = MaterialTheme.typography.bodyMedium)
+                            OutlinedTextField(
+                                value = totpConfirmInput,
+                                onValueChange = { totpConfirmInput = it.filter(Char::isDigit).take(6) },
+                                label = { Text("6-digit code") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = totpConfirmInput.length == 6,
+                                    onClick = {
+                                        val code = totpConfirmInput
                                         scope.launch {
-                                            OwnerSetupSecrets.beginTotpSetup()
+                                            val ok = withContext(Dispatchers.IO) {
+                                                OwnerAuth.isAuthorized(context, dao) &&
+                                                    OwnerSetupSecrets.confirmTotpSetup(
+                                                        dao, code, TrustedTimeClock.now().trustedUtcMs
+                                                    )
+                                            }
                                             totpConfirmInput = ""
-                                            statusMessage = "Add the secret to your authenticator, then enter its code to turn the lock on."
+                                            if (ok) OwnerSession.open()
+                                            statusMessage = if (ok) {
+                                                "Codes from your second phone work now."
+                                            } else {
+                                                "That code does not match. Check the authenticator and try again."
+                                            }
+                                            refreshState()
                                         }
                                     }
-                                }) { Text(if (totpConfig?.enabled == true) "Rotate Lock" else "Enable Lock") }
-
-                                if (totpConfig?.enabled == true) {
-                                    OutlinedButton(onClick = {
-                                        gate.require("Change partner mode") {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) { totpConfig?.let { dao.upsertTotpConfig(it.copy(partnerMode = !it.partnerMode)) } }
-                                                refreshState()
-                                            }
-                                        }
-                                    }) { Text(if (partnerMode) "Partner: ON" else "Partner: OFF") }
-                                }
-                            }
-
-                            val pendingSecret = pendingTotpSecret
-                            if (pendingSecret != null && !secretsVisible) {
-                                OutlinedButton(onClick = { gate.require("Continue authenticator setup") {} }) {
-                                    Text("Continue Setup")
-                                }
-                            }
-                            if (pendingSecret != null && secretsVisible) {
-                                val otpUri = TotpEngine.buildOtpAuthUri("User", "OmniMonitor", pendingSecret)
-                                Text("Secret: $pendingSecret", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                OutlinedTextField(
-                                    value = totpConfirmInput,
-                                    onValueChange = { totpConfirmInput = it.filter(Char::isDigit).take(6) },
-                                    label = { Text("6-digit code from the authenticator") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        enabled = totpConfirmInput.length == 6,
-                                        onClick = {
-                                            val code = totpConfirmInput
-                                            scope.launch {
-                                                val ok = withContext(Dispatchers.IO) {
-                                                    OwnerAuth.isAuthorized(context, dao) &&
-                                                        OwnerSetupSecrets.confirmTotpSetup(
-                                                            dao, code, TrustedTimeClock.now().trustedUtcMs
-                                                        )
-                                                }
-                                                totpConfirmInput = ""
-                                                if (ok) OwnerSession.open()
-                                                statusMessage = if (ok) {
-                                                    "Second-device lock is on. Save your recovery codes."
-                                                } else {
-                                                    "That code does not match. Check the authenticator and try again."
-                                                }
-                                                refreshState()
-                                            }
-                                        }
-                                    ) { Text("Confirm") }
-                                    OutlinedButton(onClick = { OwnerSetupSecrets.cancelTotpSetup() }) { Text("Cancel") }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("OmniMonitor TOTP URI", otpUri))
-                                        statusMessage = "Copied otpauth:// URI."
-                                    }) { Text("Copy URI") }
-                                    OutlinedButton(onClick = {
-                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(otpUri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                                            .onFailure { statusMessage = "No authenticator app found." }
-                                    }) { Text("Open Auth App") }
-                                }
-                            }
-
-                            if (!isChildLocked) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = {
-                                        gate.require("Start a 15-minute pass") {
-                                            scope.launch {
-                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                                withContext(Dispatchers.IO) {
-                                                    GrantsLedger.startPass(context, TimedPassAndFriction.createTimedPass(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, nowUtc, "runtime"))
-                                                    GameLockoutCoordinator.releaseAllLocks(context)
-                                                }
-                                                statusMessage = "15-min pass active."
-                                            }
-                                        }
-                                    }) { Text("15m Pass") }
-                                    OutlinedButton(onClick = {
-                                        gate.require("Start a 24-hour break-glass") {
-                                            scope.launch {
-                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                                withContext(Dispatchers.IO) {
-                                                    GrantsLedger.startPass(context, TimedPassAndFriction.createBreakGlassTimer(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, nowUtc, "runtime"))
-                                                    GameLockoutCoordinator.releaseAllLocks(context)
-                                                }
-                                                statusMessage = "24h Break-Glass started."
-                                            }
-                                        }
-                                    }) { Text("24h Break-Glass") }
-                                    OutlinedButton(onClick = {
-                                        gate.require("Export the digest") {
-                                            scope.launch {
-                                                val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, ruleUsage.values.mapNotNull { it.today }, events)
-                                                val outFile = withContext(Dispatchers.IO) {
-                                                    ShareLinkUtils.shareCsv(
-                                                        context, "OmniMonitor Digest", "omnimonitor_digest_${System.currentTimeMillis()}.csv", csv
-                                                    )
-                                                }
-                                                statusMessage = "Saved Digest CSV (${csv.lines().size - 1} rows) to ${outFile.name}."
-                                            }
-                                        }
-                                    }) { Text("Digest CSV") }
-                                }
+                                ) { Text("Confirm") }
+                                TextButton(onClick = { OwnerSetupSecrets.cancelTotpSetup() }) { Text("Cancel") }
                             }
                         }
                     }
                 }
 
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MoreSection("Technical Diagnostics", "Tests, a list of events and help with a computer", showTechDiagnostics) {
+                        showTechDiagnostics = !showTechDiagnostics
+                    }
+                }
+                if (showTechDiagnostics) {
+                    item { LockSelfTestCard() }
+                    item {
+                        GroupedSection(title = "Troubleshooting") {
                             if (!isChildLocked) {
                                 SwitchRow(checked = drillMode, onCheckedChange = { on ->
-                                    gate.require(if (on) "Turn on Practice Mode" else "Turn off Practice Mode") {
+                                    gate.require(if (on) "Turn on practice mode" else "Turn off practice mode") {
                                         drillMode = on
                                         GameLockoutCoordinator.drillModeEnabled = on
                                     }
-                                }) {
-                                    Text("Practice Mode (No Real Lock)")
-                                }
+                                }) { SwitchLabel("Practice mode", "Time is counted, but nothing is closed") }
+                                TitleAndNote("An app stays closed although it should be open?", null)
+                                OutlinedButton(onClick = {
+                                    gate.require("Open all closed apps") {
+                                        scope.launch {
+                                            val count = withContext(Dispatchers.IO) {
+                                                GrantsLedger.endLockNow(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
+                                                GameLockoutCoordinator.releaseAllLocks(context)
+                                            }
+                                            statusMessage = if (count == 0) "No app was closed by OmniGuard." else "Opened $count apps again."
+                                            refreshState()
+                                        }
+                                    }
+                                }, modifier = Modifier.fillMaxWidth()) { Text("Open All Closed Apps") }
+                                OutlinedButton(onClick = {
+                                    gate.require("Export the list of events") {
+                                        scope.launch {
+                                            val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, ruleUsage.values.mapNotNull { it.today }, events)
+                                            val outFile = withContext(Dispatchers.IO) {
+                                                ShareLinkUtils.shareCsv(
+                                                    context, "OmniGuard events", "omnimonitor_digest_${System.currentTimeMillis()}.csv", csv
+                                                )
+                                            }
+                                            statusMessage = "Saved as ${outFile.name}."
+                                        }
+                                    }
+                                }, modifier = Modifier.fillMaxWidth()) { Text("Export Events (CSV)") }
                             }
-                            if (healthStatus != null && healthStatus!!.protectionDegraded) {
-                                Text("Protection is not complete. The Setup card shows what is missing.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            if (healthStatus?.protectionDegraded == true) {
+                                Text("Protection is not complete. \"Needs Attention\" on the Overview shows what is missing.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                             }
-                            if (isFocusFirstMode) {
-                                OutlinedButton(
-                                    onClick = { showTechDiagnostics = !showTechDiagnostics },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(if (showTechDiagnostics) "Technical & Diagnostics ▴" else "Technical & Diagnostics ▾")
-                                }
+                            Text("How apps are closed: ${PrivilegedShellExecutor.modeLabel()}", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { showAdbSheet = !showAdbSheet }) {
+                                Text(if (showAdbSheet) "Hide Computer Commands" else "Rescue With a Computer (ADB)")
                             }
-                            if (showTechDiagnostics) {
-                                if (healthStatus != null) {
-                                    Text("Lock method: ${PrivilegedShellExecutor.modeLabel()}", style = MaterialTheme.typography.bodySmall)
-                                }
-                                OutlinedButton(onClick = { showAdbSheet = !showAdbSheet }) {
-                                    Text(if (showAdbSheet) "Hide ADB Recovery" else "ADB Emergency Recovery")
-                                }
-                                if (showAdbSheet) {
-                                    Text("adb shell pm unsuspend --user 0 <package>", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                    Text("adb shell cmd appops set --uid <uid> PICTURE_IN_PICTURE allow", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                }
+                            if (showAdbSheet) {
+                                Text("adb shell pm unsuspend --user 0 <package>", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                Text("adb shell cmd appops set --uid <uid> PICTURE_IN_PICTURE allow", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -1714,7 +1462,7 @@ fun LockoutRoute(
                             onDismissRequest = { confirmChildSwitch = false },
                             title = { Text("Switch to Two Phones (Personal)?") },
                             text = {
-                                Text("This hides full telemetry tabs and activates Focus Guard limits. You will need your Primary Phone TOTP, Quick PIN, or Recovery Code to switch back.")
+                                Text("This hides full telemetry tabs and activates Focus Guard limits. You need a code from the parent's phone, the PIN or a recovery code to switch back.")
                             },
                             confirmButton = {
                                 Button(onClick = {
@@ -1755,7 +1503,7 @@ fun LockoutRoute(
                                                                 ParentCommandEngine.hasLocalParentPin(context) ||
                                                                 ParentCommandEngine.getPairedSecretBase32(context) != null
                                                             if (!hasUnlockPath) {
-                                                                statusMessage = "Set up a Quick PIN, TOTP, or Primary Pairing before switching to Personal mode."
+                                                                statusMessage = "Set a PIN or pair the parent's phone first. Otherwise nobody could switch back."
                                                                 return@launch
                                                             }
                                                             confirmChildSwitch = true
@@ -2185,7 +1933,7 @@ fun LockoutRoute(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "6-Digit Pair PIN: ${pairingOffer!!.pin6Digit}",
+                                    "6-digit code: ${pairingOffer!!.pin6Digit}",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontFamily = FontFamily.Monospace
                                 )
@@ -2222,7 +1970,7 @@ fun LockoutRoute(
                                 }) { Text("Apply Signed Token") }
 
                                 val isOwner = DeviceOwnerEnforcer.isDeviceOwner(context)
-                                Text("Device Owner (T2+ Non-Uninstallable): ${if (isOwner) "ACTIVE" else "Not provisioned"}", fontWeight = FontWeight.Medium)
+                                Text("Device Owner: ${if (isOwner) "ACTIVE" else "Not provisioned"}", fontWeight = FontWeight.Medium)
                                 if (isOwner) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = {
@@ -2248,7 +1996,7 @@ fun LockoutRoute(
                                             statusMessage = if (ok) {
                                                 "Full lockdown is on: no factory reset, USB debugging, new users or VPN changes."
                                             } else {
-                                                "Set a Quick PIN or pair a phone first, so that this can be undone."
+                                                "Set a PIN or pair a phone first, so that this can be undone."
                                             }
                                         }
                                     }) { Text("Full Lockdown") }
@@ -2273,25 +2021,25 @@ fun LockoutRoute(
             }
         }
     }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun LockoutScreen(
-    rules: List<LockRuleEntity>,
-    usages: List<LockPoolUsageEntity>,
-    activeSuspensions: List<LockSuspensionEntity>,
-    activePipJournals: List<PipAppOpJournalEntity>,
-    partnerModeEnabled: Boolean,
-    drillModeEnabled: Boolean,
-    onToggleDrillMode: (Boolean) -> Unit,
-    onReleaseAllLocks: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
-        Text("Game Lockout & Focus", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Button(onClick = onReleaseAllLocks) { Text("Release All OmniMonitor Locks") }
+        if (selectedTab == 0) {
+            QuickActionsBar(
+                today = today,
+                offersParentMode = offersParentMode,
+                onAdd = { reviewedMinutes = it },
+                onChooseTime = { choosesTime = true },
+                onPause = { pause ->
+                    gate.require(if (pause) "Pause games for today" else "Open games again") { scope.launch { setPausedToday(pause) } }
+                },
+                onParentMode = { start ->
+                    // Ending only closes something, so it needs no PIN.
+                    if (start) gate.require("Pause all limits for you") { scope.launch { switchParentMode(true) } }
+                    else scope.launch { switchParentMode(false) }
+                },
+                onLimitsOn = {
+                    gate.require("Turn limits on") { scope.launch { applyQuickPreset(budgetMin.toInt(), true, weekendOnly) } }
+                }
+            )
+        }
     }
 }
 
@@ -2311,4 +2059,64 @@ private fun RestrictedAppsLine(apps: List<String>) {
     } else {
         Text("Restricted (${apps.size}): ${apps.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
     }
+}
+
+private const val YOUTUBE = "com.google.android.youtube"
+private const val SPOTIFY = "com.spotify.music"
+private val MEDIA_PACKAGES = setOf(YOUTUBE, SPOTIFY)
+
+/** Start and end of Night Quiet, in minutes of the day. */
+private val SLEEP_TIMES = listOf(21 * 60 to 6 * 60 + 30, 22 * 60 to 6 * 60 + 30, 23 * 60 to 7 * 60)
+
+internal data class OtherApp(val packageName: String, val label: String)
+
+/** Every app with an icon that may be limited, also those that are no game. */
+internal fun findOtherApps(context: Context): List<OtherApp> {
+    val pm = context.packageManager
+    val protected = ProtectedPackageGuard.collectDynamicProtectedPackages(context)
+    val launchable = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    return runCatching { pm.queryIntentActivities(launchable, 0) }.getOrDefault(emptyList())
+        .distinctBy { it.activityInfo.packageName }
+        .filter {
+            val pkg = it.activityInfo.packageName
+            pkg !in GameClassifier.NEVER_AUTO_LOCK_PACKAGES && !ProtectedPackageGuard.isUntouchedEssential(pkg) &&
+                !ProtectedPackageGuard.isProtectedStatic(pkg, protected, context.packageName).isProtected
+        }
+        .map { OtherApp(it.activityInfo.packageName, it.loadLabel(pm).toString()) }
+        .sortedBy { it.label.lowercase() }
+}
+
+@Composable
+private fun AppLimitRow(label: String, packageName: String, checked: Boolean, note: String?, onChange: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    var icon by remember(packageName) { mutableStateOf(AppIconCache.getCached("$packageName:mono=false")) }
+    LaunchedEffect(packageName) { icon = AppIconCache.loadIcon(context, packageName) }
+    SwitchRow(checked = checked, onCheckedChange = onChange) {
+        Row(
+            Modifier.weight(1f).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AppBadge(label, icon?.asImageBitmap())
+            Column(Modifier.weight(1f)) { TitleAndNote(label, note) }
+        }
+    }
+}
+
+@Composable
+private fun TimeSlider(
+    title: String, value: String, position: Float, range: ClosedFloatingPointRange<Float>, stepMinutes: Int, onChange: (Float) -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Text(value, style = MaterialTheme.typography.titleMedium)
+    }
+    Slider(
+        value = position.coerceIn(range),
+        onValueChange = { onChange((it / stepMinutes).roundToInt() * stepMinutes.toFloat()) },
+        valueRange = range,
+        modifier = Modifier.semantics {
+            contentDescription = title
+            stateDescription = value
+        }
+    )
 }

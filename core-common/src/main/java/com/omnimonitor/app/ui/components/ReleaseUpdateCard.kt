@@ -59,7 +59,7 @@ fun ReleaseUpdateCard(
 
     GroupedSection(title = "App Updates") {
         note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        Text("Installed: ${installed.versionName} (version code ${installed.longVersionCode})")
+        Text("Installed: ${installed.versionName} (build ${installed.longVersionCode})")
         status?.let { now ->
             when {
                 now.availableTag != null -> StatusPill(text = "Update ${now.availableTag} available", tone = StatusTone.WARNING)

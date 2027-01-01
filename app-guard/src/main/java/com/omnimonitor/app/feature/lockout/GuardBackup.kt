@@ -101,7 +101,7 @@ object GuardBackup {
                 "web blocking, Shorts, Shared Phone Mode and protection."
         } else {
             restored += applied.labels
-            if (applied.sinkholeNeedsConsent) steps += "Turn on the Local DNS Sinkhole again on Overview. Android asks for it once."
+            if (applied.sinkholeNeedsConsent) steps += "Turn on the web filter again under Apps. Android asks for it once."
             if (applied.wasPaired && ParentCommandEngine.getPairedSecretBase32(context) == null) {
                 steps += "Pair the two phones again. Pairing is not part of a backup."
             }

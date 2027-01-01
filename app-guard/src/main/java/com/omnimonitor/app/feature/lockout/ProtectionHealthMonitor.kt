@@ -86,7 +86,7 @@ object ProtectionHealthMonitor {
             degradedReasons = degraded,
             deviceAdminActive = isAdmin,
             deviceOwnerActive = isOwner,
-            deviceAdminLabel = "Device admin blocks uninstalling and force stop. Protection keeps its off switch behind the PIN.",
+            deviceAdminLabel = "Device admin keeps OmniGuard in place. Its off switch is behind the PIN.",
             postNotificationsGranted = notifGranted
         )
     }

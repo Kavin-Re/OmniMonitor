@@ -57,8 +57,8 @@ class SwitchSemanticsTest {
 
     @Test
     fun consoleSwitches_carryTheirLabel() {
-        compose.setContent { LockoutRoute(usageAccessGranted = true) }
-        val label = hasText("10s Mindful Pause Before Games")
+        compose.setContent { LockoutRoute(usageAccessGranted = true, initialTabIndex = 2) }
+        val label = hasText("10-second pause before a game")
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(label)
         compose.onNode(isSwitch and label).assertIsOff()
     }
@@ -67,6 +67,6 @@ class SwitchSemanticsTest {
     fun parentDoor_saysWhatTheLongPressDoes() {
         compose.setContent { ChildMySpaceScreen(DataPlanSettings(), {}, {}, {}) }
         val node = compose.onNodeWithText("My Space").fetchSemanticsNode()
-        assertEquals("Open Primary Phone access", node.config[SemanticsActions.OnLongClick].label)
+        assertEquals("Open the parent console", node.config[SemanticsActions.OnLongClick].label)
     }
 }

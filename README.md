@@ -33,7 +33,7 @@ All three apps update themselves from this repository's latest GitHub release (`
 3. Add the variable (not a secret), in the same environment or for the repository, `OMNI_CERT_SHA256`: the `SHA256:` line that `keytool -list -v -keystore omni-release.jks -alias omniguard` prints. A release signed with any other key is refused, because no phone could install it as an update.
 4. Wait until CI is green on `master`, then push a tag such as `v0.4.0`. A tag such as `v0.4.0-rc1` becomes a prerelease, which phones ignore. The workflow refuses a tag that is not on `master`, not newer than the latest release, already released, or without a green CI run. It builds the APKs without the key, waits for your approval, signs them in a job of its own, and publishes them in a third one. A run by hand does everything except publishing.
 
-Install the first signed release by hand. Debug builds have another key and cannot be updated by a release: save a backup in OmniGuard (Guard, Backup), uninstall the debug build, install the release, and choose `Restore a Backup` on its first screen.
+Install the first signed release by hand. Debug builds have another key and cannot be updated by a release: save a backup in OmniGuard (Guard, Backup), uninstall the debug build, install the release, and choose `I Have a Backup` on its first screen.
 
 Keep `r8-mappings.zip` of each release. It turns the line numbers of a crash report back into names (`retrace`).
 

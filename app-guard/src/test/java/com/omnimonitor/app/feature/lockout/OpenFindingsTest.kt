@@ -154,7 +154,7 @@ class OpenFindingsTest {
         assertNull(WebGameBlocking.inAppPagesNote(FirewallState()))
         for (gap in listOf(
             filtering.copy(isActive = false), filtering.copy(dnsSinkholePaused = true), filtering.copy(bypassedByPrivateDns = true)
-        )) assertTrue(WebGameBlocking.inAppPagesNote(gap)!!.contains("Local DNS Sinkhole"))
+        )) assertTrue(WebGameBlocking.inAppPagesNote(gap)!!.contains("web filter below"))
     }
 
     // P2-13

@@ -16,6 +16,7 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -75,6 +76,14 @@ class BackupAndPinScreenTest {
 
     private fun type(tag: String, text: String) = compose.onNodeWithTag(tag).performScrollTo().performTextInput(text)
 
+    /** With the number keys of the app. They come up with the first tap into the field. */
+    private fun typeNewPin(pin: String, repeat: String) {
+        compose.onNodeWithTag(NEW_PIN_TAG).performScrollTo().performClick()
+        compose.typeDigits(NEW_PIN_TAG, pin)
+        tap("Next")
+        compose.typeDigits(NEW_PIN_TAG, repeat)
+    }
+
     /** What the file picker was asked for, answered with [file]. */
     private fun answerPicker(): Intent {
         until { shadowOf(compose.activity).peekNextStartedActivityForResult() != null }
@@ -118,18 +127,20 @@ class BackupAndPinScreenTest {
             OwnerGateDialog(gate)
             BackupCard(gate, rememberBackupActions(onRestored = { restarted++ }) { message = it })
         }
+        compose.onAllNodesWithTag(BACKUP_PASSPHRASE_TAG).assertCountEquals(0)
+        compose.onNodeWithText("Save Backup").performClick()
         compose.onNodeWithTag(BACKUP_PASSPHRASE_TAG).performTextInput("correct horse")
         compose.onNodeWithTag(BACKUP_REPEAT_TAG).performTextInput("correct hors")
-        compose.onNodeWithText("Save Backup").performClick()
+        compose.onNodeWithText("Choose Where to Save").performClick()
         until { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
         assertNull(shadowOf(compose.activity).peekNextStartedActivityForResult())
-        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("4829")
+        compose.typeCode(OWNER_GATE_INPUT_TAG, "4829")
         compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
-        until { "same passphrase" in message }
+        until { "same password" in message }
 
         compose.onNodeWithTag(BACKUP_REPEAT_TAG).performTextInput("e")
         assertTrue(needsBackupBeforeRelease(GuardBackup.lastExportUtc(context), isTestBuild = true))
-        compose.onNodeWithText("Save Backup").performClick()
+        compose.onNodeWithText("Choose Where to Save").performClick()
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, answerPicker().action)
         until { "saved and checked" in message }
         file.inputStream().use { GuardBackup.verify(context, it, "correct horse".toCharArray()) }
@@ -149,21 +160,19 @@ class BackupAndPinScreenTest {
     @Test
     fun aMistypedPin_isNotSaved_andTheCodesMustBeKept() {
         showSetup()
-        type(NEW_PIN_TAG, "4829")
-        type(REPEAT_PIN_TAG, "4820")
-        tap("Enable Shared Phone Mode")
+        typeNewPin("4829", "4820")
+        tap("Save and Continue")
         waitFor("The two PINs are not the same.")
         assertFalse(ParentCommandEngine.hasLocalParentPin(context))
 
-        compose.onNodeWithTag(REPEAT_PIN_TAG).performScrollTo()
-        // Correct the last digit.
-        compose.onNodeWithTag(REPEAT_PIN_TAG).performTextReplacement("4829")
-        tap("Enable Shared Phone Mode")
+        compose.onNodeWithContentDescription("Delete last digit").performScrollTo().performClick()
+        compose.typeDigits(NEW_PIN_TAG, "9")
+        tap("Save and Continue")
         waitFor("Save your recovery codes")
         assertTrue(ParentCommandEngine.verifyLocalParentPin(context, "4829"))
         assertTrue(compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
 
-        val done = "Saved — Open OmniGuard"
+        val done = "Saved, Continue"
         compose.onNodeWithText(done).assertIsNotEnabled()
         type(RECOVERY_CODE_CHECK_TAG, "nothing")
         compose.onNodeWithText(done).assertIsNotEnabled()
@@ -171,6 +180,10 @@ class BackupAndPinScreenTest {
         compose.waitForIdle()
         compose.onNodeWithText(done).assertIsEnabled()
         tap(done)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            waitFor("Turn on time reminders")
+            tap("Not Now")
+        }
         until { finished == 1 }
     }
 
@@ -195,9 +208,9 @@ class BackupAndPinScreenTest {
             dao.upsertRule(rule.copy(dailyBudgetMs = 10 * 60_000L))
         }
         showSetup()
-        tap("Restore a Backup")
+        tap("I Have a Backup")
         type(BACKUP_PASSPHRASE_TAG, "correct horse")
-        tap("Choose the .ombk File")
+        tap("Choose the Backup File")
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, answerPicker().action)
         until { restarted == 1 }
         assertEquals(45L, runBlocking { dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)!!.dailyBudgetMs } / 60_000L)
@@ -213,10 +226,9 @@ class BackupAndPinScreenTest {
         runBlocking { GuardBackup.restore(context, backup.inputStream(), "correct horse".toCharArray()) }
         showSetup()
         waitFor("Choose a new PIN")
-        assertFalse(shows("Open Full Guard Console"))
-        type(NEW_PIN_TAG, "7315")
-        type(REPEAT_PIN_TAG, "7315")
-        tap("Set PIN & Open OmniGuard")
+        assertFalse(shows("Skip for Now"))
+        typeNewPin("7315", "7315")
+        tap("Save PIN and Continue")
         until { ParentCommandEngine.hasLocalParentPin(context) }
         assertTrue(ParentCommandEngine.verifyLocalParentPin(context, "7315"))
         assertNotNull(GuardBackup.notice(context))
@@ -230,9 +242,9 @@ class BackupAndPinScreenTest {
             )
         }
         showSetup()
-        tap("Restore a Backup")
+        tap("I Have a Backup")
         type(BACKUP_PASSPHRASE_TAG, "correct horse")
-        tap("Choose the .ombk File")
+        tap("Choose the Backup File")
         waitFor("This phone already has a lock.")
         assertNull(shadowOf(compose.activity).peekNextStartedActivityForResult())
     }

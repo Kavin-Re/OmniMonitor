@@ -10,12 +10,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,10 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -57,39 +52,34 @@ internal fun ParentModeEntry(onStarted: () -> Unit, modifier: Modifier = Modifie
     // A code that was typed and left behind must not wait here for the next person.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { code = "" }
 
+    fun submit() {
+        if (checking) return
+        checking = true
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) { ParentModeManager.unlock(context, code) }
+            checking = false
+            code = ""
+            if (outcome.authorized) {
+                confirmParentMode(context)
+                onStarted()
+            } else {
+                error = outcome.message
+            }
+        }
+    }
+
     if (!open) {
         TextButton(onClick = { open = true }, modifier = modifier.fillMaxWidth()) { Text(PARENT_MODE_OPEN_LABEL) }
         return
     }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(
-            value = code,
-            onValueChange = { code = it.take(20) },
-            label = { Text("PIN, code or recovery code") },
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag(PARENT_MODE_INPUT_TAG)
-        )
+        OwnerCodeField(code, { code = it }, PARENT_MODE_INPUT_TAG, onDone = ::submit)
         error?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = LocalOmniSemanticColors.current.warning)
         }
         Button(
             enabled = code.isNotBlank() && !checking,
-            onClick = {
-                checking = true
-                scope.launch {
-                    val outcome = withContext(Dispatchers.IO) { ParentModeManager.unlock(context, code) }
-                    checking = false
-                    code = ""
-                    if (outcome.authorized) {
-                        confirmParentMode(context)
-                        onStarted()
-                    } else {
-                        error = outcome.message
-                    }
-                }
-            },
+            onClick = ::submit,
             modifier = Modifier.fillMaxWidth()
         ) { Text(PARENT_MODE_START_LABEL) }
         ParentModeHint()

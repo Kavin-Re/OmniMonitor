@@ -94,8 +94,8 @@ class GrantsLedgerTest {
     @Test
     fun earnedTime_lastsOneCycleOnly() = runBlocking {
         val rule = pool()
-        GameLockoutCoordinator.grantEarnedTimeMinutes(context, 15)
-        GameLockoutCoordinator.grantEarnedTimeMinutes(context, 15)
+        ExtraTime.add(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, "test")
+        ExtraTime.add(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, 15, "test")
         assertEquals(75 * 60_000L, allowance(rule).effectiveBudgetMs)
         assertEquals(45 * 60_000L, allowance(rule, now + day).effectiveBudgetMs)
     }

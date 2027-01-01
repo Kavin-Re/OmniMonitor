@@ -48,7 +48,7 @@ object WebGameBlocking {
         !firewall.gamingDomainPackEnabled -> null
         firewall.isActive && firewall.dnsSinkholeMode && !firewall.dnsSinkholePaused && !firewall.bypassedByPrivateDns -> null
         else -> "Covers browsers only. Pages that open inside other apps (Telegram, Discord, Reddit) also need the " +
-            "Local DNS Sinkhole, which is not filtering now."
+            "web filter below, which is not filtering now."
     }
 
     /** Runs for every name lookup, so it asks only what is in memory. */

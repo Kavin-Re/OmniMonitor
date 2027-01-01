@@ -85,7 +85,7 @@ class GuardWidgetTest {
         val dao = AppDatabase.getInstance(context).lockDao()
         val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
         dao.upsertRule(rule.copy(enabled = false))
-        assertEquals("Limit is paused", GuardWidgetProvider.load(context).status)
+        assertEquals("Limits are off", GuardWidgetProvider.load(context).status)
         dao.upsertRule(rule.copy(enabled = true, dailyBudgetMs = 90 * 60_000L))
         assertEquals("1h 30m left", GuardWidgetProvider.load(context).status)
         val key = GrantsLedger.allowance(context, rule, TrustedTimeClock.now(context = context).trustedUtcMs).cycleKey
@@ -111,11 +111,11 @@ class GuardWidgetTest {
         fun view() = shadowOf(manager).getViewFor(id)
         fun status() = view().findViewById<TextView>(R.id.widget_status).text.toString()
         val end = System.nanoTime() + 20_000_000_000L
-        while ((status() != "Limit is paused" || view().shown(R.id.widget_refreshing)) && System.nanoTime() < end) {
+        while ((status() != "Limits are off" || view().shown(R.id.widget_refreshing)) && System.nanoTime() < end) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(20)
         }
-        assertEquals("Limit is paused", status())
+        assertEquals("Limits are off", status())
         assertTrue(view().shown(R.id.widget_refresh))
         assertFalse(view().shown(R.id.widget_refreshing))
     }

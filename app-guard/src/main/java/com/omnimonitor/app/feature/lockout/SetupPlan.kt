@@ -14,21 +14,25 @@ enum class SetupStep(val title: String, val why: String, val button: String) {
         "Open App Info"
     ),
     USAGE("Usage Access", "Without it no minute is counted and nothing is limited.", "Allow Usage Access"),
+    /** Early, because one tap is enough and every warning depends on it. */
+    NOTIFICATIONS(
+        "Notifications", "Without them nobody sees the 5 and 1 minute warnings or that Parent Mode is on.", "Allow Notifications"
+    ),
     WATCHER(
-        "Website and app watcher",
-        "Switch on OmniGuard in the list. It limits websites like YouTube in a browser and protects OmniGuard's settings.",
+        "Websites and settings",
+        "Limits websites like YouTube in a browser, and protects OmniGuard's settings. On the next page, switch on OmniGuard.",
         "Open Accessibility"
     ),
-    OVERLAY("Display over other apps", "The lock screen has to open in front of a game.", "Allow Overlay"),
-    BATTERY("Unrestricted battery", "Otherwise Android stops the guard while the phone is idle.", "Allow Unrestricted Battery"),
+    OVERLAY("Display over other apps", "Lets the \"time is up\" screen open in front of a game.", "Allow Display Over Apps"),
+    BATTERY("Unrestricted battery", "Otherwise Android stops OmniGuard while the phone is not used.", "Allow Unrestricted Battery"),
     MAKER("Background start on this phone", "", "Open Settings"),
-    SERVICE("The guard itself", "It is not running right now.", "Start Guard"),
-    NOTIFICATIONS(
-        "Notifications", "Time warnings, the live timer and the daily wrap-up stay hidden without them.", "Allow Notifications"
-    ),
+    SERVICE("OmniGuard is not running", "Nothing is counted or limited right now.", "Start It"),
     WEB_FILTER("Web filter", "You turned it on, but it does not filter right now.", "Turn On Web Filter"),
-    DEVICE_ADMIN("Device admin", "Until it is on, OmniGuard can be uninstalled without your PIN.", "Turn On Device Admin"),
-    PROOF("Test the lock", "Opens the lock screen for a moment to prove that locking works on this phone.", "Run Test")
+    DEVICE_ADMIN(
+        "Protect OmniGuard", "Asks for your PIN before anybody switches OmniGuard off. Android calls this \"device admin\".",
+        "Turn On Protection"
+    ),
+    PROOF("Test the lock", "Opens the \"time is up\" screen for a moment to check that it works on this phone.", "Run Test")
 }
 
 /** What the plan depends on, read at one moment. */

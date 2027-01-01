@@ -1,15 +1,15 @@
 package com.omnimonitor.app.feature.lockout
 
 /** A system page or dialog that could remove or weaken OmniGuard. */
-enum class GuardSurface(val explanation: String) {
-    UNINSTALL("Uninstalling OmniGuard needs the owner's PIN or code."),
-    DEVICE_ADMIN("Turning off OmniGuard's device admin needs the owner's PIN or code."),
+enum class GuardSurface(/** Shown to whoever opened the page, often a child. So it never tells what the page could do to OmniGuard. */ val explanation: String) {
+    UNINSTALL("Changes to OmniGuard need the parent's PIN or code."),
+    DEVICE_ADMIN("This page belongs to OmniGuard and is protected."),
     APP_INFO("OmniGuard's app info page is protected."),
-    ACCESSIBILITY("Turning off OmniGuard's accessibility service needs the owner's PIN or code."),
-    SPECIAL_ACCESS("Changing OmniGuard's permissions needs the owner's PIN or code."),
-    SAFE_MODE("Safe mode would turn OmniGuard off, so it needs the owner."),
-    DEVELOPER_OPTIONS("Developer options could be used to remove OmniGuard."),
-    CHILD_SETTINGS("System settings protected by Parent")
+    ACCESSIBILITY("This accessibility page is protected."),
+    SPECIAL_ACCESS("OmniGuard's permissions are protected."),
+    SAFE_MODE("Safe mode is for a parent on this phone."),
+    DEVELOPER_OPTIONS("Developer options are protected on this phone."),
+    CHILD_SETTINGS("These settings are protected by a parent.")
 }
 
 /** One window on screen. Windows are judged one by one, so words from two apps are never mixed. */

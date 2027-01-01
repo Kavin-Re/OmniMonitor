@@ -66,12 +66,12 @@ class OwnerPageScreenTest {
             scenario.onActivity { activity = it }
             compose.waitUntil(30_000) { shows(GuardSurface.APP_INFO.explanation) }
             assertFalse(shows("Fingerprint"))
-            compose.onNodeWithTag(OWNER_PAGE_INPUT_TAG).performTextInput("1111")
-            compose.onNodeWithText("Open page").performClick()
+            compose.typeCode(OWNER_PAGE_INPUT_TAG, "1111")
+            compose.onNodeWithText("Open Page").performScrollTo().performClick()
             compose.waitUntil(30_000) { shows("That PIN did not match") }
             assertFalse(OwnerWindow.isOpen())
-            compose.onNodeWithTag(OWNER_PAGE_INPUT_TAG).performTextInput("4829")
-            compose.onNodeWithText("Open page").performClick()
+            compose.typeCode(OWNER_PAGE_INPUT_TAG, "4829")
+            compose.onNodeWithText("Open Page").performScrollTo().performClick()
             compose.waitUntil(30_000) { activity.isFinishing }
             assertTrue(OwnerWindow.isOpen())
             assertTrue(runBlocking { dao.getActiveTimers() }.isEmpty())
@@ -87,7 +87,7 @@ class OwnerPageScreenTest {
             )
         }
         launch().use { scenario ->
-            compose.waitUntil(30_000) { shows("Open page") }
+            compose.waitUntil(30_000) { shows("Open Page") }
             compose.mainClock.advanceTimeBy(5_000)
             compose.waitForIdle()
             scenario.onActivity { assertFalse(it.isFinishing) }
@@ -121,16 +121,19 @@ class SelfProtectionCardTest {
         }
     }
 
-    private fun enterPin() {
+    private fun unlock() {
+        waitFor("Unlock to see and change this.")
+        compose.onNodeWithText("Unlock").performClick()
         compose.waitUntil(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("4829")
+        compose.typeCode(OWNER_GATE_INPUT_TAG, "4829")
         compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
+        compose.waitUntil(30_000) { shows("Stronger Protection") }
     }
 
     @Test
     fun withoutAPin_protectionCannotBeTurnedOn() {
         showCard()
-        waitFor("Set a Quick PIN or an authenticator first.")
+        waitFor("Set a parent PIN or codes from a second phone first.")
         compose.onNode(isToggleable()).performClick()
         compose.waitUntil(30_000) { message.isNotEmpty() }
         assertFalse(SelfProtection.isEnabled(context))
@@ -140,12 +143,12 @@ class SelfProtectionCardTest {
     fun withoutDeviceOwner_itLeadsToDeviceAdminAndTheService() {
         ParentCommandEngine.setLocalParentPin(context, "4829")
         showCard()
+        unlock()
         compose.onNode(isToggleable()).performClick()
-        enterPin()
         waitFor("Not finished")
         assertTrue(SelfProtection.isEnabled(context))
-        assertTrue(shows("Turn on accessibility service"))
-        compose.onNodeWithText("Turn on device admin").performScrollTo().performClick()
+        assertTrue(shows("Turn On in Accessibility"))
+        compose.onNodeWithText("Turn On Uninstall Protection").performScrollTo().performClick()
         val started = shadowOf(compose.activity).nextStartedActivityForResult.intent
         assertEquals(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN, started.action)
         assertEquals("Android ignores the request in a new task", 0, started.flags and Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -154,7 +157,8 @@ class SelfProtectionCardTest {
     @Test
     fun computerSetup_showsTheCommandOfThisFlavor() {
         showCard()
-        compose.onNodeWithText("Stronger protection with a computer").performScrollTo().performClick()
+        waitFor("Stronger Protection")
+        compose.onNodeWithText("Stronger Protection With a Computer").performScrollTo().performClick()
         waitFor("dpm set-device-owner ${context.packageName}/com.omnimonitor.app.feature.lockout.OmniDeviceAdminReceiver")
     }
 
@@ -163,13 +167,17 @@ class SelfProtectionCardTest {
         ParentCommandEngine.setLocalParentPin(context, "4829")
         shadowOf(dpm).setDeviceOwner(SelfProtection.adminComponent(context))
         showCard()
+        unlock()
         compose.onNode(isToggleable()).performClick()
-        enterPin()
         waitFor("Cannot be uninstalled")
         assertTrue(DeviceOwnerEnforcer.isHardened(context))
+        // Locked again, the card does not tell that there is a way to remove the app.
         OwnerSession.clear()
+        waitFor("Unlock to see and change this.")
+        for (hint in listOf("Remove", "uninstall", "Device Owner", "device admin")) assertFalse(hint, shows(hint))
+        unlock()
+        waitFor("Remove OmniGuard…")
         compose.onNodeWithText("Remove OmniGuard…").performScrollTo().performClick()
-        enterPin()
         waitFor("Remove OmniGuard?")
         compose.onNode(hasText("Remove") and hasAnyAncestor(isDialog())).performClick()
         compose.waitUntil(30_000) { "Protection is off" in message }
@@ -182,15 +190,15 @@ class SelfProtectionCardTest {
         ParentCommandEngine.setLocalParentPin(context, "4829")
         ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
         showCard()
-        waitFor("Stronger protection")
+        unlock()
+        waitFor("Stronger Protection")
         if (!BuildConfig.SHARED_PHONE_ONLY) {
             compose.waitForIdle()
-            assertFalse("the Family tab does this", shows("Use as a shared phone"))
+            assertFalse("the Family tab does this", shows("Use as a Shared Phone"))
             return
         }
-        waitFor("Use as a shared phone")
-        compose.onNodeWithText("Use as a shared phone").performScrollTo().performClick()
-        enterPin()
+        waitFor("Use as a Shared Phone")
+        compose.onNodeWithText("Use as a Shared Phone").performScrollTo().performClick()
         compose.waitUntil(30_000) { ParentCommandEngine.getRole(context) == DeviceRole.STANDALONE }
     }
 }

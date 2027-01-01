@@ -9,8 +9,8 @@ import android.security.advancedprotection.AdvancedProtectionManager
  * accessibility tool, and OmniGuard is not one. Limits of apps still work then through Usage Access and the overlay.
  */
 object AdvancedProtection {
-    const val WHY_WATCHER_IS_OFF = "Android's Advanced Protection is on, and it does not allow OmniGuard's website and app watcher. " +
-        "Time limits of apps still work. Websites are limited only by the Local DNS Sinkhole."
+    const val WHY_WATCHER_IS_OFF = "Android's Advanced Protection is on, and it does not let OmniGuard see websites. " +
+        "Time limits of apps still work. Websites are limited only by the web filter under Apps."
 
     private const val ANDROID_17 = 37
 

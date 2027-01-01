@@ -5,7 +5,6 @@ import com.omniguard.app.PrivilegedShellExecutor
 import com.omnimonitor.app.core.usage.UsageEventStream
 import com.omnimonitor.app.core.usage.UsageTransition
 import com.omnimonitor.app.core.usage.VisibleAppsState
-import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -21,7 +20,6 @@ import com.omniguard.app.GuardMainActivity
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.entity.LockEventEntity
-import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 import com.omnimonitor.app.core.database.entity.LockRuleMemberEntity
 import com.omnimonitor.app.core.database.entity.LockTimerEntity
@@ -305,28 +303,6 @@ object GameLockoutCoordinator {
     suspend fun stopStudySprint(context: Context) {
         val dao = AppDatabase.getInstance(context).lockDao()
         dao.deactivateTimer("study_sprint:$DEFAULT_GAMES_POOL_ID")
-    }
-
-    suspend fun grantEarnedTimeMinutes(context: Context, minutes: Int, reason: String = "earn_time"): Int {
-        val safeMin = minutes.coerceIn(1, 60)
-        val rule = ensureDefaultGamesPool(context)
-        GrantsLedger.addEarnedTime(context, rule, safeMin, TrustedTimeClock.now(context = context).trustedUtcMs, reason)
-        incrementGrantEpoch(context)
-        val dao = AppDatabase.getInstance(context).lockDao()
-        dao.insertLockEvent(
-            LockEventEntity(
-                timestampUtc = TrustedTimeClock.now().trustedUtcMs,
-                elapsedRealtimeMs = SystemClock.elapsedRealtime(),
-                bootId = "runtime",
-                ruleId = DEFAULT_GAMES_POOL_ID,
-                packageName = "*",
-                userSerial = ReinstallGuard.currentUserSerial(context),
-                eventType = "EARN_TIME_GRANTED",
-                detail = "+${safeMin}m ($reason)",
-                metadataJson = null
-            )
-        )
-        return safeMin
     }
 
     /**
@@ -687,7 +663,7 @@ object GameLockoutCoordinator {
         val mediaPlayingShared = com.omniguard.app.GuardNotificationListenerService.activePlayingPackages
             .filter { it in SharedAppSessionManager.SHARED_APP_PACKAGES }
         val multiWindowPkgs = rawMultiWindowPkgs + mediaPlayingShared
-        val urlMatch = UrlBarGamingWatcher.lastMatch.value
+        val urlMatch = UrlBarGamingWatcher.openPage()
         val activeWebGameTag = if (urlMatch != null &&
             (foregroundPkg == urlMatch.browserPackage || urlMatch.browserPackage in multiWindowPkgs)
         ) {

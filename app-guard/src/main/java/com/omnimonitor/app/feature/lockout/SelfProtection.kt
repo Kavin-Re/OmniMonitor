@@ -54,8 +54,7 @@ object SelfProtection {
         .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent(context))
         .putExtra(
             DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-            "While this is on, OmniGuard cannot be uninstalled or force stopped. " +
-                "You can turn it off in OmniGuard with your PIN."
+            "Keeps OmniGuard and its limits on this phone. A parent can change this in OmniGuard with the PIN."
         )
 
     /**

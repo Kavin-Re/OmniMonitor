@@ -49,7 +49,7 @@ class OwnerGateActionTest {
         var runs = 0
         compose.runOnUiThread { gate.require("Pause the game limit") { runs++ } }
         compose.waitUntil(30_000) { gate.pending != null }
-        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("482913")
+        compose.typeCode(OWNER_GATE_INPUT_TAG, "482913")
         compose.onNodeWithText("Unlock").performClick()
         compose.waitUntil(30_000) { gate.pending == null }
         compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).assertCountEquals(0)

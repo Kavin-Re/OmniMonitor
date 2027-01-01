@@ -11,12 +11,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,10 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -57,6 +52,20 @@ fun OwnerPageScreen(surface: GuardSurface, onAllowed: () -> Unit, onLeave: () ->
     var error by remember(surface) { mutableStateOf<String?>(null) }
     var checking by remember(surface) { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { code = "" }
+    fun submit() {
+        if (checking) return
+        checking = true
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) { allowPage(context, surface, code) }
+            checking = false
+            if (outcome.authorized) {
+                onAllowed()
+            } else {
+                code = ""
+                error = outcome.message
+            }
+        }
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(24.dp),
@@ -65,7 +74,7 @@ fun OwnerPageScreen(surface: GuardSurface, onAllowed: () -> Unit, onLeave: () ->
         ) {
             StatusPill(text = "Protected page", tone = StatusTone.INFO)
             Text(
-                "This page is for the phone's owner",
+                "This page is for a parent",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center
@@ -76,38 +85,18 @@ fun OwnerPageScreen(surface: GuardSurface, onAllowed: () -> Unit, onLeave: () ->
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-            OutlinedTextField(
-                value = code,
-                onValueChange = { code = it.take(20) },
-                label = { Text("Quick PIN, 6-digit code or recovery code") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag(OWNER_PAGE_INPUT_TAG)
-            )
+            OwnerCodeField(code, { code = it }, OWNER_PAGE_INPUT_TAG, onDone = ::submit)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = onLeave, modifier = Modifier.weight(1f)) { Text("Go Home") }
                 Button(
                     enabled = code.isNotBlank() && !checking,
-                    onClick = {
-                        checking = true
-                        scope.launch {
-                            val outcome = withContext(Dispatchers.IO) { allowPage(context, surface, code) }
-                            checking = false
-                            if (outcome.authorized) {
-                                onAllowed()
-                            } else {
-                                code = ""
-                                error = outcome.message
-                            }
-                        }
-                    },
+                    onClick = ::submit,
                     modifier = Modifier.weight(1f)
-                ) { Text("Open page") }
+                ) { Text("Open Page") }
             }
             Text(
-                "It stays open for 2 minutes or until you leave it.",
+                "With the PIN it opens for 2 minutes, or until you leave it. No app time is given.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

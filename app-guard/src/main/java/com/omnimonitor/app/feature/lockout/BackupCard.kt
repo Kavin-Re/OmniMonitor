@@ -9,6 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -20,6 +22,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -58,13 +61,13 @@ class BackupActions internal constructor(private val context: Context, private v
     fun chooseExportFile() = when {
         passphrase.length < GuardBackup.MIN_PASSPHRASE -> onMessage("Enter a passphrase of at least 6 characters first.")
         // A typing mistake in a hidden field would make the backup unreadable for good.
-        repeat != passphrase -> onMessage("Enter the same passphrase in both fields. Nobody can recover it for you.")
+        repeat != passphrase -> onMessage("Enter the same password in both fields. Nobody can recover it for you.")
         else -> launch(saveFile, "omniguard_backup.ombk")
     }
 
     /** Call only for the owner, or on a phone that has no owner yet. */
     fun chooseRestoreFile() = when {
-        passphrase.length < GuardBackup.MIN_PASSPHRASE -> onMessage("Enter the passphrase of the backup first.")
+        passphrase.length < GuardBackup.MIN_PASSPHRASE -> onMessage("Enter the password of the backup first.")
         else -> launch(openFile, arrayOf("*/*"))
     }
 
@@ -80,7 +83,7 @@ class BackupActions internal constructor(private val context: Context, private v
         OwnerSession.onPickerResult()
         if (uri == null) return
         if (passphrase.length < GuardBackup.MIN_PASSPHRASE) {
-            onMessage("Nothing was saved, because Android closed the app meanwhile. Enter the passphrase and save again.")
+            onMessage("Nothing was saved, because Android closed the app meanwhile. Enter the password and save again.")
             return
         }
         val secret = passphrase.toCharArray()
@@ -98,7 +101,7 @@ class BackupActions internal constructor(private val context: Context, private v
                 lastExportUtc = GuardBackup.lastExportUtc(context)
                 passphrase = ""
                 repeat = ""
-                onMessage("Encrypted backup saved and checked. Copy the file off this phone and keep the passphrase.")
+                onMessage("Encrypted backup saved and checked. Copy the file off this phone and keep the password.")
             }.onFailure { onMessage("Backup export failed: ${it.message}") }
         }
     }
@@ -107,7 +110,7 @@ class BackupActions internal constructor(private val context: Context, private v
         OwnerSession.onPickerResult()
         if (uri == null) return
         if (passphrase.length < GuardBackup.MIN_PASSPHRASE) {
-            onMessage("Nothing was restored, because Android closed the app meanwhile. Enter the passphrase and try again.")
+            onMessage("Nothing was restored, because Android closed the app meanwhile. Enter the password and try again.")
             return
         }
         val secret = passphrase.toCharArray()
@@ -161,23 +164,42 @@ fun rememberBackupActions(
 fun BackupCard(gate: OwnerGateState, actions: BackupActions) {
     GroupedSection(title = "Backup") {
         Text(
-            "Saves limits, schedules, blocking switches and history in one encrypted file. The PIN, the authenticator " +
-                "and the pairing are not in it.",
+            "Saves all limits, rules and the history in one locked file. The PIN and other codes are not in it.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(lastExportText(actions.lastExportUtc), style = MaterialTheme.typography.bodySmall)
-        PassphraseField(actions.passphrase, { actions.passphrase = it }, "Backup passphrase (6+ characters)", BACKUP_PASSPHRASE_TAG)
-        PassphraseField(actions.repeat, { actions.repeat = it }, "Repeat it to save a backup", BACKUP_REPEAT_TAG)
+        // Each way needs other fields, so they come only after the choice.
+        var saves by rememberSaveable { mutableStateOf<Boolean?>(null) }
+        fun open(save: Boolean?) {
+            saves = save
+            actions.passphrase = ""
+            actions.repeat = ""
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                enabled = !actions.busy,
-                onClick = { gate.require("Save a backup") { actions.chooseExportFile() } }
-            ) { Text("Save Backup") }
-            OutlinedButton(
-                enabled = !actions.busy,
-                onClick = { gate.require("Restore a backup") { actions.chooseRestoreFile() } }
-            ) { Text("Restore Backup") }
+            FilterChip(selected = saves == true, onClick = { open(true.takeIf { saves != true }) }, label = { Text("Save Backup") })
+            FilterChip(selected = saves == false, onClick = { open(false.takeIf { saves != false }) }, label = { Text("Restore Backup") })
+        }
+        when (saves) {
+            true -> {
+                PassphraseField(actions.passphrase, { actions.passphrase = it }, "New backup password (6+ characters)", BACKUP_PASSPHRASE_TAG)
+                PassphraseField(actions.repeat, { actions.repeat = it }, "Repeat the password", BACKUP_REPEAT_TAG)
+                Button(
+                    enabled = !actions.busy,
+                    onClick = { gate.require("Save a backup") { actions.chooseExportFile() } },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Choose Where to Save") }
+            }
+            false -> {
+                PassphraseField(actions.passphrase, { actions.passphrase = it }, "Password of the backup", BACKUP_PASSPHRASE_TAG)
+                Text("The settings on this phone are replaced.", style = MaterialTheme.typography.bodySmall)
+                Button(
+                    enabled = !actions.busy,
+                    onClick = { gate.require("Restore a backup") { actions.chooseRestoreFile() } },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Choose the Backup File") }
+            }
+            null -> Unit
         }
     }
 }

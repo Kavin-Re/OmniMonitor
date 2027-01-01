@@ -21,11 +21,11 @@ class OmniDeviceAdminReceiver : DeviceAdminReceiver() {
             inBackground {
                 SelfProtection.reportTampering(
                     context, "DEVICE_ADMIN_REMOVAL_REFUSED", "OmniGuard stayed on",
-                    "The device admin page was closed. Open OmniGuard to remove it with your PIN.", NOTIFICATION_ID
+                    "A protected settings page was closed.", NOTIFICATION_ID
                 )
             }
         }
-        return "OmniGuard can be uninstalled and force stopped once this is off. The owner can turn it off in OmniGuard."
+        return "This is protected by a parent. It can be changed in OmniGuard with the PIN."
     }
 
     override fun onEnabled(context: Context, intent: Intent) {
@@ -39,8 +39,8 @@ class OmniDeviceAdminReceiver : DeviceAdminReceiver() {
                 record(context, "DEVICE_ADMIN_OFF", "Device admin was turned off")
             } else {
                 SelfProtection.reportTampering(
-                    context, "DEVICE_ADMIN_REMOVED", "OmniGuard can be uninstalled now",
-                    "Its device admin was turned off without your PIN. Tap to turn it on again.", NOTIFICATION_ID
+                    context, "DEVICE_ADMIN_REMOVED", "OmniGuard needs a parent",
+                    "One of its protections was turned off without the PIN. Tap to turn it on again.", NOTIFICATION_ID
                 )
             }
         }

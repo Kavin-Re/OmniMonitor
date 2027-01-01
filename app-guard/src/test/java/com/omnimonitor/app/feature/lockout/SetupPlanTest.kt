@@ -41,12 +41,12 @@ class SetupPlanTest {
     @Test
     fun theOrderOnEachMaker_withDeviceAdminAfterTheSwitches() {
         val moto = listOf(
-            SetupStep.USAGE, SetupStep.WATCHER, SetupStep.OVERLAY, SetupStep.BATTERY, SetupStep.SERVICE,
-            SetupStep.NOTIFICATIONS, SetupStep.DEVICE_ADMIN, SetupStep.PROOF
+            SetupStep.USAGE, SetupStep.NOTIFICATIONS, SetupStep.WATCHER, SetupStep.OVERLAY, SetupStep.BATTERY, SetupStep.SERVICE,
+            SetupStep.DEVICE_ADMIN, SetupStep.PROOF
         )
         assertEquals(moto, SetupPlan.of(facts()).steps)
         for (maker in listOf("Xiaomi", "POCO", "samsung", "OnePlus", "realme", "vivo")) {
-            assertEquals(maker, moto.toMutableList().apply { add(4, SetupStep.MAKER) }, SetupPlan.of(facts(maker = maker)).steps)
+            assertEquals(maker, moto.toMutableList().apply { add(5, SetupStep.MAKER) }, SetupPlan.of(facts(maker = maker)).steps)
         }
         assertFalse(SetupStep.DEVICE_ADMIN in SetupPlan.of(facts(access = nothing.copy(deviceOwner = true))).steps)
     }
@@ -57,7 +57,7 @@ class SetupPlanTest {
         assertEquals(SetupStep.RESTRICTED, next(facts(refused = setOf(SetupStep.USAGE))))
         assertEquals("from a store", SetupStep.USAGE, next(facts(refused = setOf(SetupStep.USAGE), fromFile = false)))
         assertEquals("Android 14 does not guard Usage Access", SetupStep.USAGE, next(facts(refused = setOf(SetupStep.USAGE), sdk = 34)))
-        val usageOn = nothing.copy(usage = true)
+        val usageOn = nothing.copy(usage = true, notifications = true)
         assertEquals(SetupStep.RESTRICTED, next(facts(usageOn, sdk = 33, refused = setOf(SetupStep.WATCHER))))
         assertEquals(SetupStep.WATCHER, next(facts(usageOn, sdk = 32, refused = setOf(SetupStep.WATCHER))))
         assertEquals("on after all", SetupStep.WATCHER, next(facts(usageOn, refused = setOf(SetupStep.USAGE))))

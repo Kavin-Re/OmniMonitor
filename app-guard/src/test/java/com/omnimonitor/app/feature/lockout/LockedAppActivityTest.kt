@@ -69,8 +69,15 @@ class LockedAppActivityTest {
     private fun waitFor(what: () -> Boolean) = compose.waitUntil(30_000) { what() }
 
     private fun enterPin(pin: String) {
-        compose.onNode(hasSetTextAction()).performTextInput(pin)
-        compose.onNodeWithText("Unlock 15m").performScrollTo().performClick()
+        pick(ParentGrant.PASS_15)
+        compose.typeCode(PARENT_MODE_INPUT_TAG, pin)
+        compose.onNodeWithText(ParentGrant.PASS_15.button).performScrollTo().performClick()
+    }
+
+    private fun pick(grant: ParentGrant) {
+        waitFor { shows(grant.chip) }
+        compose.onNodeWithText(grant.chip).performScrollTo().performClick()
+        waitFor { compose.onAllNodesWithTag(PARENT_MODE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun passes() = runBlocking { dao.getActiveTimers().filter { it.timerType == "PASS" } }
@@ -100,7 +107,6 @@ class LockedAppActivityTest {
         ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            waitFor { shows("Unlock 15m") }
             enterPin("4829")
             waitFor { activity.isFinishing }
             val pass = passes().single()
@@ -112,7 +118,6 @@ class LockedAppActivityTest {
     @Test
     fun aWrongPin_saysSo_andKeepsTheScreen() {
         ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
-            waitFor { shows("Unlock 15m") }
             enterPin("1111")
             waitFor { shows("That PIN did not match") }
             scenario.onActivity { assertFalse(it.isFinishing) }
@@ -137,17 +142,17 @@ class LockedAppActivityTest {
 
     // --- The parent's way in, and what must not be left behind ---
 
-    private fun startsParentMode(intent: Intent, openFirst: Boolean = true) {
+    private fun startsParentMode(intent: Intent, openLabel: String? = PARENT_MODE_OPEN_LABEL) {
         ActivityScenario.launch<LockedAppActivity>(intent).use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            if (openFirst) {
-                waitFor { shows(PARENT_MODE_OPEN_LABEL) }
-                compose.onNodeWithText(PARENT_MODE_OPEN_LABEL).performScrollTo().performClick()
+            if (openLabel != null) {
+                waitFor { shows(openLabel) }
+                compose.onNodeWithText(openLabel).performScrollTo().performClick()
             }
             waitFor { compose.onAllNodesWithTag(PARENT_MODE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText(PARENT_MODE_START_LABEL).assertIsNotEnabled()
-            compose.onNodeWithTag(PARENT_MODE_INPUT_TAG).performScrollTo().performTextInput("4829")
+            compose.typeCode(PARENT_MODE_INPUT_TAG, "4829")
             compose.onNodeWithText(PARENT_MODE_START_LABEL).performScrollTo().performClick()
             waitFor { activity.isFinishing }
             assertTrue(ParentModeManager.isActive(context))
@@ -165,22 +170,22 @@ class LockedAppActivityTest {
     @Test
     fun parentMode_startsFromTheSharedChooser() = startsParentMode(
         lockScreen("x", "com.google.android.youtube").putExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, true)
-            .putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, 40)
+            .putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, 40),
+        openLabel = PARENT_PANEL_OPEN_LABEL
     )
 
     @Test
     fun parentMode_startsFromTheQuickSettingsTile() =
-        startsParentMode(LockedAppActivity.parentEntryIntent(context), openFirst = false)
+        startsParentMode(LockedAppActivity.parentEntryIntent(context), openLabel = null)
 
     @Test
     fun parentMode_startsFromTheLockScreen() {
         ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            waitFor { shows(PARENT_MODE_START_LABEL) }
+            pick(ParentGrant.PARENT_MODE)
             compose.onNodeWithText(PARENT_MODE_START_LABEL).assertIsNotEnabled()
-            compose.onNodeWithText("Unlock 15m").assertIsNotEnabled()
-            compose.onNode(hasSetTextAction()).performTextInput("4829")
+            compose.typeCode(PARENT_MODE_INPUT_TAG, "4829")
             compose.onNodeWithText(PARENT_MODE_START_LABEL).performScrollTo().performClick()
             waitFor { activity.isFinishing }
             assertTrue(ParentModeManager.isActive(context))
@@ -200,13 +205,13 @@ class LockedAppActivityTest {
     @Test
     fun aTypedPinDoesNotWaitForTheNextPerson() {
         ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
-            waitFor { shows("Unlock 15m") }
-            compose.onNode(hasSetTextAction()).performTextInput("4829")
-            compose.onNodeWithText("Unlock 15m").assertIsEnabled()
+            pick(ParentGrant.PASS_15)
+            compose.typeCode(PARENT_MODE_INPUT_TAG, "4829")
+            compose.onNodeWithText(ParentGrant.PASS_15.button).assertIsEnabled()
             scenario.moveToState(Lifecycle.State.CREATED)
             scenario.moveToState(Lifecycle.State.RESUMED)
-            waitFor { shows("Unlock 15m") }
-            compose.onNodeWithText("Unlock 15m").assertIsNotEnabled()
+            waitFor { shows(ParentGrant.PASS_15.button) }
+            compose.onNodeWithText(ParentGrant.PASS_15.button).assertIsNotEnabled()
         }
     }
 
@@ -216,7 +221,6 @@ class LockedAppActivityTest {
         ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            waitFor { shows("Unlock 15m") }
             enterPin("4829")
             waitFor { activity.isFinishing }
         }
@@ -236,7 +240,7 @@ class LockedAppActivityTest {
             assertFalse("one reason, not two", shows("This app is taking a break."))
             ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
             waitFor { shows("is Ready Again") && shows("Open") }
-            assertFalse(shows("Unlock 15m"))
+            assertFalse(shows(ParentGrant.PASS_15.chip))
         }
     }
 }

@@ -704,7 +704,7 @@ object ParentCommandEngine {
             return LocalPinCheckResult(false, TotpVerificationService.paused(remMs), maxOf(lockoutUntil, nowUtcMs + remMs))
         }
         val stored = prefs.getString("local_parent_pin_hash", null)
-            ?: return LocalPinCheckResult(false, "No Quick PIN configured")
+            ?: return LocalPinCheckResult(false, "No PIN is set")
         val parts = stored.split(":", limit = 2)
         if (parts.size != 2) return LocalPinCheckResult(false, "Invalid stored PIN format")
         val expected = parts[1]
@@ -713,7 +713,7 @@ object ParentCommandEngine {
             prefs.edit()
                 .clearPinLockout()
                 .commit()
-            return LocalPinCheckResult(true, "Quick PIN accepted")
+            return LocalPinCheckResult(true, "PIN accepted")
         }
         if (!countFailure) return LocalPinCheckResult(false, WRONG_PIN)
         val fails = prefs.getInt("local_pin_fails", 0) + 1

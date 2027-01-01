@@ -64,7 +64,7 @@ class ConsoleGateTest {
         val gate = showGate()
         openDialog(gate)
         assertEquals(0, runs)
-        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("111111")
+        compose.typeCode(OWNER_GATE_INPUT_TAG, "111111")
         compose.onNodeWithText("Unlock").performClick()
         compose.waitForIdle()
         assertEquals(0, runs)
@@ -73,7 +73,7 @@ class ConsoleGateTest {
             compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNode()
                 .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.isEmpty()
         }
-        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("482913")
+        compose.typeCode(OWNER_GATE_INPUT_TAG, "482913")
         compose.onNodeWithText("Unlock").performClick()
         compose.waitUntil(5_000) { runs == 1 }
 
@@ -102,13 +102,13 @@ class ConsoleGateTest {
         fun budgetMin() = runBlocking {
             dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)!!.dailyBudgetMs / 60_000L
         }
-        compose.setContent { LockoutRoute(usageAccessGranted = true) }
+        compose.setContent { LockoutRoute(usageAccessGranted = true, initialTabIndex = 2) }
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("30m"))
         compose.onNodeWithText("30m").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(45L, budgetMin())
 
-        compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).performTextInput("482913")
+        compose.typeCode(OWNER_GATE_INPUT_TAG, "482913")
         compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
         compose.waitUntil(5_000) { budgetMin() == 30L }
     }
@@ -129,8 +129,8 @@ class ConsoleGateTest {
         val harmless = listOf(
             "context.startActivity(", "openSettings(", "openOemAutostartOrBatterySettings(context)", "GameLockoutCoordinator.startEnforcementService(context)",
             "ParentModeManager.endNow(", "showA11yPrePrompt", "OwnerSession.clear()", "markRecoveryCodesSaved", "cancelTotpSetup",
-            "confirmTotpSetup", "includeYoutube = it", "includeSpotify = it", "useShuffledKeypad", "newPin.",
-            "shuffledDigits", "expandedRuleApps = !", "setPrimaryClip", "shareTokenLink", "showTechDiagnostics = !",
+            "confirmTotpSetup", "editsPin = !", "showOtherApps = !", "open(true.takeIf", "open(false.takeIf",
+            "expandedRuleApps = !", "setPrimaryClip", "shareTokenLink", "showTechDiagnostics = !",
             "showAdbSheet = !", "showComputerSetup = !", "adminRequest.launch(", "copy(\"", "confirmRemoval = false }", "confirmChildSwitch = false }", "showMoreControls = !", "usageOpen = ", "selectedTab = 3", "fixWebFilter()", "allowNotifications()", "pinWidget()", "applySignedParentCommand"
         )
         val folder = File("src/main/java/com/omnimonitor/app/feature/lockout")
