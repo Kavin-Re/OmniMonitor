@@ -370,9 +370,9 @@ Grounded in Android Restricted Settings drop-off research (60–80%), blocker ch
 - **1. Time-Delayed "Forgot Everything" Cooling-Off Reset (72h / 7-Day):**
   - On the Owner Unlock screen only, allow requesting a time-delayed reset when PIN, TOTP, and recovery codes are all lost.
   - Track elapsed wait using `TrustedTimeClock` + `BOOT_COUNT` (immune to clock rollbacks), keep a persistent daily alert (`OWNER_RESET_REQUESTED`) cancellable by PIN, and notify any paired Parent phone.
-- **2. Remote Asymmetric Developer Recovery (Challenge-Response):**
-  - Enroll an optional EC P-256 / Ed25519 **public key** on the phone (private key stays off-device on the developer/owner's laptop or password manager).
-  - Show an expiring single-use challenge (`deviceId + nonce + expiry`) on the Owner Unlock screen; signing it remotely on a laptop produces a one-time recovery token without USB/ADB or leaving any secret on the phone.
+- **2. Remote Asymmetric & Passkey (WebAuthn/FIDO2) Recovery:**
+  - **Asymmetric Challenge-Response (Zero-Domain, Offline-First):** Enroll an optional EC P-256 / Ed25519 **public key** on the phone (private key stays off-device on the developer/owner's laptop or password manager). The Owner Unlock screen shows an expiring single-use challenge (`deviceId + nonce + expiry`); signing it remotely produces a one-time recovery token without USB/ADB.
+  - **Passkey / Hardware Security Key (Optional `CredentialManager` Upgrade):** Using a static `assetlinks.json` RP ID (e.g., GitHub Pages), support **Cross-Device Passkey (QR + BLE from the parent's personal phone)** or a **FIDO2 hardware key (NFC/USB-C)** — storing only the credential public key on the shared phone and disallowing same-device platform passkeys when the shared phone shares the parent's Google Account.
 - **3. Debug-Only `android:testOnly="true"` (`src/debug/AndroidManifest.xml`):**
   - Keep `release` builds fully hardened while setting `testOnly="true"` in `debug` manifests only so `adb shell dpm remove-active-admin` works on test devices during development.
 - **4. Remote Laptop/CLI Control for `sharedPhone`:**
