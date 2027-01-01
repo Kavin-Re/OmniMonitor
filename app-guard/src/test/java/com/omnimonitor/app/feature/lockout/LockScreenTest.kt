@@ -99,7 +99,8 @@ class LockScreenTest {
                 compose.onAllNodesWithText("Rule: Evening games", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithText("Today's 60 minutes are used up. Opens again", substring = true).assertExists()
-            compose.onNodeWithText("You can ask a parent for more time.").assertExists()
+            // The page closes the matter. It does not send the child to ask for more.
+            compose.onNodeWithText("ask a parent", substring = true).assertDoesNotExist()
         }
     }
 

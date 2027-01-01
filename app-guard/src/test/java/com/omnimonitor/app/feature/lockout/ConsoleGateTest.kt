@@ -130,7 +130,7 @@ class ConsoleGateTest {
             "context.startActivity(", "openSettings(", "openOemAutostartOrBatterySettings(context)", "GameLockoutCoordinator.startEnforcementService(context)",
             "ParentModeManager.endNow(", "showA11yPrePrompt", "OwnerSession.clear()", "markRecoveryCodesSaved", "cancelTotpSetup",
             "confirmTotpSetup", "editsPin = !", "showOtherApps = !", "open(true.takeIf", "open(false.takeIf",
-            "expandedRuleApps = !", "setPrimaryClip", "shareTokenLink", "showTechDiagnostics = !",
+            "editedLimit = SeparateLimitEdit(", "setPrimaryClip", "shareTokenLink", "showTechDiagnostics = !",
             "showAdbSheet = !", "showComputerSetup = !", "adminRequest.launch(", "copy(\"", "confirmRemoval = false }", "confirmChildSwitch = false }", "showMoreControls = !", "usageOpen = ", "selectedTab = 3", "fixWebFilter()", "allowNotifications()", "pinWidget()", "applySignedParentCommand"
         )
         val folder = File("src/main/java/com/omnimonitor/app/feature/lockout")

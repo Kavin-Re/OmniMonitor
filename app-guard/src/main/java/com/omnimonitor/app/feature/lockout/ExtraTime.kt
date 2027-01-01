@@ -1,27 +1,11 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
-import android.os.SystemClock
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 
-/** What one code can give on the lock screen. */
-internal enum class ParentGrant(val chip: String, val button: String, val addsMinutes: Int = 0) {
-    ADD_15("+15m today", "Add 15 Minutes", 15),
-    ADD_30("+30m today", "Add 30 Minutes", 30),
-    PASS_15("15m Quick Pass", "Start 15m Quick Pass"),
-    PARENT_MODE("Parent Mode", PARENT_MODE_START_LABEL),
-    THIS_APP("Only this app", "Open Only This App");
-
-    /** What happens after the tap, said before it. */
-    val effect: String
-        get() = when (this) {
-            ADD_15, ADD_30 -> "Adds $addsMinutes minutes to today's time. Tomorrow's limit stays the same."
-            PASS_15 -> "Opens limited apps right now for 15 minutes, even during Night Quiet or a break."
-            PARENT_MODE -> "For you, not for the child. Pauses all limits. ${ParentModeManager.HOW_IT_ENDS}"
-            THIS_APP -> "For you. Opens only this app, and its time is not counted. It also ends when the screen turns off."
-        }
-}
+/** What a parent can give on the lock screen. */
+internal enum class ParentGrant(val addsMinutes: Int = 0) { PARENT_MODE, THIS_APP, ADD_15(15), ADD_30(30), PASS_15 }
 
 /** Extra minutes for today, added to the daily limit. The saved limit and tomorrow stay as they are. */
 internal object ExtraTime {
@@ -94,20 +78,6 @@ internal suspend fun applyGrant(
     // The child was just let in, so the "time left" question would only stand in the way.
     if (grant != ParentGrant.PARENT_MODE) GameLaunchPromptManager.markAcknowledged(packageName)
     return null
-}
-
-/** Checks the code once and gives what was chosen. */
-internal suspend fun grantWithCode(
-    context: Context, ruleId: String, packageName: String, code: String, grant: ParentGrant, source: String,
-    session: AdultSessionDuration = AdultSessionDuration.UNTIL_CLOSE
-): TotpChallengeOutcome {
-    if (grant == ParentGrant.PARENT_MODE) return ParentModeManager.unlock(context, code)
-    val outcome = TotpVerificationService.verifyWithPinOrTotp(
-        context, AppDatabase.getInstance(context).lockDao(), code, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
-    )
-    if (!outcome.authorized) return outcome
-    val problem = applyGrant(context, ruleId, packageName, grant, source, session) ?: return outcome
-    return TotpChallengeOutcome(false, message = problem)
 }
 
 /** The name of a rule for people. The main one is never called a "pool" on screen. */

@@ -36,9 +36,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal const val PARENT_DOOR_LABEL = "Parent? Unlock Console"
-internal const val PARENT_DOOR_INPUT_TAG = "parent_door_input"
-
 /**
  * What a shared phone shows before a parent unlocks: the time left, where it went, and the way in for the parent. No tab,
  * setting or warning of the console, because those are not for the child and would only tell what does not work.
@@ -54,16 +51,10 @@ fun ChildHomeScreen(openUsage: Boolean = false, navigationRequest: Int = 0, modi
     val usage = rememberUsedToday(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, today?.usedMs)
 
     if (doorOpen) {
-        ParentDoorDialog(
-            onDismiss = { doorOpen = false },
-            onParentMode = {
-                doorOpen = false
-                changes++
-            }
-        )
+        ParentDoorDialog(onDismiss = { doorOpen = false })
     }
     if (usageOpen) {
-        UsageTimeScreen(onBack = { usageOpen = false }, modifier = modifier)
+        UsageTimeScreen(onBack = { usageOpen = false }, modifier = modifier, showIcons = false)
         return
     }
     Column(modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -87,71 +78,48 @@ fun ChildHomeScreen(openUsage: Boolean = false, navigationRequest: Int = 0, modi
                     ) { Text("End Parent Mode") }
                 }
             }
-            UsageTimeCard(usage) {
+            UsageTimeCard(usage, showIcons = false) {
                 OutlinedButton(onClick = { usageOpen = true }, modifier = Modifier.fillMaxWidth()) { Text(SEE_WHEN_AND_WHERE) }
             }
         }
-        OutlinedButton(onClick = { doorOpen = true }, modifier = Modifier.fillMaxWidth()) { Text(PARENT_DOOR_LABEL) }
+        ParentLink({ doorOpen = true }, Modifier.fillMaxWidth())
     }
 }
 
-/** One code, two ways on: the settings, or only the limits paused for a moment. */
+/** Only the PIN. What a parent can do comes after it, in the console. */
 @Composable
-private fun ParentDoorDialog(onDismiss: () -> Unit, onParentMode: () -> Unit) {
+private fun ParentDoorDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
-    val offersParentMode = remember { ParentModeManager.isOffered(context) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { code = "" }
 
-    fun submit(check: suspend (String) -> TotpChallengeOutcome, onRight: () -> Unit) {
-        if (checking) return
+    // The open session itself brings the console.
+    fun openConsole() {
+        if (checking || code.isBlank()) return
         checking = true
         scope.launch {
             val entered = code
-            val outcome = withContext(Dispatchers.IO) { check(entered) }
+            val outcome = withContext(Dispatchers.IO) { OwnerAuth.unlock(context, AppDatabase.getInstance(context).lockDao(), entered) }
             checking = false
             code = ""
-            if (outcome.authorized) onRight() else error = outcome.message
+            if (outcome.authorized) onDismiss() else error = outcome.message
         }
     }
-    // The open session itself brings the console.
-    fun openConsole() = submit({ OwnerAuth.unlock(context, AppDatabase.getInstance(context).lockDao(), it) }, onDismiss)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text("For Parents") },
+        title = { Text(PARENT_DOOR_TITLE) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OwnerCodeField(code, { code = it }, PARENT_DOOR_INPUT_TAG, onDone = ::openConsole)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                Button(
-                    enabled = code.isNotBlank() && !checking, onClick = ::openConsole, modifier = Modifier.fillMaxWidth()
-                ) { Text("Open Console") }
-                Note("Add time, pause games or change the limits.")
-                if (offersParentMode) {
-                    OutlinedButton(
-                        enabled = code.isNotBlank() && !checking,
-                        onClick = {
-                            submit({ ParentModeManager.unlock(context, it) }) {
-                                confirmParentMode(context)
-                                onParentMode()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(PARENT_MODE_START_LABEL) }
-                    Note("Use the phone yourself without limits. ${ParentModeManager.HOW_IT_ENDS}")
-                }
             }
         },
-        confirmButton = {},
+        confirmButton = { Button(enabled = code.isNotBlank() && !checking, onClick = ::openConsole) { Text("Continue") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
-
-@Composable
-private fun Note(text: String) =
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

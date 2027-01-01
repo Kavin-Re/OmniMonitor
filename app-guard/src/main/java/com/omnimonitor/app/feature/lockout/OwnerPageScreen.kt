@@ -51,6 +51,7 @@ fun OwnerPageScreen(surface: GuardSurface, onAllowed: () -> Unit, onLeave: () ->
     var code by remember(surface) { mutableStateOf("") }
     var error by remember(surface) { mutableStateOf<String?>(null) }
     var checking by remember(surface) { mutableStateOf(false) }
+    var doorOpen by remember(surface) { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { code = "" }
     fun submit() {
         if (checking) return
@@ -85,6 +86,11 @@ fun OwnerPageScreen(surface: GuardSurface, onAllowed: () -> Unit, onLeave: () ->
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+            if (!doorOpen) {
+                Button(onClick = onLeave, modifier = Modifier.fillMaxWidth()) { Text("Go Home") }
+                ParentLink({ doorOpen = true })
+                return@Column
+            }
             OwnerCodeField(code, { code = it }, OWNER_PAGE_INPUT_TAG, onDone = ::submit)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

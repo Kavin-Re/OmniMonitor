@@ -66,6 +66,7 @@ import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
 import com.omnimonitor.app.ui.components.VpnSlotDialog
 import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.database.entity.LockRuleEntity
 import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
 import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
@@ -160,8 +161,9 @@ fun LockoutRoute(
     var sleepEnabled by remember { mutableStateOf(GameLockoutCoordinator.sleepSchedule.enabled) }
     var studyEnabled by remember { mutableStateOf(GameLockoutCoordinator.studySchedule.enabled) }
     var mindfulPauseEnabled by remember { mutableStateOf(GameLockoutCoordinator.mindfulPauseEnabled) }
-    var customRuleName by remember { mutableStateOf("") }
-    var customRuleMins by remember { mutableStateOf("30") }
+    /** The separate limit that is being made or changed, with null inside for a new one. */
+    var editedLimit by remember { mutableStateOf<SeparateLimitEdit?>(null) }
+    var limitableApps by remember { mutableStateOf<List<OtherApp>?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var lockKnown by remember { mutableStateOf(false) }
     val backup = rememberBackupActions {
@@ -538,6 +540,29 @@ fun LockoutRoute(
             onDismiss = { reviewedMinutes = null }
         )
     }
+    LaunchedEffect(editedLimit != null) {
+        if (editedLimit != null) limitableApps = limitableApps(context)
+    }
+    editedLimit?.let { edit ->
+        SeparateLimitDialog(
+            rule = edit.rule,
+            members = edit.rule?.let { ruleMembers[it.ruleId] }.orEmpty(),
+            apps = limitableApps,
+            onSave = { draft ->
+                gate.require("Save the limit for ${draft.name}") {
+                    editedLimit = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) { SeparateLimits.save(context, draft) }
+                        GameLockoutCoordinator.startEnforcementService(context)
+                        statusMessage = "${draft.name}: ${minutesLabel(draft.minutes)} a day, counted from now on."
+                        refreshState()
+                    }
+                }
+            },
+            onDismiss = { editedLimit = null }
+        )
+    }
+    // Last, so that the question for the PIN lies on top of every other dialog.
     OwnerGateDialog(gate)
 
     LaunchedEffect(selectedTab) {
@@ -926,7 +951,8 @@ fun LockoutRoute(
                             },
                             title = "Every day", detail = "The same limit each day, for all games and limited apps together."
                         )
-                        MinuteChips(listOf(30, 45, 60, 90, 120), budgetMin.toInt().takeIf { !weekendOnly && mainRule?.enabled == true }) { minutes ->
+                        // Weekends have fixed times, so choosing minutes here would quietly switch back to every day.
+                        if (!weekendOnly) MinuteChips(listOf(30, 45, 60, 90, 120), budgetMin.toInt().takeIf { mainRule?.enabled == true }) { minutes ->
                             gate.require("Set the daily limit to ${minutesLabel(minutes)}") { scope.launch { applyQuickPreset(minutes, true) } }
                         }
                         ChoiceRow(
@@ -1005,18 +1031,22 @@ fun LockoutRoute(
                     }
                 }
                 item {
-                    MoreSection("More options", "Exact times, holidays, study timer and extra rules", showMoreRules) { showMoreRules = !showMoreRules }
+                    MoreSection("More options", "Exact times, holidays, study timer and separate limits", showMoreRules) { showMoreRules = !showMoreRules }
                 }
                 if (showMoreRules) {
                     item {
                         GroupedSection(title = "Exact times") {
-                            var minutes by remember(budgetMin) { mutableFloatStateOf(budgetMin.coerceIn(5, 240).toFloat()) }
-                            TimeSlider("Limit per day", minutesLabel(minutes.toInt()), minutes, 5f..240f, 5) { minutes = it }
-                            OutlinedButton(
-                                enabled = minutes.toLong() != budgetMin || weekendOnly,
-                                onClick = { gate.require("Set the daily limit to ${minutesLabel(minutes.toInt())}") { scope.launch { applyQuickPreset(minutes.toInt(), true) } } },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Use ${minutesLabel(minutes.toInt())} Every Day") }
+                            if (weekendOnly) {
+                                TitleAndNote("Play time: weekends only", "${WeekendPool.SUMMARY}. For another time, choose Every day above.")
+                            } else {
+                                var minutes by remember(budgetMin) { mutableFloatStateOf(budgetMin.coerceIn(5, 240).toFloat()) }
+                                TimeSlider("Limit per day", minutesLabel(minutes.toInt()), minutes, 5f..240f, 5) { minutes = it }
+                                OutlinedButton(
+                                    enabled = minutes.toLong() != budgetMin,
+                                    onClick = { gate.require("Set the daily limit to ${minutesLabel(minutes.toInt())}") { scope.launch { applyQuickPreset(minutes.toInt(), true) } } },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Use ${minutesLabel(minutes.toInt())} Every Day") }
+                            }
                             // Evening hours after midnight continue past 24, so that the slider runs in one direction.
                             var start by remember(sleepStart) { mutableFloatStateOf((if (sleepStart < 12 * 60) sleepStart + 1440 else sleepStart).toFloat()) }
                             var end by remember(sleepEnd) { mutableFloatStateOf(sleepEnd.toFloat()) }
@@ -1110,41 +1140,18 @@ fun LockoutRoute(
                         }
                     }
                     item {
-                        GroupedSection(title = "Extra rules") {
-                            TitleAndNote("A separate limit for some apps", "For example 20 minutes of one game, on top of the daily limit.")
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = customRuleName,
-                                    onValueChange = { customRuleName = it },
-                                    label = { Text("Name") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedTextField(
-                                    value = customRuleMins,
-                                    onValueChange = { customRuleMins = it.filter { ch -> ch.isDigit() }.take(3) },
-                                    label = { Text("Minutes") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.weight(0.6f)
-                                )
+                        GroupedSection(title = "Separate limits") {
+                            TitleAndNote(
+                                "A limit of their own for some apps",
+                                "For example 20 minutes of one game. An app that is also limited under Apps closes when either time is up."
+                            )
+                            OutlinedButton(onClick = { editedLimit = SeparateLimitEdit(null) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("New Separate Limit")
                             }
-                            OutlinedButton(onClick = {
-                                gate.require("Create a rule") {
-                                    val mins = customRuleMins.toIntOrNull() ?: 30
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) { GameLockoutCoordinator.createCustomRule(context, customRuleName, mins) }
-                                        customRuleName = ""
-                                        statusMessage = "The rule is ready. Choose its apps now."
-                                        refreshState()
-                                    }
-                                }
-                            }, modifier = Modifier.fillMaxWidth()) { Text("Create Rule") }
                         }
                     }
                     items(rules.filter { it.ruleId != GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }, key = { it.ruleId }) { rule ->
                         val usedRuleMin = (ruleUsage[rule.ruleId]?.today?.usedMs ?: 0L) / 60_000L
-                        var expandedRuleApps by remember(rule.ruleId) { mutableStateOf(false) }
                         val members = ruleMembers[rule.ruleId].orEmpty()
                         GroupedSection {
                             SwitchRow(
@@ -1162,13 +1169,17 @@ fun LockoutRoute(
                             ) {
                                 SwitchLabel(
                                     rule.name,
-                                    "${usedRuleMin}m used • ${WeekendPool.describe(rule)} • " +
-                                        if (members.isEmpty()) "no apps chosen yet" else if (members.size == 1) "1 app" else "${members.size} apps"
+                                    if (members.isEmpty()) "No apps chosen yet, so nothing is limited"
+                                    else "${usedRuleMin}m used • ${WeekendPool.describe(rule)}"
                                 )
                             }
+                            if (members.isNotEmpty()) {
+                                val names = remember(members) { members.map { GameLockoutCoordinator.getHumanAppLabel(context, it) }.sorted() }
+                                Text(names.joinToString(", "), style = MaterialTheme.typography.bodyMedium)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { expandedRuleApps = !expandedRuleApps }) {
-                                    Text(if (expandedRuleApps) "Hide Apps" else "Choose Apps")
+                                OutlinedButton(onClick = { editedLimit = SeparateLimitEdit(rule) }) {
+                                    Text(if (members.isEmpty()) "Choose Apps" else "Change Apps or Time")
                                 }
                                 TextButton(onClick = {
                                     gate.require("Delete ${rule.name}") {
@@ -1179,30 +1190,6 @@ fun LockoutRoute(
                                         }
                                     }
                                 }) { Text("Delete") }
-                            }
-                            if (expandedRuleApps && discoveredGames.isEmpty()) {
-                                Text("No games found on this phone.", style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (expandedRuleApps) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    discoveredGames.forEach { app ->
-                                        val isMember = app.packageName in members
-                                        FilterChip(
-                                            selected = isMember,
-                                            onClick = {
-                                                gate.require("Change the apps of ${rule.name}") {
-                                                    scope.launch {
-                                                        withContext(Dispatchers.IO) {
-                                                            GameLockoutCoordinator.setAppPoolMembership(context, rule.ruleId, app.packageName, included = !isMember)
-                                                        }
-                                                        refreshState()
-                                                    }
-                                                }
-                                            },
-                                            label = { Text(app.label) }
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -2067,6 +2054,9 @@ private val MEDIA_PACKAGES = setOf(YOUTUBE, SPOTIFY)
 
 /** Start and end of Night Quiet, in minutes of the day. */
 private val SLEEP_TIMES = listOf(21 * 60 to 6 * 60 + 30, 22 * 60 to 6 * 60 + 30, 23 * 60 to 7 * 60)
+
+/** Opens [SeparateLimitDialog] for [rule], or for a new limit. */
+private class SeparateLimitEdit(val rule: LockRuleEntity?)
 
 internal data class OtherApp(val packageName: String, val label: String)
 

@@ -8,7 +8,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,9 +24,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -46,17 +47,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.core.datastore.OmniThemeMode
-import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.qr.QrScannerDialog
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.StatusPill
@@ -193,30 +191,23 @@ class LockedAppActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 var feedback by remember { mutableStateOf<String?>(null) }
                 var showPassScanner by remember { mutableStateOf(false) }
-                var askQrToken by remember { mutableStateOf<String?>(null) }
-                var askMinutes by remember { mutableIntStateOf(15) }
                 val offersParentMode = remember { ParentModeManager.isOffered(applicationContext) }
                 var countdownSec by rememberSaveable(intentState) { mutableIntStateOf(if (isMindfulPause) 10 else 0) }
                 val sem = LocalOmniSemanticColors.current
 
                 val context = LocalContext.current
-                val (appLabel, appIconBitmap) = remember(pkgName) {
+                val appLabel = remember(pkgName) {
                     if (pkgName.startsWith("webgame:")) {
                         val domain = pkgName.removePrefix("webgame:")
-                        val label = if (SharedAppSessionManager.isSharedTarget(pkgName)) "YouTube ($domain)" else domain
-                        label to null
+                        if (SharedAppSessionManager.isSharedTarget(pkgName)) "YouTube ($domain)" else domain
                     } else {
-                        try {
-                            val pm = context.packageManager
-                            val info = pm.getApplicationInfo(pkgName, 0)
-                            val label = pm.getApplicationLabel(info).toString()
-                            val bmp = pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap()
-                            label to bmp
-                        } catch (_: Throwable) {
-                            pkgName to null
-                        }
+                        runCatching {
+                            context.packageManager.run { getApplicationLabel(getApplicationInfo(pkgName, 0)).toString() }
+                        }.getOrDefault(pkgName)
                     }
                 }
+                // Not bound to the intent, because the same lock may be asked for again while a parent types.
+                var doorOpen by remember(pkgName) { mutableStateOf(false) }
 
                 LaunchedEffect(intentState) {
                     while (countdownSec > 0) {
@@ -227,16 +218,22 @@ class LockedAppActivity : ComponentActivity() {
 
                 val browseNormally: (() -> Unit)? = if (pkgName.startsWith("webgame:")) ::useBrowserNormally else null
                 if (isLaunchPromptState) {
+                    if (doorOpen) {
+                        ParentDoorPage(
+                            ParentDoorTarget(ruleId, pkgName, appLabel, setOf(ParentGrant.PARENT_MODE, ParentGrant.ADD_15)),
+                            onBack = { doorOpen = false }, onGranted = { continueToApp() }
+                        )
+                        return@OmniMonitorTheme
+                    }
                     LaunchPromptScreen(
                         appLabel = appLabel,
-                        appIcon = appIconBitmap,
                         timeLeft = TimeLeft(sharedRemainingMin, launchBudgetMinState),
                         onNotNow = ::goHome,
                         onPlay = ::continueToApp,
                         breakAfterMin = intentState?.getIntExtra(EXTRA_BREAK_AFTER_MINUTES, 0) ?: 0,
                         breakMin = intentState?.getIntExtra(EXTRA_BREAK_MINUTES, 0) ?: 0,
                         onBrowseNormally = browseNormally,
-                        parentEntry = { if (offersParentMode) ParentModeEntry(onStarted = ::continueToApp) }
+                        onParent = { doorOpen = true }.takeIf { offersParentMode }
                     )
                     return@OmniMonitorTheme
                 }
@@ -294,6 +291,49 @@ class LockedAppActivity : ComponentActivity() {
                     label = "breathingHalo"
                 )
 
+                val extraTimeBlockedBy = explanation?.first?.takeIf { !it.opensWithExtraTime }
+                    ?.let { "Would not open it now: ${it.cause}. A Quick Pass does." }
+                if (doorOpen) {
+                    val hasNoPin = remember {
+                        !ParentCommandEngine.hasLocalParentPin(applicationContext) &&
+                            ParentCommandEngine.getRole(applicationContext) == DeviceRole.STANDALONE &&
+                            ParentCommandEngine.getPairedSecretBase32(applicationContext) == null
+                    }
+                    val isResting = !isSharedChooser || sharedZeroBudget
+                    ParentDoorPage(
+                        target = ParentDoorTarget(
+                            ruleId = ruleId,
+                            packageName = pkgName,
+                            appLabel = if (SharedAppSessionManager.isSharedTarget(pkgName)) appLabel.substringBefore(" (") else appLabel,
+                            grants = setOfNotNull(
+                                ParentGrant.PARENT_MODE.takeIf { offersParentMode }, ParentGrant.THIS_APP.takeIf { isSharedChooser },
+                                ParentGrant.ADD_15, ParentGrant.PASS_15.takeIf { isResting }
+                            ),
+                            extraTimeBlockedBy = extraTimeBlockedBy
+                        ),
+                        onBack = { doorOpen = false },
+                        hint = "No PIN is set on this phone yet. Set one in OmniGuard first.".takeIf { hasNoPin },
+                        askFingerprint = if (offersParentMode && !isSharedChooser &&
+                            !ParentModeManager.isChildSharesFingerprint(applicationContext) &&
+                            com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)
+                        ) { onConfirmed, onError ->
+                            com.omnimonitor.app.core.security.AppLockGuard.promptBiometricOwnerOnly(
+                                activity = this@LockedAppActivity, onUnlocked = onConfirmed, onError = onError
+                            )
+                        } else null,
+                        onGranted = { grant ->
+                            if (isSharedChooser) {
+                                // Time for the child: the child's visit starts at once, without asking how long.
+                                if (grant != ParentGrant.PARENT_MODE && grant != ParentGrant.THIS_APP) {
+                                    SharedAppSessionManager.startChildCountedSession(pkgName)
+                                }
+                                finish()
+                            } else finishUnlocked()
+                        }
+                    )
+                    return@OmniMonitorTheme
+                }
+
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(
                         modifier = Modifier
@@ -304,34 +344,17 @@ class LockedAppActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(if (isMindfulPause) 110.dp else 80.dp)
-                                .then(if (isMindfulPause) Modifier.scale(breathScale) else Modifier)
-                                .clip(CircleShape)
-                                .background(
-                                    sem.infoContainer
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (appIconBitmap != null) {
-                                Image(
-                                    bitmap = appIconBitmap,
-                                    contentDescription = appLabel,
-                                    modifier = Modifier
-                                        .size(52.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                            } else {
-                                Text(
-                                    text = appLabel.take(1).uppercase(),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                        // No picture of the app: it is made to start the app, which is not what this page is for.
+                        if (isMindfulPause) {
+                            Box(Modifier.size(110.dp).scale(breathScale).clip(CircleShape).background(sem.infoContainer))
+                            Spacer(Modifier.height(16.dp))
+                        } else if (explained && !openAgain) {
+                            Icon(
+                                Icons.Outlined.Bedtime, contentDescription = null, tint = sem.info,
+                                modifier = Modifier.size(72.dp).clip(CircleShape).background(sem.infoContainer).padding(20.dp)
+                            )
+                            Spacer(Modifier.height(16.dp))
                         }
-
-                        Spacer(Modifier.height(16.dp))
                         StatusPill(
                             text = when {
                                 openAgain -> "Ready"
@@ -361,6 +384,8 @@ class LockedAppActivity : ComponentActivity() {
                         if (explanation == null && !openAgain) {
                             Text(
                                 text = when {
+                                    isSharedChooser && !sharedZeroBudget && sharedRemainingMin > 0 ->
+                                        if (sharedRemainingMin == 1) "1 minute left today" else "$sharedRemainingMin minutes left today"
                                     !isMindfulPause -> reason
                                     countdownSec > 0 -> "Breathe in slowly… ${countdownSec}s, then you decide."
                                     else -> "Ready when you are."
@@ -374,7 +399,7 @@ class LockedAppActivity : ComponentActivity() {
                         if (isMindfulPause && intentState?.hasExtra(EXTRA_REMAINING_MINUTES) == true) {
                             Spacer(Modifier.height(10.dp))
                             val left = TimeLeft(sharedRemainingMin, launchBudgetMinState)
-                            StatusPill(text = "${left.short} left ${left.ofLimit}", tone = left.tone)
+                            StatusPill(text = "${left.short} left ${left.ofLimit}", tone = StatusTone.INFO)
                         }
 
                         explanation?.let { (lock, opensAgain) ->
@@ -390,19 +415,13 @@ class LockedAppActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = if (ParentCommandEngine.getPairedSecretBase32(applicationContext) != null) {
-                                    "Your progress is fine. You can ask for more time."
-                                } else {
-                                    "You can ask a parent for more time."
-                                },
+                                text = "A good time for something else.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
                         }
 
-                        val extraTimeBlockedBy = explanation?.first?.takeIf { !it.opensWithExtraTime }
-                            ?.let { "Extra minutes alone would not open it now: ${it.cause}." }
                         Spacer(Modifier.height(22.dp))
                         GroupedSection(modifier = Modifier.widthIn(max = 480.dp)) {
                             if (openAgain) {
@@ -416,15 +435,14 @@ class LockedAppActivity : ComponentActivity() {
                             } else if (isSharedChooser) {
                                 SharedChooserContent(
                                     pkgName = pkgName,
-                                    ruleId = ruleId,
+                                    appLabel = appLabel,
                                     remainingMin = sharedRemainingMin,
                                     isResting = sharedZeroBudget,
-                                    offersParentMode = offersParentMode,
-                                    onDone = ::finish,
+                                    onOpen = ::finish,
                                     onLeave = ::goHome,
                                     onScanPass = { showPassScanner = true },
-                                    onBrowseNormally = browseNormally,
-                                    extraTimeBlockedBy = extraTimeBlockedBy
+                                    scanProblem = feedback,
+                                    onBrowseNormally = browseNormally
                                 )
                             } else if (isMindfulPause) {
                                 Row(
@@ -453,103 +471,10 @@ class LockedAppActivity : ComponentActivity() {
                                 } else {
                                     OutlinedButton(onClick = ::goHome, modifier = Modifier.fillMaxWidth()) { Text("Go Home") }
                                 }
-                                val isPairedFamily = remember {
-                                    ParentCommandEngine.getRole(applicationContext) == DeviceRole.CHILD_MANAGED ||
-                                        ParentCommandEngine.getPairedSecretBase32(applicationContext) != null
-                                }
-                                if (isPairedFamily) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        listOf(5, 15, 30, 60).forEach { mins ->
-                                            androidx.compose.material3.FilterChip(
-                                                selected = askMinutes == mins,
-                                                onClick = { askMinutes = mins },
-                                                label = { Text("+${mins}m", maxLines = 1) },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = { showPassScanner = true },
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("Scan QR Code")
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                                                val req = ParentCommandEngine.buildSignedRequest(applicationContext, askMinutes, "Extra time for $appLabel", nowUtc)
-                                                if (req != null) {
-                                                    FamilyOutbox.send(applicationContext, req)
-                                                    askQrToken = req
-                                                    feedback = "Request for +${askMinutes}m is on its way. This unlocks by itself once approved."
-                                                } else {
-                                                    feedback = "This phone is not paired yet. Ask your parent in person."
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("Ask for +${askMinutes}m")
-                                        }
-                                    }
-                                }
-                                if (askQrToken != null) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            ShareLinkUtils.shareTokenLink(applicationContext, "OmniGuard Time Request (+${askMinutes}m)", askQrToken!!)
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Share Link via WhatsApp / SMS") }
-                                    QrCodeCard(
-                                        payload = askQrToken!!,
-                                        label = "The parent's phone scans this to approve",
-                                        sizeDp = 150.dp
-                                    )
-                                }
-                                feedback?.let {
-                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                AskForTime(appLabel, scanProblem = feedback, onScanPass = { showPassScanner = true })
                             }
                         }
-                        if (!openAgain && !isSharedChooser && !isMindfulPause) {
-                            Spacer(Modifier.height(12.dp))
-                            GroupedSection(modifier = Modifier.widthIn(max = 480.dp)) {
-                                val hasLocalPin = remember { ParentCommandEngine.hasLocalParentPin(applicationContext) }
-                                val isSoloUnpaired = remember {
-                                    ParentCommandEngine.getRole(applicationContext) == DeviceRole.STANDALONE &&
-                                        ParentCommandEngine.getPairedSecretBase32(applicationContext) == null
-                                }
-                                ParentPanel(
-                                    target = ParentPanelTarget(
-                                        ruleId = ruleId,
-                                        packageName = pkgName,
-                                        grants = listOfNotNull(
-                                            ParentGrant.ADD_15, ParentGrant.ADD_30, ParentGrant.PASS_15,
-                                            ParentGrant.PARENT_MODE.takeIf { offersParentMode }
-                                        ),
-                                        extraTimeBlockedBy = extraTimeBlockedBy
-                                    ),
-                                    startOpen = true,
-                                    codeLabel = if (hasLocalPin || isSoloUnpaired) "PIN or 6-digit code" else "6-digit code from the parent's phone",
-                                    hint = "No PIN is set on this phone yet. Set one in OmniGuard first.".takeIf { !hasLocalPin && isSoloUnpaired },
-                                    askFingerprint = if (offersParentMode &&
-                                        !ParentModeManager.isChildSharesFingerprint(applicationContext) &&
-                                        com.omnimonitor.app.core.security.AppLockGuard.canAuthenticateStrong(applicationContext)
-                                    ) { onConfirmed, onError ->
-                                        com.omnimonitor.app.core.security.AppLockGuard.promptBiometricOwnerOnly(
-                                            activity = this@LockedAppActivity, onUnlocked = onConfirmed, onError = onError
-                                        )
-                                    } else null,
-                                    onGranted = { finishUnlocked() }
-                                )
-                            }
-                        }
+                        if (!openAgain && !isMindfulPause) ParentLink({ doorOpen = true }, Modifier.padding(top = 16.dp))
                     }
                 }
                 if (showPassScanner) {

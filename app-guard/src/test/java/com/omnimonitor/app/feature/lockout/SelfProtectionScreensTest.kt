@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -66,6 +67,8 @@ class OwnerPageScreenTest {
             scenario.onActivity { activity = it }
             compose.waitUntil(30_000) { shows(GuardSurface.APP_INFO.explanation) }
             assertFalse(shows("Fingerprint"))
+            compose.onAllNodesWithTag(keyTag(OWNER_PAGE_INPUT_TAG, 4)).assertCountEquals(0)
+            compose.onNodeWithText(PARENT_DOOR_LABEL).performScrollTo().performClick()
             compose.typeCode(OWNER_PAGE_INPUT_TAG, "1111")
             compose.onNodeWithText("Open Page").performScrollTo().performClick()
             compose.waitUntil(30_000) { shows("That PIN did not match") }
@@ -87,7 +90,7 @@ class OwnerPageScreenTest {
             )
         }
         launch().use { scenario ->
-            compose.waitUntil(30_000) { shows("Open Page") }
+            compose.waitUntil(30_000) { shows("This page is for a parent") }
             compose.mainClock.advanceTimeBy(5_000)
             compose.waitForIdle()
             scenario.onActivity { assertFalse(it.isFinishing) }

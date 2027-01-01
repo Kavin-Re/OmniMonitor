@@ -69,7 +69,7 @@ class SharedAppSessionPersistenceTest {
         val notifications = shadowOf(context.getSystemService(NotificationManager::class.java))
         SharedAppSessionManager.startAdultSession(context, youtube, AdultSessionDuration.UNTIL_CLOSE)
         assertEquals(
-            "Adult Session active (Until I Close)",
+            "$youtube is open for you (Until I Close)",
             shadowOf(notifications.getNotification(SharedAppSessionManager.ADULT_SESSION_NOTIF_ID)).contentTitle
         )
         assertEquals(youtube, SharedAppSessionManager.endAdultSession(context))

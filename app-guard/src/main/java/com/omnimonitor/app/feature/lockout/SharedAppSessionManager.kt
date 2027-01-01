@@ -374,11 +374,11 @@ object SharedAppSessionManager {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val notif = NotificationCompat.Builder(context, NotificationTier.P3_QUIET_DIGEST.channelId)
                 .setSmallIcon(R.drawable.ic_stat_app)
-                .setContentTitle("Adult Session active (${state.duration.label})")
-                .setContentText("Uncounted — excluded from daily budget & streak.")
+                .setContentTitle("${GameLockoutCoordinator.getHumanAppLabel(context, state.targetKey)} is open for you (${state.duration.label})")
+                .setContentText("Its time is not counted. All other limits stay on.")
                 .setOngoing(true)
                 .setSilent(true)
-                .addAction(0, "End Adult Session", endPending)
+                .addAction(0, "End Now", endPending)
                 .build()
             nm.notify(ADULT_SESSION_NOTIF_ID, notif)
         }

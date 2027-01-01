@@ -97,7 +97,7 @@ internal fun TimeToday.heroText(forChild: Boolean, zone: ZoneId = ZoneId.systemD
         is GuardStatus.NightQuiet -> TimeHeroText("Night Quiet", StatusTone.INFO, "Games open at ${clock(s.untilUtc)}", usage)
         is GuardStatus.Break -> TimeHeroText("Short break", StatusTone.INFO, "Games open at ${clock(s.untilUtc)}", usage)
         is GuardStatus.Pass -> TimeHeroText("Quick Pass", StatusTone.GOOD, "Everything is open until ${clock(s.untilUtc)}", usage)
-        is GuardStatus.SaveGrace -> TimeHeroText("Almost done", StatusTone.WARNING, "${formatUsageDuration(s.leftMs)} left to save", usage)
+        is GuardStatus.SaveGrace -> TimeHeroText("Almost done", if (forChild) StatusTone.INFO else StatusTone.WARNING, "${formatUsageDuration(s.leftMs)} left to save", usage)
         is GuardStatus.Exhausted -> when {
             s.nonePlanned -> TimeHeroText(if (forChild) "Rest day" else limitsOn, StatusTone.INFO, "No play time today", opens(s.untilUtc))
             forChild -> TimeHeroText("All done", StatusTone.INFO, "That's all for today", "${opens(s.untilUtc)} $usage.")
@@ -137,7 +137,8 @@ internal fun TimeHero(today: TimeToday?, forChild: Boolean, modifier: Modifier =
     val fraction = if (isOff) 1f else today?.fractionLeft ?: 0f
     val color = when {
         isOff -> MaterialTheme.colorScheme.outline
-        fraction <= 0.25f -> sem.warning
+        // For a child one color at every length. Orange would say "hurry".
+        fraction <= 0.25f && !forChild -> sem.warning
         else -> sem.good
     }
     val ringSize = if (forChild) 148.dp else 92.dp

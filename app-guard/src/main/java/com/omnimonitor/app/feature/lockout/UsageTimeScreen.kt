@@ -112,7 +112,7 @@ private fun rememberUsageDays(): List<UsageDay>? {
 
 /** "How Time Was Spent": which apps, when and where, for each of the last seven days. */
 @Composable
-internal fun UsageTimeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun UsageTimeScreen(onBack: () -> Unit, modifier: Modifier = Modifier, showIcons: Boolean = true) {
     BackHandler(onBack = onBack)
     Column(modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -128,13 +128,13 @@ internal fun UsageTimeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) 
         if (days == null) {
             Text("Loading…", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(16.dp))
         } else {
-            UsageTimeContent(days)
+            UsageTimeContent(days, showIcons = showIcons)
         }
     }
 }
 
 @Composable
-internal fun UsageTimeContent(days: List<UsageDay>, modifier: Modifier = Modifier) {
+internal fun UsageTimeContent(days: List<UsageDay>, modifier: Modifier = Modifier, showIcons: Boolean = true) {
     if (days.isEmpty()) return
     // Kept as a date, so that the choice does not slip by a day when a new one begins. Null follows today.
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
@@ -161,7 +161,7 @@ internal fun UsageTimeContent(days: List<UsageDay>, modifier: Modifier = Modifie
                 }
             }
         } else {
-            item { GroupedSection(title = "Apps") { day.report.appSummaries.forEach { AppUsageRow(it, day.report) } } }
+            item { GroupedSection(title = "Apps") { day.report.appSummaries.forEach { AppUsageRow(it, day.report, showIcons) } } }
             item {
                 GroupedSection(title = "When & Where") {
                     DayTimeline(day)
@@ -259,8 +259,9 @@ private fun rememberAppLabel(packageName: String): String {
     return remember(packageName) { GameLockoutCoordinator.getHumanAppLabel(context, packageName) }
 }
 
+/** Without [showIcons] a letter stands for the app, because the picture of a game invites a child to open it. */
 @Composable
-private fun AppUsageRow(app: AppTimeSummary, report: UsageBreakdownReport) {
+private fun AppUsageRow(app: AppTimeSummary, report: UsageBreakdownReport, showIcons: Boolean) {
     val context = LocalContext.current
     val label = rememberAppLabel(app.packageName)
     var icon by remember(app.packageName) { mutableStateOf(AppIconCache.getCached("${app.packageName}:mono=false")) }
@@ -270,7 +271,7 @@ private fun AppUsageRow(app: AppTimeSummary, report: UsageBreakdownReport) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AppBadge(label, icon?.asImageBitmap())
+        AppBadge(label, icon?.asImageBitmap()?.takeIf { showIcons })
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -345,11 +346,11 @@ private fun SessionRow(session: UsageSessionBlock) {
 
 /** The way into [UsageTimeScreen] from the overview. */
 @Composable
-internal fun UsageTimeCard(report: UsageBreakdownReport?, openButton: @Composable () -> Unit) {
+internal fun UsageTimeCard(report: UsageBreakdownReport?, showIcons: Boolean = true, openButton: @Composable () -> Unit) {
     GroupedSection(title = "How Time Was Spent") {
         val top = report?.appSummaries.orEmpty().take(3)
         if (top.isEmpty()) SmallText("Nothing yet today.")
-        top.forEach { AppUsageRow(it, report!!) }
+        top.forEach { AppUsageRow(it, report!!, showIcons) }
         openButton()
     }
 }

@@ -207,7 +207,7 @@ fun ChildMySpaceScreen(
                 parentDoorError = null
             },
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-            title = { Text("For Parents") },
+            title = { Text(PARENT_DOOR_TITLE) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OwnerCodeField(
@@ -799,7 +799,7 @@ fun ChildMySpaceScreen(
                                 }
                             }
                             TextButton(onClick = { showCustomAsk = !showCustomAsk }) {
-                                Text(if (showCustomAsk) "Hide custom & note ▴" else "Custom minutes or note ▾")
+                                Text(if (showCustomAsk) "Fewer choices ▴" else "Other ways to ask ▾")
                             }
                             if (showCustomAsk) {
                                 Row(
@@ -832,6 +832,30 @@ fun ChildMySpaceScreen(
                                         )
                                     }
                                 }
+                                // Time from tomorrow is easy to want today, so it is not offered first.
+                                if (todayCycleKey.isNotEmpty()) {
+                                    OutlinedButton(
+                                        enabled = !borrowedToday,
+                                        onClick = {
+                                            scope.launch {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+                                                    GrantsLedger.borrowFromTomorrow(
+                                                        context, rule, 15, TrustedTimeClock.now(context = context).trustedUtcMs
+                                                    )
+                                                }
+                                                if (ok) {
+                                                    borrowedToday = true
+                                                    borrowAdjMin += 15
+                                                    askResult = "Borrowed +15m from tomorrow's budget (once per day)."
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(if (borrowedToday) "Borrowed +15m from Tomorrow (Used Today)" else "Borrow +15m from Tomorrow")
+                                    }
+                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -860,29 +884,6 @@ fun ChildMySpaceScreen(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("Scan QR Code")
-                                }
-                            }
-                            if (todayCycleKey.isNotEmpty()) {
-                                OutlinedButton(
-                                    enabled = !borrowedToday,
-                                    onClick = {
-                                        scope.launch {
-                                            val ok = withContext(Dispatchers.IO) {
-                                                val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
-                                                GrantsLedger.borrowFromTomorrow(
-                                                    context, rule, 15, TrustedTimeClock.now(context = context).trustedUtcMs
-                                                )
-                                            }
-                                            if (ok) {
-                                                borrowedToday = true
-                                                borrowAdjMin += 15
-                                                askResult = "Borrowed +15m from tomorrow's budget (once per day)."
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(if (borrowedToday) "Borrowed +15m from Tomorrow (Used Today)" else "Borrow +15m from Tomorrow")
                                 }
                             }
                             if (askQrPayload != null) {
@@ -950,7 +951,7 @@ fun ChildMySpaceScreen(
 
             item {
                 Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { showParentDoor = true }, modifier = Modifier.fillMaxWidth()) { Text(PARENT_DOOR_LABEL) }
+                ParentLink({ showParentDoor = true }, Modifier.fillMaxWidth())
             }
         }
     }

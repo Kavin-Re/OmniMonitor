@@ -37,15 +37,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 const val PARENT_MODE_INPUT_TAG = "parent_mode_input"
-internal const val PARENT_MODE_OPEN_LABEL = "Parent? Pause Limits"
 internal const val PARENT_MODE_START_LABEL = "Start Parent Mode"
 
-/** The code field and the button that start Parent Mode. Closed at first, so a child sees one quiet line. */
+/** The code field and the button that start Parent Mode, on the page of the Quick Settings tile. */
 @Composable
-internal fun ParentModeEntry(onStarted: () -> Unit, modifier: Modifier = Modifier, startOpen: Boolean = false) {
+private fun ParentModeEntry(onStarted: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    var open by remember { mutableStateOf(startOpen) }
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
@@ -68,11 +66,7 @@ internal fun ParentModeEntry(onStarted: () -> Unit, modifier: Modifier = Modifie
         }
     }
 
-    if (!open) {
-        TextButton(onClick = { open = true }, modifier = modifier.fillMaxWidth()) { Text(PARENT_MODE_OPEN_LABEL) }
-        return
-    }
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         OwnerCodeField(code, { code = it }, PARENT_MODE_INPUT_TAG, onDone = ::submit)
         error?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = LocalOmniSemanticColors.current.warning)
@@ -137,7 +131,7 @@ internal fun ParentEntryScreen(onDone: () -> Unit, onOpenApp: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("End Now") }
             } else {
-                ParentModeEntry(onStarted = onDone, startOpen = true)
+                ParentModeEntry(onStarted = onDone)
             }
             OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Close") }
             TextButton(onClick = onOpenApp) { Text("Open OmniGuard") }

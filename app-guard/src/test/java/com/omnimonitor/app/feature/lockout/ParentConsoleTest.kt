@@ -8,6 +8,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -81,27 +85,112 @@ class ParentConsoleTest {
     }
 
     @Test
-    fun theDoor_opensTheConsoleOrParentMode_withOneCode() {
+    fun theDoor_asksOnlyForThePin_andOpensTheConsole() {
         compose.setContent { ChildHomeScreen() }
         compose.onNodeWithText(PARENT_DOOR_LABEL).performClick()
+        waitFor { shows(PARENT_DOOR_TITLE) }
+        for (text in listOf("Parent Mode", "Console", "Add time")) assertFalse(text, shows(text))
         compose.typeCode(PARENT_DOOR_INPUT_TAG, "1111")
-        compose.onNodeWithText("Open Console").performScrollTo().performClick()
+        inDialog("Continue").performClick()
         waitFor { shows("That PIN did not match") }
         assertFalse(OwnerSession.isActive())
         compose.typeCode(PARENT_DOOR_INPUT_TAG, "4829")
-        compose.onNodeWithText("Open Console").performScrollTo().performClick()
+        inDialog("Continue").performClick()
         waitFor { OwnerSession.isActive() }
+    }
 
-        OwnerSession.clear()
-        waitFor { !shows("For Parents") }
-        compose.onNodeWithText(PARENT_DOOR_LABEL).performClick()
-        compose.typeCode(PARENT_DOOR_INPUT_TAG, "4829")
-        compose.onNodeWithText(PARENT_MODE_START_LABEL).performScrollTo().performClick()
-        waitFor { ParentModeManager.isActive(context) }
-        assertFalse("limits are paused, the settings stay closed", OwnerSession.isActive())
+    @Test
+    fun parentModeCanBeEndedOnTheChildsPage() {
+        ParentModeManager.startParentMode(context)
+        compose.setContent { ChildHomeScreen() }
         waitFor { shows("End Parent Mode") }
         compose.onNodeWithText("End Parent Mode").performScrollTo().performClick()
         waitFor { !ParentModeManager.isActive(context) }
+    }
+
+    private fun openMoreOptions() {
+        compose.setContent { LockoutRoute(usageAccessGranted = true, initialTabIndex = 2) }
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("More options"))
+        compose.onNodeWithText("More options").performClick()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Use These Night Hours"))
+    }
+
+    @Test
+    fun weekendsOnly_hidesEveryControlForADailyTime() {
+        fun saveWeekends(on: Boolean) = runBlocking {
+            dao.upsertRule(dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)!!.copy(weekendOnly = on))
+        }
+        openMoreOptions()
+        waitFor { shows("Limit per day") }
+        saveWeekends(true)
+        waitFor { !shows("Limit per day") && shows("Play time: weekends only") }
+        assertFalse(compose.onAllNodesWithText("Use 45m Every Day").fetchSemanticsNodes().isNotEmpty())
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Weekends only"))
+        for (minutes in listOf("30m", "1h 30m")) compose.onAllNodesWithText(minutes).assertCountEquals(0)
+        saveWeekends(false)
+        waitFor { compose.onAllNodesWithText("30m").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun install(pkg: String, label: String, game: Boolean) {
+        val info = android.content.pm.PackageInfo().apply {
+            packageName = pkg
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = pkg
+                enabled = true
+                nonLocalizedLabel = label
+                flags = android.content.pm.ApplicationInfo.FLAG_INSTALLED
+                category = if (game) android.content.pm.ApplicationInfo.CATEGORY_GAME else android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED
+            }
+        }
+        val packages = org.robolectric.Shadows.shadowOf(context.packageManager)
+        packages.installPackage(info)
+        val main = android.content.ComponentName(pkg, "$pkg.Main")
+        packages.addActivityIfNotPresent(main)
+        packages.addIntentFilterForActivity(
+            main, android.content.IntentFilter(android.content.Intent.ACTION_MAIN).apply { addCategory(android.content.Intent.CATEGORY_LAUNCHER) }
+        )
+    }
+
+    private fun separateLimits() = runBlocking {
+        dao.getAllRules().filter { it.ruleId != GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID }.associate { rule ->
+            (rule.name to rule.dailyBudgetMs / minute) to dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.map { it.packageName }.toSet()
+        }
+    }
+
+    /** The apps are read in the background, so the row may arrive a moment after the page. */
+    private fun scrollInDialog(text: String) = waitFor {
+        runCatching { compose.onNode(hasScrollToNodeAction() and hasAnyAncestor(isDialog())).performScrollToNode(hasText(text)) }.isSuccess
+    }
+
+    @Test
+    fun aSeparateLimit_isSavedWithItsApps_andCanBeChanged() {
+        install("com.example.chess", "Chess Club", game = true)
+        install("com.example.racer", "Racer", game = true)
+        install("com.example.sketch", "Sketch Notes", game = false)
+        OwnerSession.open()
+        openMoreOptions()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("New Separate Limit"))
+        compose.onNodeWithText("New Separate Limit").performClick()
+        waitFor { shows("Choose at Least One App") }
+        compose.onNodeWithText("Choose at Least One App").assertIsNotEnabled()
+        // Any app can be chosen, not only a game.
+        for (app in listOf("Chess Club", "Sketch Notes")) {
+            scrollInDialog(app)
+            inDialog(app).performClick()
+        }
+        inDialog("Save: 20m for 2 Apps").performClick()
+        waitFor { separateLimits() == mapOf(("Chess Club and 1 more" to 20L) to setOf("com.example.chess", "com.example.sketch")) }
+
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Change Apps or Time"))
+        waitFor { shows("Chess Club, Sketch Notes") }
+        compose.onNodeWithText("Change Apps or Time").performScrollTo().performClick()
+        waitFor { shows("Save: 20m for 2 Apps") }
+        scrollInDialog("30m")
+        inDialog("30m").performClick()
+        scrollInDialog("Sketch Notes")
+        inDialog("Sketch Notes").performClick()
+        inDialog("Save: 30m for 1 App").performClick()
+        waitFor { separateLimits() == mapOf(("Chess Club and 1 more" to 30L) to setOf("com.example.chess")) }
     }
 
     @Test

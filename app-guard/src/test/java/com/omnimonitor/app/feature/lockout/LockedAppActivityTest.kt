@@ -68,16 +68,19 @@ class LockedAppActivityTest {
 
     private fun waitFor(what: () -> Boolean) = compose.waitUntil(30_000) { what() }
 
-    private fun enterPin(pin: String) {
-        pick(ParentGrant.PASS_15)
-        compose.typeCode(PARENT_MODE_INPUT_TAG, pin)
-        compose.onNodeWithText(ParentGrant.PASS_15.button).performScrollTo().performClick()
+    private fun openDoor(pin: String) {
+        waitFor { shows(PARENT_DOOR_LABEL) }
+        compose.onNodeWithText(PARENT_DOOR_LABEL).performScrollTo().performClick()
+        waitFor { compose.onAllNodesWithTag(PARENT_DOOR_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Continue").assertIsNotEnabled()
+        compose.typeCode(PARENT_DOOR_INPUT_TAG, pin)
+        compose.onNodeWithText("Continue").performScrollTo().performClick()
     }
 
-    private fun pick(grant: ParentGrant) {
-        waitFor { shows(grant.chip) }
-        compose.onNodeWithText(grant.chip).performScrollTo().performClick()
-        waitFor { compose.onAllNodesWithTag(PARENT_MODE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+    private fun startQuickPass() {
+        openDoor("4829")
+        waitFor { shows("15m Quick Pass") }
+        compose.onNodeWithText("15m Quick Pass").performScrollTo().performClick()
     }
 
     private fun passes() = runBlocking { dao.getActiveTimers().filter { it.timerType == "PASS" } }
@@ -107,7 +110,7 @@ class LockedAppActivityTest {
         ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            enterPin("4829")
+            startQuickPass()
             waitFor { activity.isFinishing }
             val pass = passes().single()
             assertEquals(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, pass.ruleId)
@@ -118,7 +121,7 @@ class LockedAppActivityTest {
     @Test
     fun aWrongPin_saysSo_andKeepsTheScreen() {
         ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
-            enterPin("1111")
+            openDoor("1111")
             waitFor { shows("That PIN did not match") }
             scenario.onActivity { assertFalse(it.isFinishing) }
             assertTrue(passes().isEmpty())
@@ -142,18 +145,13 @@ class LockedAppActivityTest {
 
     // --- The parent's way in, and what must not be left behind ---
 
-    private fun startsParentMode(intent: Intent, openLabel: String? = PARENT_MODE_OPEN_LABEL) {
+    private fun startsParentMode(intent: Intent) {
         ActivityScenario.launch<LockedAppActivity>(intent).use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            if (openLabel != null) {
-                waitFor { shows(openLabel) }
-                compose.onNodeWithText(openLabel).performScrollTo().performClick()
-            }
-            waitFor { compose.onAllNodesWithTag(PARENT_MODE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText(PARENT_MODE_START_LABEL).assertIsNotEnabled()
-            compose.typeCode(PARENT_MODE_INPUT_TAG, "4829")
-            compose.onNodeWithText(PARENT_MODE_START_LABEL).performScrollTo().performClick()
+            openDoor("4829")
+            waitFor { shows("Whole Phone: Parent Mode") }
+            compose.onNodeWithText("Whole Phone: Parent Mode").performScrollTo().performClick()
             waitFor { activity.isFinishing }
             assertTrue(ParentModeManager.isActive(context))
             assertNull("the app that was wanted stays open", shadowOf(activity).nextStartedActivity)
@@ -170,20 +168,18 @@ class LockedAppActivityTest {
     @Test
     fun parentMode_startsFromTheSharedChooser() = startsParentMode(
         lockScreen("x", "com.google.android.youtube").putExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, true)
-            .putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, 40),
-        openLabel = PARENT_PANEL_OPEN_LABEL
+            .putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, 40)
     )
 
     @Test
-    fun parentMode_startsFromTheQuickSettingsTile() =
-        startsParentMode(LockedAppActivity.parentEntryIntent(context), openLabel = null)
+    fun parentMode_startsFromTheLockScreen() = startsParentMode(lockScreen("Time is up"))
 
     @Test
-    fun parentMode_startsFromTheLockScreen() {
-        ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
+    fun parentMode_startsFromTheQuickSettingsTile() {
+        ActivityScenario.launch<LockedAppActivity>(LockedAppActivity.parentEntryIntent(context)).use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            pick(ParentGrant.PARENT_MODE)
+            waitFor { compose.onAllNodesWithTag(PARENT_MODE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText(PARENT_MODE_START_LABEL).assertIsNotEnabled()
             compose.typeCode(PARENT_MODE_INPUT_TAG, "4829")
             compose.onNodeWithText(PARENT_MODE_START_LABEL).performScrollTo().performClick()
@@ -205,13 +201,16 @@ class LockedAppActivityTest {
     @Test
     fun aTypedPinDoesNotWaitForTheNextPerson() {
         ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
-            pick(ParentGrant.PASS_15)
-            compose.typeCode(PARENT_MODE_INPUT_TAG, "4829")
-            compose.onNodeWithText(ParentGrant.PASS_15.button).assertIsEnabled()
+            waitFor { shows(PARENT_DOOR_LABEL) }
+            compose.onNodeWithText(PARENT_DOOR_LABEL).performScrollTo().performClick()
+            compose.typeCode(PARENT_DOOR_INPUT_TAG, "4829")
+            compose.onNodeWithText("Continue").assertIsEnabled()
             scenario.moveToState(Lifecycle.State.CREATED)
             scenario.moveToState(Lifecycle.State.RESUMED)
-            waitFor { shows(ParentGrant.PASS_15.button) }
-            compose.onNodeWithText(ParentGrant.PASS_15.button).assertIsNotEnabled()
+            waitFor { shows(PARENT_DOOR_LABEL) }
+            compose.onNodeWithText(PARENT_DOOR_LABEL).performScrollTo().performClick()
+            waitFor { shows("Continue") }
+            compose.onNodeWithText("Continue").assertIsNotEnabled()
         }
     }
 
@@ -221,7 +220,7 @@ class LockedAppActivityTest {
         ActivityScenario.launch<LockedAppActivity>(lockScreen("Time is up")).use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            enterPin("4829")
+            startQuickPass()
             waitFor { activity.isFinishing }
         }
         assertTrue(runBlocking { dao.getActiveTimers() }.none { it.timerType == "STUDY_SPRINT" })
@@ -240,7 +239,7 @@ class LockedAppActivityTest {
             assertFalse("one reason, not two", shows("This app is taking a break."))
             ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
             waitFor { shows("is Ready Again") && shows("Open") }
-            assertFalse(shows(ParentGrant.PASS_15.chip))
+            assertFalse(shows(PARENT_DOOR_LABEL))
         }
     }
 }

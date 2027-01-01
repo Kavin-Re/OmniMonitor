@@ -89,26 +89,61 @@ class ExtraTimeTest {
 
     private fun tap(text: String) = compose.onNodeWithText(text).performScrollTo().performClick()
 
+    private fun openDoor(pin: String = "4829") {
+        waitFor { shows(PARENT_DOOR_LABEL) }
+        tap(PARENT_DOOR_LABEL)
+        waitFor { shows(PARENT_DOOR_TITLE) }
+        compose.typeCode(PARENT_DOOR_INPUT_TAG, pin)
+        tap("Continue")
+    }
+
+    /** Words that tell a child what could be had. None of them may be readable before the PIN. */
+    private val offers = listOf("Parent Mode", "Quick Pass", "+15", "+30", "Extra Time", "Only ", "Unlock", "Pause", "Until I", "60m")
+
+    private fun offersNothing(where: String) = offers.forEach { assertFalse("$where: $it", shows(it)) }
+
     @Test
-    fun theLockScreen_showsWhereTheTimeWent_andThenAddsIt() {
+    fun noChildPage_tellsWhatAParentCouldGive_notEvenBehindTheDoor() {
+        val youtube = "com.google.android.youtube"
+        val pages = mapOf(
+            "lock" to lockScreen(),
+            "web lock" to lockScreen("webgame:poki.com"),
+            "question" to lockScreen().putExtra(LockedAppActivity.EXTRA_LAUNCH_PROMPT, true).putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, 40),
+            "shared app" to lockScreen(youtube).putExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, true)
+                .putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, 40),
+            "shared app at zero" to lockScreen(youtube).putExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, true)
+                .putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, true)
+        )
+        for ((name, intent) in pages) ActivityScenario.launch<LockedAppActivity>(intent).use {
+            waitFor { shows(PARENT_DOOR_LABEL) && (shows("Go Home") || shows("Not Now")) }
+            offersNothing(name)
+            compose.onAllNodesWithTag(keyTag(PARENT_DOOR_INPUT_TAG, 4)).assertCountEquals(0)
+            tap(PARENT_DOOR_LABEL)
+            waitFor { shows(PARENT_DOOR_TITLE) }
+            offersNothing("$name, door")
+            tap("Back")
+            waitFor { shows(PARENT_DOOR_LABEL) }
+        }
+    }
+
+    @Test
+    fun behindTheDoor_extraTimeComesAfterTodaysUse() {
         played("com.example.bricks", 30)
         played("webgame:youtube.com", 15, UsageSessionAggregator.encodeSource("TICK", "Chrome", "youtube.com"))
         ActivityScenario.launch<LockedAppActivity>(lockScreen()).use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            waitFor { shows(ParentGrant.ADD_15.chip) }
-            // A child sees the choices, but neither number keys nor a code field.
-            compose.onAllNodesWithTag(PARENT_MODE_INPUT_TAG).assertCountEquals(0)
-            tap(ParentGrant.ADD_15.chip)
+            openDoor()
+            waitFor { shows("Who Is the Phone For Now?") }
+            tap("Add Extra Time Today")
             waitFor { shows("Used today: 45m") && shows("com.example.bricks") && shows("(Browser)") }
             assertTrue(shows("Tomorrow's limit stays the same."))
+            assertEquals("nothing is given yet", 45 * minute, allowance().effectiveBudgetMs)
             tap(SEE_WHEN_AND_WHERE)
             waitFor { shows("When & Where") }
             assertFalse(activity.isFinishing)
             scenario.onActivity { org.robolectric.shadows.ShadowDialog.getLatestDialog().dismiss() }
-            compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
-            compose.typeCode(PARENT_MODE_INPUT_TAG, "4829")
-            tap(ParentGrant.ADD_15.button)
+            tap("Add 15 Minutes")
             waitFor { activity.isFinishing }
         }
         assertEquals(60 * minute, allowance().effectiveBudgetMs)
@@ -117,29 +152,64 @@ class ExtraTimeTest {
     }
 
     @Test
-    fun afterAChoice_theLastButtonIsInView() {
-        ActivityScenario.launch<LockedAppActivity>(lockScreen()).use {
-            waitFor { shows(ParentGrant.ADD_15.chip) }
-            tap(ParentGrant.ADD_15.chip)
-            waitFor { shows("Used today") && runCatching { compose.onNodeWithText(ParentGrant.ADD_15.button).assertIsDisplayed() }.isSuccess }
+    fun aParentPicksWhoThePhoneIsFor_andOnlyThisAppOpensOnlyThat() {
+        val youtube = "com.google.android.youtube"
+        val intent = lockScreen(youtube).putExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, true)
+            .putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, 40)
+        ActivityScenario.launch<LockedAppActivity>(intent).use { scenario ->
+            lateinit var activity: LockedAppActivity
+            scenario.onActivity { activity = it }
+            openDoor()
+            waitFor { shows("For me") && shows("For my child") }
+            assertTrue(shows("Pauses all limits.") && shows("All other limits stay on."))
+            tap("Only ${youtubeLabel(activity)}")
+            waitFor { shows("How long do you need it?") }
+            tap("30m")
+            compose.onNode(androidx.compose.ui.test.hasText("Open ", substring = true)).performScrollTo().performClick()
+            waitFor { activity.isFinishing }
+        }
+        val session = SharedAppSessionManager.getActiveAdultSession(context)!!
+        assertEquals(youtube to AdultSessionDuration.MIN_30, session.targetKey to session.duration)
+        assertFalse(ParentModeManager.isActive(context))
+    }
+
+    private fun youtubeLabel(activity: LockedAppActivity): String = runCatching {
+        activity.packageManager.run { getApplicationLabel(getApplicationInfo("com.google.android.youtube", 0)).toString() }
+    }.getOrDefault("com.google.android.youtube")
+
+    @Test
+    fun leavingThePhone_closesTheDoorAgain() {
+        ActivityScenario.launch<LockedAppActivity>(lockScreen()).use { scenario ->
+            openDoor()
+            waitFor { shows("For my child") }
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            waitFor { shows("Go Home") }
+            offersNothing("after coming back")
+            tap(PARENT_DOOR_LABEL)
+            waitFor { shows(PARENT_DOOR_TITLE) }
+            offersNothing("the PIN is asked again")
         }
     }
 
     @Test
-    fun aWrongCode_addsNothing_andTheKeyboardIsOnlyForOtherCodes() {
+    fun aChildPlansOneVisit_notAllTheTimeThatIsLeft() {
+        assertEquals(listOf(5, 15, 30), visitLengths(45))
+        assertEquals(listOf(5, 15), visitLengths(30))
+        assertEquals(emptyList<Int>(), visitLengths(5))
+    }
+
+    @Test
+    fun aWrongCode_opensNothing_andTheKeyboardIsOnlyForOtherCodes() {
         ActivityScenario.launch<LockedAppActivity>(lockScreen()).use {
-            waitFor { shows(ParentGrant.ADD_30.chip) }
-            tap(ParentGrant.ADD_30.chip)
-            waitFor { shows(USE_KEYBOARD_LABEL) }
-            compose.typeCode(PARENT_MODE_INPUT_TAG, "1111")
-            tap(ParentGrant.ADD_30.button)
+            openDoor("1111")
             waitFor { shows("That PIN did not match") }
-            assertEquals(45 * minute, allowance().effectiveBudgetMs)
+            offersNothing("wrong code")
             tap(USE_KEYBOARD_LABEL)
-            compose.onAllNodesWithTag(keyTag(PARENT_MODE_INPUT_TAG, 4)).assertCountEquals(0)
+            compose.onAllNodesWithTag(keyTag(PARENT_DOOR_INPUT_TAG, 4)).assertCountEquals(0)
             compose.onAllNodes(hasSetTextAction()).assertCountEquals(1)
             tap(USE_NUMBER_KEYS_LABEL)
-            compose.onAllNodesWithTag(keyTag(PARENT_MODE_INPUT_TAG, 4)).assertCountEquals(1)
+            compose.onAllNodesWithTag(keyTag(PARENT_DOOR_INPUT_TAG, 4)).assertCountEquals(1)
             compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         }
     }

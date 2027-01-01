@@ -726,14 +726,15 @@ object GameLockoutCoordinator {
         var countdown: LiveCountdown? = null
 
         var launchPrompt: LaunchPrompt? = null
-        var chooserShown = false
+        var chooser: SharedChooser? = null
         var sawLimitedApp = activeWebGameTag != null
         val allTimers = dao.getActiveTimers()
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
             val baseMembers = dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.map { it.packageName }.toSet()
             val includeWebTarget = activeWebGameTag != null && (
-                rule.isPoolRule ||
+                // Websites belong to the daily limit. A separate limit counts only the apps that were chosen for it.
+                rule.ruleId == DEFAULT_GAMES_POOL_ID ||
                     (SharedAppSessionManager.isSharedTarget(activeWebGameTag) && "com.google.android.youtube" in baseMembers)
                 )
             val members = if (includeWebTarget) baseMembers + activeWebGameTag!! else baseMembers
@@ -834,8 +835,7 @@ object GameLockoutCoordinator {
             var effectiveVisiblePackages = visiblePackages - setOfNotNull(GameLaunchPromptManager.packageBehindPrompt(nowElapsed))
             // Handle per-device Count-Only targets (e.g. YouTube tracked in SessionTimeline without closing/locking).
             val countOnlyActive = effectiveVisiblePackages.filter { pkg ->
-                (pkg in members || (sharedModeActive && pkg.startsWith("webgame:"))) &&
-                    isCountOnlyTarget(context, pkg)
+                pkg in members && isCountOnlyTarget(context, pkg)
             }
             if (countOnlyActive.isNotEmpty()) {
                 if (isInteractive && !isKeyguardLocked && deltaMs > 0L) {
@@ -876,8 +876,7 @@ object GameLockoutCoordinator {
             }
 
             val sharedTarget = effectiveVisiblePackages.sortedBy { it in playingInBackground }.firstOrNull { pkg ->
-                SharedAppSessionManager.isSharedTarget(pkg) &&
-                    (pkg in members || (sharedModeActive && pkg.startsWith("webgame:")))
+                SharedAppSessionManager.isSharedTarget(pkg) && pkg in members
             }
             if (sharedTarget != null && isInteractive && !isKeyguardLocked) {
                 when (
@@ -908,18 +907,9 @@ object GameLockoutCoordinator {
                         } else if (cooldownActive) {
                             // A break: the lock screen below says when it ends. The chooser would offer time that is not there.
                         } else if (!drillModeEnabled && (Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isWorking(context))) {
-                            val reasonText = if (zeroBudget) RESTING_REASON else "Time for this app counts toward today's limit."
-                            val chooserIntent = Intent(context, LockedAppActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                putExtra(LockedAppActivity.EXTRA_RULE_ID, rule.ruleId)
-                                putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, sharedTarget)
-                                putExtra(LockedAppActivity.EXTRA_REASON, reasonText)
-                                putExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, true)
-                                putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, remMin)
-                                putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, zeroBudget)
-                            }
-                            BlockerLauncher.launch(context, chooserIntent)
-                            chooserShown = true
+                            // An app can be in several rules. The one that allows the least decides what the page says.
+                            val found = SharedChooser(rule.ruleId, sharedTarget, remMin, zeroBudget)
+                            if (chooser.let { it == null || found.minutesToOffer < it.minutesToOffer }) chooser = found
                             val canonicalShared = SharedAppSessionManager.canonicalTargetKey(sharedTarget)
                             effectiveVisiblePackages = effectiveVisiblePackages.filterNot { pkg ->
                                 SharedAppSessionManager.canonicalTargetKey(pkg) == canonicalShared
@@ -1106,8 +1096,17 @@ object GameLockoutCoordinator {
         val desired = LockStateEngine.computeDesired(policyInputs, rulesLockedThisTick, enforcedThisTick)
         publishAndReconcile(context, dao, desired, pauseInBackground)
 
+        // After all rules too: one page for the app, and none over the lock screen of another rule.
+        chooser?.takeIf { enforcedThisTick.isEmpty() }?.let { BlockerLauncher.launch(context, it.intent(context)) }
+
         // Decided after all rules, so that a dialog never replaces the lock screen of another rule.
-        val prompt = launchPrompt?.takeIf { it.packageName !in desired.packages && enforcedThisTick.isEmpty() && !chooserShown }
+        val prompt = launchPrompt?.let { found ->
+            // A separate limit can end sooner than the day. Then its time is the one that counts for this app.
+            policyInputs.filter { found.packageName in it.members }.minByOrNull { it.effectiveBudgetMs - it.usedMs }
+                ?.takeIf { it.ruleId != DEFAULT_GAMES_POOL_ID && it.effectiveBudgetMs - it.usedMs < found.remainingMs }
+                ?.let { LaunchPrompt(found.packageName, (it.effectiveBudgetMs - it.usedMs).coerceAtLeast(0L), it.effectiveBudgetMs, 0L, 0) }
+                ?: found
+        }?.takeIf { it.packageName !in desired.packages && enforcedThisTick.isEmpty() && chooser == null }
         if (foregroundPkg != null && foregroundPkg != context.packageName && foregroundPkg != openedPkg) {
             openedPkg = foregroundPkg
             val limited = policyInputs.any { foregroundPkg in it.members && foregroundPkg !in it.exemptMembers }
@@ -1121,6 +1120,20 @@ object GameLockoutCoordinator {
             }
         }
         prompt?.let { showLaunchPrompt(context, it, nowElapsed) }
+    }
+
+    private class SharedChooser(val ruleId: String, val target: String, val remainingMin: Int, val isResting: Boolean) {
+        val minutesToOffer = if (isResting) -1 else remainingMin
+
+        fun intent(context: Context): Intent = Intent(context, LockedAppActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(LockedAppActivity.EXTRA_RULE_ID, ruleId)
+            putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, target)
+            putExtra(LockedAppActivity.EXTRA_REASON, if (isResting) RESTING_REASON else "Time for this app counts toward today's limit.")
+            putExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, true)
+            putExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, remainingMin)
+            putExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, isResting)
+        }
     }
 
     private class LaunchPrompt(

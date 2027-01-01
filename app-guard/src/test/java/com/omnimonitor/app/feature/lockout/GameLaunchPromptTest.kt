@@ -116,6 +116,50 @@ class GameLaunchPromptTest {
     }
 
     @Test
+    fun aSeparateLimit_isTheTimeTheDialogShows_whenItEndsSooner() = runBlocking {
+        addRule("custom_1", game, budgetMin = 20)
+        open(game)
+        val intent = prompts().single()
+        assertEquals(20, intent.getIntExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, -1))
+        assertEquals(20, intent.getIntExtra(LockedAppActivity.EXTRA_BUDGET_MINUTES, -1))
+    }
+
+    @Test
+    fun aSharedAppInTwoRules_opensOnePage_withTheSmallerTime() = runBlocking {
+        val youtube = "com.google.android.youtube"
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        addRule(pool, youtube)
+        addRule("custom_1", youtube, budgetMin = 20)
+        fun choosers() = launched.filter { it.getBooleanExtra(LockedAppActivity.EXTRA_SHARED_CHOOSER, false) }
+        open(youtube)
+        assertEquals("custom_1" to 20, choosers().single().let {
+            it.getStringExtra(LockedAppActivity.EXTRA_RULE_ID) to it.getIntExtra(LockedAppActivity.EXTRA_REMAINING_MINUTES, -1)
+        })
+        launched.clear()
+        addRule("custom_1", youtube, budgetMin = 0)
+        open(home)
+        open(youtube)
+        assertTrue(choosers().single().getBooleanExtra(LockedAppActivity.EXTRA_SHARED_ZERO_BUDGET, false))
+    }
+
+    @Test
+    fun aSeparateLimit_doesNotCountWebsites() = runBlocking {
+        val chess = GameLockoutCoordinator.createCustomRule(context, "Chess", 20)
+        GameLockoutCoordinator.setAppPoolMembership(context, chess.ruleId, "com.example.chess", true)
+        GameLaunchPromptManager.setEnabled(context, false)
+        UrlBarGamingWatcher.inspectUrlText("com.android.chrome", "poki.com")
+        open("com.android.chrome")
+        repeat(4) {
+            UrlBarGamingWatcher.inspectUrlText("com.android.chrome", "poki.com")
+            tick(5_000L)
+        }
+        UsageAccumulator.flush(dao)
+        val key = LockPolicyEngine.computeCycleKey(TrustedTimeClock.now(context = context).trustedUtcMs, chess.zoneId, chess.resetHour)
+        assertTrue("the daily limit counts it", usedMs() > 0L)
+        assertEquals(0L, dao.getPoolUsage(chess.ruleId, key)?.usedMs ?: 0L)
+    }
+
+    @Test
     fun aShortSwitchKeepsQuiet() = runBlocking {
         open(game)
         open(home, afterMs = 1_000L)
@@ -236,7 +280,7 @@ class GameLaunchPromptTest {
         ActivityScenario.launch<LockedAppActivity>(dialog()).use {
             compose.onNodeWithContentDescription("42 minutes left of your 60 minutes today").assertIsDisplayed()
             compose.onNodeWithText(game).assertIsDisplayed()
-            for (text in listOf("is Resting", "Saved for Later", ParentGrant.PASS_15.chip, "Rule:")) assertFalse(text, shows(text))
+            for (text in listOf("is Resting", "Saved for Later", "Quick Pass", "Rule:")) assertFalse(text, shows(text))
         }
     }
 
@@ -315,7 +359,7 @@ class GameLaunchPromptTest {
                 .putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, game)
                 .putExtra(LockedAppActivity.EXTRA_REASON, "Time is up")
             scenario.onActivity { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it, lock) }
-            compose.waitUntil(10_000) { shows("Time is up") && shows(ParentGrant.PASS_15.chip) }
+            compose.waitUntil(10_000) { shows("Time is up") && shows("Go Home") }
             assertFalse(shows("Play ("))
         }
     }
@@ -325,6 +369,5 @@ class GameLaunchPromptTest {
         assertEquals("<1m", TimeLeft(0, 60).short)
         assertEquals(1f, TimeLeft(75, 60).fraction)
         assertEquals("of your 75m today", TimeLeft(75, 60).ofLimit)
-        assertEquals(com.omnimonitor.app.ui.components.StatusTone.WARNING, TimeLeft(12, 60).tone)
     }
 }

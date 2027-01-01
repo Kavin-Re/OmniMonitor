@@ -70,10 +70,6 @@ internal data class TimeLeft(val remainingMin: Int, val budgetMin: Int) {
     val fraction: Float = (remainingMin.toFloat() / shownBudget).coerceIn(0f, 1f)
     val short: String = if (remainingMin < 1) "<1m" else "${remainingMin}m"
     val ofLimit: String = "of your ${shownBudget}m today"
-    val tone: StatusTone = when {
-        fraction <= 0.25f -> StatusTone.WARNING
-        else -> StatusTone.GOOD
-    }
     val spoken: String = when {
         remainingMin < 1 -> "Less than 1 minute"
         remainingMin == 1 -> "1 minute"
@@ -85,14 +81,13 @@ internal data class TimeLeft(val remainingMin: Int, val budgetMin: Int) {
 @Composable
 internal fun LaunchPromptScreen(
     appLabel: String,
-    appIcon: ImageBitmap?,
     timeLeft: TimeLeft,
     onNotNow: () -> Unit,
     onPlay: () -> Unit,
     breakAfterMin: Int = 0,
     breakMin: Int = 0,
     onBrowseNormally: (() -> Unit)? = null,
-    parentEntry: @Composable () -> Unit = {}
+    onParent: (() -> Unit)? = null
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -108,17 +103,15 @@ internal fun LaunchPromptScreen(
             Spacer(Modifier.height(20.dp))
             TimeLeftRing(timeLeft)
             Spacer(Modifier.height(20.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                AppBadge(appLabel, appIcon)
-                Text(
-                    text = appLabel,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-            }
+            // The name only. The picture of a game is made to start it.
+            Text(
+                text = appLabel,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "The clock starts when you play." + when {
@@ -135,19 +128,16 @@ internal fun LaunchPromptScreen(
                 OutlinedButton(onClick = onPlay, modifier = Modifier.fillMaxWidth()) { Text("Play (${timeLeft.short} left)") }
                 onBrowseNormally?.let { UseBrowserNormallyButton(it, isMain = false) }
                 OutlinedButton(onClick = onNotNow, modifier = Modifier.fillMaxWidth()) { Text("Not Now") }
-                parentEntry()
             }
+            onParent?.let { ParentLink(it, Modifier.padding(top = 16.dp)) }
         }
     }
 }
 
 @Composable
 private fun TimeLeftRing(timeLeft: TimeLeft) {
-    val sem = LocalOmniSemanticColors.current
-    val color = when (timeLeft.tone) {
-        StatusTone.WARNING -> sem.warning
-        else -> sem.good
-    }
+    // One color at every length. A ring that turns orange says "hurry" to a child.
+    val color = LocalOmniSemanticColors.current.good
     val track = MaterialTheme.colorScheme.surfaceVariant
     val shown = remember { Animatable(1f) }
     LaunchedEffect(timeLeft) { shown.animateTo(timeLeft.fraction, OmniMotion.effectsSpring) }
