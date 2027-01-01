@@ -16,7 +16,6 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.omniguard.app.AppUpdateWorker
-import com.omniguard.app.BuildConfig
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.update.ReleaseParser
 import com.omnimonitor.app.core.update.ReleaseUpdater.InstallBlocker
@@ -344,7 +343,7 @@ class AppUpdateInstallTest {
         assertEquals("v9.0.0", AppUpdateManager.lastAvailableTag(context))
         assertNotNull(AppUpdateManager.lastError(context))
         override = { MockResponse().setResponseCode(404) }
-        assertEquals(UpdateCheckResult.UpToDate(BuildConfig.VERSION_CODE, null), check())
+        assertEquals(UpdateCheckResult.UpToDate(1, null), check())
         assertNull(AppUpdateManager.lastError(context))
         assertNull(AppUpdateManager.lastAvailableTag(context))
     }
