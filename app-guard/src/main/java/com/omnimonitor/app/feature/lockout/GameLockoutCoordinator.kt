@@ -839,7 +839,8 @@ object GameLockoutCoordinator {
                 studySprintActive = studySprintActive,
                 cooldownActive = cooldownActive,
                 scheduledLock = isScheduledLock,
-                lockNow = allowance.lockNow
+                lockNow = allowance.lockNow,
+                saveGraceBudgetMs = currentUsage?.saveGraceBudgetMs ?: 0L
             )
             // Nobody plays while the launch dialog covers the game, even if its window is still listed.
             var effectiveVisiblePackages = visiblePackages - setOfNotNull(GameLaunchPromptManager.packageBehindPrompt(nowElapsed))
@@ -964,25 +965,23 @@ object GameLockoutCoordinator {
                 val withGraceFlag = if (tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
                     updated.usedMs >= effectiveRule.dailyBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS
                 ) {
-                    updated.copy(saveGraceUsed = true)
+                    updated.copy(saveGraceUsed = true, saveGraceBudgetMs = effectiveRule.dailyBudgetMs)
                 } else updated
-                dao.upsertPoolUsage(withGraceFlag)
-                tickResult.triggeringPackage?.let { trigPkg ->
-                    dao.insertUsageJournal(
-                        LockUsageJournalEntity(
-                            ruleId = rule.ruleId,
-                            cycleKey = cycleKey,
-                            packageName = trigPkg,
-                            userSerial = ReinstallGuard.currentUserSerial(context),
-                            bootId = "runtime",
-                            startElapsedMs = (nowElapsed - deltaMs).coerceAtLeast(0L),
-                            endElapsedMs = nowElapsed,
-                            deltaMs = deltaMs,
-                            source = journalSource(context, "TICK", trigPkg, urlMatch),
-                            recordedAtUtc = nowUtc
-                        )
+                val journalEntry = tickResult.triggeringPackage?.let { trigPkg ->
+                    LockUsageJournalEntity(
+                        ruleId = rule.ruleId,
+                        cycleKey = cycleKey,
+                        packageName = trigPkg,
+                        userSerial = ReinstallGuard.currentUserSerial(context),
+                        bootId = "runtime",
+                        startElapsedMs = (nowElapsed - deltaMs).coerceAtLeast(0L),
+                        endElapsedMs = nowElapsed,
+                        deltaMs = deltaMs,
+                        source = journalSource(context, "TICK", trigPkg, urlMatch),
+                        recordedAtUtc = nowUtc
                     )
                 }
+                dao.flushUsage(withGraceFlag, journalEntry)
             } else if (tickResult.resetContinuousSession) {
                 runtimeByRule[rule.ruleId] = runtime.copy(sessionMs = 0L, sessionStartUtc = 0L)
             }
@@ -1336,6 +1335,23 @@ object GameLockoutCoordinator {
                 BlockerLauncher.Route.NONE -> "NO_OVERLAY_OR_SHIZUKU"
             }
         }
+        recordEnforcementAppliedOnce(dao, nowUtc, ruleId, packageName, userSerial, enforcementDetail)
+    }
+
+    private val lastEnforcementByPkg = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private suspend fun recordEnforcementAppliedOnce(
+        dao: LockDao,
+        nowUtc: Long,
+        ruleId: String,
+        packageName: String,
+        userSerial: Int,
+        enforcementDetail: String
+    ) {
+        val signature = "$ruleId|$enforcementDetail"
+        if (lastEnforcementByPkg[packageName] == signature) return
+        if (lastEnforcementByPkg.size > 200) lastEnforcementByPkg.clear()
+        lastEnforcementByPkg[packageName] = signature
         dao.insertLockEvent(
             LockEventEntity(
                 timestampUtc = nowUtc,

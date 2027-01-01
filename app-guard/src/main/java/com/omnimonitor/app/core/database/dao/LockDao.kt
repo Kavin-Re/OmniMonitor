@@ -58,6 +58,12 @@ interface LockDao {
     @Insert
     suspend fun insertUsageJournal(entry: LockUsageJournalEntity): Long
 
+    @androidx.room.Transaction
+    suspend fun flushUsage(usage: LockPoolUsageEntity, journal: LockUsageJournalEntity?) {
+        upsertPoolUsage(usage)
+        if (journal != null) insertUsageJournal(journal)
+    }
+
     @Query("SELECT * FROM lock_usage_journal WHERE ruleId = :ruleId AND cycleKey = :cycleKey ORDER BY recordedAtUtc DESC LIMIT 5000")
     suspend fun getUsageJournal(ruleId: String, cycleKey: String): List<LockUsageJournalEntity>
 

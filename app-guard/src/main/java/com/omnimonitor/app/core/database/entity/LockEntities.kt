@@ -50,7 +50,8 @@ data class LockPoolUsageEntity(
     val userSerial: Int,
     val usedMs: Long,
     val saveGraceUsed: Boolean,
-    val lastUpdatedUtc: Long
+    val lastUpdatedUtc: Long,
+    val saveGraceBudgetMs: Long = 0L
 )
 
 @Entity(

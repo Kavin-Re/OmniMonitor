@@ -45,6 +45,16 @@ data class SessionTickResult(
     val playableMs: Long get() = minOf(remainingBudgetMs, sessionRemainingMs)
 }
 
+object SaveGrace {
+    const val MIN_GRANT_STEP_MS = 5L * 60_000L
+
+    fun isLeft(poolUsage: LockPoolUsageEntity?, effectiveBudgetMs: Long): Boolean {
+        if (effectiveBudgetMs <= 0L) return false
+        if (poolUsage == null || !poolUsage.saveGraceUsed) return true
+        return poolUsage.saveGraceBudgetMs > 0L && effectiveBudgetMs >= poolUsage.saveGraceBudgetMs + MIN_GRANT_STEP_MS
+    }
+}
+
 object SessionEnforcementEngine {
     const val SAVE_GRACE_MS = 120_000L // 2 minutes
 
@@ -115,11 +125,9 @@ object SessionEnforcementEngine {
             )
         }
 
-        // Check daily budget exhaustion & durable one-time 2-min save grace (skip at 0m budget)
+        // Check daily budget exhaustion & durable 2-min save grace (renewed when budget grows by >= 5m)
         if (effectiveUsed >= input.rule.dailyBudgetMs) {
-            val saveGraceUsed = input.poolUsage?.saveGraceUsed ?: false
-            val inGraceWindow = input.rule.dailyBudgetMs > 0L &&
-                !saveGraceUsed &&
+            val inGraceWindow = SaveGrace.isLeft(input.poolUsage, input.rule.dailyBudgetMs) &&
                 effectiveUsed < input.rule.dailyBudgetMs + SAVE_GRACE_MS
             val graceAction = if (inGraceWindow) {
                 EnforcementAction.SAVE_GRACE_ACTIVE

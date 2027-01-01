@@ -77,11 +77,33 @@ internal object BrowserAddressReader {
 
     private const val MAX_DEPTH = 40
     private const val MAX_NODES = 1_500
+    private val cachedFieldIdByBrowser = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun read(browserPackage: String, root: AccessibilityNodeInfo): AddressReading {
+        cachedFieldIdByBrowser[browserPackage]?.let { fullId ->
+            val hits = runCatching { root.findAccessibilityNodeInfosByViewId(fullId) }.getOrNull().orEmpty()
+            try {
+                for (node in hits) {
+                    val reading = readFieldStatic(node)
+                    if (reading != null) return reading
+                }
+            } finally {
+                @Suppress("DEPRECATION")
+                hits.forEach { runCatching { it.recycle() } }
+            }
+        }
         val search = Search(browserPackage, UrlBarGamingWatcher.BROWSER_PACKAGES.let { browserPackage !in it } || browserPackage in UNKNOWN_LAYOUT)
         search.visit(root, 0)
         return search.field ?: (search.similar ?: search.loose)?.let(AddressReading::Shown) ?: AddressReading.Hidden
+    }
+
+    private fun readFieldStatic(node: AccessibilityNodeInfo): AddressReading? {
+        if (node.isFocused) return AddressReading.Editing
+        if (node.isShowingHintText) return AddressReading.Empty
+        val addr = WebAddress.leadingAddress(node.text) ?: WebAddress.leadingAddress(node.contentDescription)
+        if (addr != null) return AddressReading.Shown(addr)
+        val other = node.text?.takeIf { it.isNotBlank() } ?: return null
+        return AddressReading.Shown(other.toString())
     }
 
     private class Search(private val browserPackage: String, private val acceptAnyAddress: Boolean) {
@@ -97,7 +119,12 @@ internal object BrowserAddressReader {
             // The Google app keeps the last search in its box. "chess.com" there is a question, not an open page.
             val isSearchBox = browserPackage == GOOGLE_APP && "search" in id
             if (id in ADDRESS_FIELDS) {
-                readField(node)?.let { found -> if (field == null || found != AddressReading.Empty) field = found }
+                readField(node)?.let { found ->
+                    if (field == null || found != AddressReading.Empty) {
+                        field = found
+                        node.viewIdResourceName?.let { fullId -> cachedFieldIdByBrowser[browserPackage] = fullId }
+                    }
+                }
             } else if (!isSearchBox && !node.isFocused) {
                 if (similar == null && SIMILAR_NAMES.any { it in id.lowercase() }) similar = addressOn(node)
                 if (loose == null && acceptAnyAddress) {

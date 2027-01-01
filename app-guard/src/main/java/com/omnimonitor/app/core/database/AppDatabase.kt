@@ -39,7 +39,7 @@ import com.omnimonitor.app.core.database.entity.TotpRecoveryCodeEntity
         MeshOutboxEntity::class,
         LockGrantEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -72,6 +72,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `lock_pool_usage` ADD COLUMN `saveGraceBudgetMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `lock_pool_usage` SET `saveGraceBudgetMs` = `usedMs` WHERE `saveGraceUsed` = 1")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -83,7 +90,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         internal fun build(context: Context, name: String): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
 
         /** Closes the database and runs [block] before anyone can open it again. The next caller gets a new instance. */

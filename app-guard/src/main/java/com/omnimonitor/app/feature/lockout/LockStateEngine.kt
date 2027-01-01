@@ -17,7 +17,8 @@ data class RuleLockInput(
     val cooldownActive: Boolean,
     val scheduledLock: Boolean,
     /** A parent asked for a lock now. It wins over a pass, the schedule and any budget left. */
-    val lockNow: Boolean = false
+    val lockNow: Boolean = false,
+    val saveGraceBudgetMs: Long = 0L
 )
 
 /** The set of packages that should be locked, each with the rule that locks it. */
@@ -32,9 +33,18 @@ object LockStateEngine {
         if (input.hasActivePass && !input.studySprintActive) return false
         if (input.studySprintActive || input.scheduledLock || input.cooldownActive) return true
         if (input.usedMs < input.effectiveBudgetMs) return false
-        // Same one-time save grace as SessionEnforcementEngine.evaluateTick.
-        val graceLeft = input.effectiveBudgetMs > 0L &&
-            !input.saveGraceUsed &&
+        // Same save grace check as SessionEnforcementEngine.evaluateTick.
+        val usageStub = com.omnimonitor.app.core.database.entity.LockPoolUsageEntity(
+            ruleId = input.ruleId,
+            cycleKey = "",
+            packageName = "*",
+            userSerial = -1,
+            usedMs = input.usedMs,
+            saveGraceUsed = input.saveGraceUsed,
+            lastUpdatedUtc = 0L,
+            saveGraceBudgetMs = input.saveGraceBudgetMs
+        )
+        val graceLeft = SaveGrace.isLeft(usageStub, input.effectiveBudgetMs) &&
             input.usedMs < input.effectiveBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS
         return !graceLeft
     }
