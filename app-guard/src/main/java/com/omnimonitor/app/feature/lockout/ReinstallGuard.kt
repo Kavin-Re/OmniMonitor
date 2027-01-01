@@ -161,13 +161,38 @@ class PackageChangeReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 UrlBarGamingWatcher.refreshBrowsers(context)
+                if (ParentModeManager.isActive(context)) return@launch
+                val adultTarget = SharedAppSessionManager.getActiveAdultSession(context)?.targetKey
+                if (adultTarget != null &&
+                    SharedAppSessionManager.canonicalTargetKey(adultTarget) == SharedAppSessionManager.canonicalTargetKey(pkg)
+                ) {
+                    return@launch
+                }
                 val db = AppDatabase.getInstance(context)
                 val dao = db.lockDao()
                 val userSerial = ReinstallGuard.currentUserSerial(context)
                 val signer = ReinstallGuard.getSignerSha256(context, pkg)
                 val identity = PackageIdentityKey(userSerial, pkg, signer)
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                val decision = ReinstallGuard.handlePackageReinstalled(dao, identity, "runtime") { ruleId ->
+                val extraBudgetByRuleMs = mutableMapOf<String, Long>()
+                val lockNowRuleIds = mutableSetOf<String>()
+                for (member in dao.getMembersByPackage(pkg, userSerial)) {
+                    val rule = dao.getRule(member.ruleId) ?: continue
+                    val allowance = GrantsLedger.allowance(context, rule, nowUtc)
+                    extraBudgetByRuleMs[rule.ruleId] = allowance.effectiveBudgetMs - rule.dailyBudgetMs
+                    if (allowance.lockNow) lockNowRuleIds += rule.ruleId
+                }
+                val scheduleLocked = ScheduleAndBurstEngine.isWithinSchedule(GameLockoutCoordinator.sleepSchedule, nowUtc) ||
+                    ScheduleAndBurstEngine.isWithinSchedule(GameLockoutCoordinator.studySchedule, nowUtc)
+                val decision = ReinstallGuard.handlePackageReinstalled(
+                    dao = dao,
+                    identity = identity,
+                    bootId = "runtime",
+                    nowUtcMs = nowUtc,
+                    extraBudgetByRuleMs = extraBudgetByRuleMs,
+                    scheduledLocked = scheduleLocked,
+                    lockNowRuleIds = lockNowRuleIds
+                ) { ruleId ->
                     val rule = dao.getRule(ruleId)
                     LockPolicyEngine.computeCycleKey(
                         nowUtc,

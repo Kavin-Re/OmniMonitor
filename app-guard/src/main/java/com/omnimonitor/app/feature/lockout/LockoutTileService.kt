@@ -16,20 +16,28 @@ class LockoutTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         CoroutineScope(Dispatchers.IO).launch {
-            val enabled = runCatching {
-                AppDatabase.getInstance(applicationContext).lockDao().getEnabledRules().isNotEmpty()
-            }.getOrDefault(false)
-            val parentMode = ParentModeManager.isActive(applicationContext)
-            val lockedCount = GameLockoutCoordinator.currentlyLockedPackages.size
+            val (status, _, _) = runCatching {
+                GuardStatusResolver.load(applicationContext)
+            }.getOrElse {
+                Triple(GuardStatus.Paused, null, 0L)
+            }
+            val enabled = status != GuardStatus.Paused
             qsTile?.apply {
                 state = if (enabled) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
                 label = "Game Lock"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    subtitle = when {
-                        parentMode -> "Parent Mode on"
-                        lockedCount > 0 -> "$lockedCount locked"
-                        enabled -> "Active"
-                        else -> "Paused"
+                    subtitle = when (status) {
+                        GuardStatus.Paused -> "Paused"
+                        is GuardStatus.ParentMode -> "Parent Mode on"
+                        is GuardStatus.LockedByParent -> "Locked by parent"
+                        is GuardStatus.StudySprint -> "Study sprint"
+                        is GuardStatus.Pass -> "Pass active"
+                        is GuardStatus.NightQuiet -> "Night Quiet"
+                        is GuardStatus.Study -> "Study time"
+                        is GuardStatus.Break -> "On break"
+                        is GuardStatus.SaveGrace -> "Saving..."
+                        is GuardStatus.Exhausted -> "Time up"
+                        is GuardStatus.Available -> "${(status.leftMs / 60_000L).coerceAtLeast(1)}m left"
                     }
                 }
                 updateTile()

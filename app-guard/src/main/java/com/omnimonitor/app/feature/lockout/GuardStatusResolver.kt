@@ -1,0 +1,121 @@
+package com.omnimonitor.app.feature.lockout
+
+import android.content.Context
+import android.os.SystemClock
+import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.database.entity.LockRuleEntity
+import com.omnimonitor.app.core.database.entity.LockTimerEntity
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/**
+ * Single source of truth for OmniGuard's current focus/lockout status across
+ * the Home Screen Widget, Quick Settings Tile, and Coordinator refresh key.
+ */
+sealed interface GuardStatus {
+    val untilUtc: Long?
+
+    data object Paused : GuardStatus {
+        override val untilUtc: Long? = null
+    }
+
+    data class ParentMode(override val untilUtc: Long?) : GuardStatus
+    data class LockedByParent(override val untilUtc: Long?) : GuardStatus
+    data class StudySprint(override val untilUtc: Long) : GuardStatus
+    data class Pass(override val untilUtc: Long) : GuardStatus
+    data class NightQuiet(override val untilUtc: Long) : GuardStatus
+    data class Study(override val untilUtc: Long) : GuardStatus
+    data class Break(override val untilUtc: Long) : GuardStatus
+    data class SaveGrace(val leftMs: Long) : GuardStatus {
+        override val untilUtc: Long? = null
+    }
+    data class Exhausted(override val untilUtc: Long?) : GuardStatus
+    data class Available(val leftMs: Long) : GuardStatus {
+        override val untilUtc: Long? = null
+    }
+}
+
+object GuardStatusResolver {
+    suspend fun load(
+        context: Context,
+        nowUtc: Long = TrustedTimeClock.now(context = context).trustedUtcMs,
+        nowElapsedMs: Long = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+    ): Triple<GuardStatus, LockRuleEntity, Long> {
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
+        val allowance = GrantsLedger.allowance(context, rule, nowUtc)
+        val usedMs = dao.getPoolUsage(rule.ruleId, allowance.cycleKey)?.usedMs ?: 0L
+        val timers = dao.getActiveTimers().filter { it.ruleId == rule.ruleId }
+        val isParentMode = ParentModeManager.isActive(context, nowElapsedMs)
+        val parentModeUntil = ParentModeManager.expiresAtUtc(context, nowUtc, nowElapsedMs)
+        val schedules = listOf(GameLockoutCoordinator.sleepSchedule, GameLockoutCoordinator.studySchedule)
+        val status = resolve(
+            rule = rule,
+            allowance = allowance,
+            usedMs = usedMs,
+            timers = timers,
+            schedules = schedules,
+            isParentMode = isParentMode,
+            parentModeUntilUtc = parentModeUntil,
+            nowUtc = nowUtc
+        )
+        return Triple(status, rule, usedMs)
+    }
+
+    fun resolve(
+        rule: LockRuleEntity,
+        allowance: RuleAllowance,
+        usedMs: Long,
+        timers: List<LockTimerEntity>,
+        schedules: List<LockScheduleWindow>,
+        isParentMode: Boolean,
+        parentModeUntilUtc: Long?,
+        nowUtc: Long
+    ): GuardStatus {
+        if (!rule.enabled) return GuardStatus.Paused
+        if (isParentMode) return GuardStatus.ParentMode(parentModeUntilUtc)
+        if (allowance.lockNow) return GuardStatus.LockedByParent(allowance.lockNowUntilUtc)
+
+        val validTimers = timers.filter { it.expiresAtUtc > nowUtc }
+        validTimers.filter { it.timerType == "STUDY_SPRINT" }
+            .maxByOrNull { it.expiresAtUtc }
+            ?.let { return GuardStatus.StudySprint(it.expiresAtUtc) }
+
+        validTimers.filter { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
+            .maxByOrNull { it.expiresAtUtc }
+            ?.let { return GuardStatus.Pass(it.expiresAtUtc) }
+
+        val activeWindows = schedules.filter { ScheduleAndBurstEngine.isWithinSchedule(it, nowUtc) }
+        val sleep = activeWindows.firstOrNull { it.name.contains("Quiet", ignoreCase = true) || it.name.contains("Sleep", ignoreCase = true) }
+        if (sleep != null) return GuardStatus.NightQuiet(endOf(sleep, nowUtc))
+
+        val study = activeWindows.firstOrNull()
+        if (study != null) return GuardStatus.Study(endOf(study, nowUtc))
+
+        validTimers.filter { it.timerType == "COOLDOWN" }
+            .maxByOrNull { it.expiresAtUtc }
+            ?.let { return GuardStatus.Break(it.expiresAtUtc) }
+
+        val leftMs = allowance.remainingMs(usedMs)
+        if (leftMs <= 0L) {
+            val reset = LockPolicyEngine.nextResetUtcMs(nowUtc, rule.zoneId, rule.resetHour)
+            return GuardStatus.Exhausted(reset.takeIf { rule.dailyBudgetMs > 0L })
+        }
+        return GuardStatus.Available(leftMs)
+    }
+
+    fun formatUntilClock(untilUtc: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        Instant.ofEpochMilli(untilUtc).atZone(zone).format(DateTimeFormatter.ofPattern("H:mm"))
+
+    private fun endOf(window: LockScheduleWindow, nowUtc: Long): Long {
+        val zone = runCatching { ZoneId.of(window.zoneId) }.getOrElse { ZoneId.of("UTC") }
+        val now = Instant.ofEpochMilli(nowUtc).atZone(zone)
+        val end = LocalTime.ofSecondOfDay(window.endMinuteOfDay * 60L)
+        val today: LocalDate = now.toLocalDate()
+        val day = if (now.toLocalTime() < end) today else today.plusDays(1)
+        return day.atTime(end).atZone(zone).toInstant().toEpochMilli()
+    }
+}

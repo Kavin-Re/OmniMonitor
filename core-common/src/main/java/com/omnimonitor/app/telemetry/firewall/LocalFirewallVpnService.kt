@@ -110,11 +110,19 @@ class LocalFirewallVpnService : VpnService() {
         super.onCreate()
         config(this)
         watchJob = scope.launch {
-            _state
-                .map { Triple(it.blockedPackages, it.gamingDomainPackEnabled, it.dnsSinkholeMode) }
-                .distinctUntilChanged()
+            kotlinx.coroutines.flow.combine(
+                _state.map { Triple(it.blockedPackages, it.gamingDomainPackEnabled, it.dnsSinkholeMode) }.distinctUntilChanged(),
+                _policyEpoch
+            ) { stateTuple, epoch -> stateTuple to epoch }
                 .drop(1)
-                .collect { if (_state.value.isActive) rebuildTunnel() }
+                .collect { (_, _) ->
+                    if (_state.value.isActive && _state.value.dnsSinkholeMode) {
+                        forwarder.clearCache()
+                        rebuildTunnel()
+                    } else if (_state.value.isActive) {
+                        rebuildTunnel()
+                    }
+                }
         }
         watchPrivateDns()
     }
@@ -375,6 +383,13 @@ class LocalFirewallVpnService : VpnService() {
 
         private val _state = MutableStateFlow(FirewallState())
         val state: StateFlow<FirewallState> = _state.asStateFlow()
+
+        private val _policyEpoch = MutableStateFlow(0L)
+
+        /** Clears DNS cache and rebuilds the tunnel when policy changes (e.g. Parent Mode / Adult Session). */
+        fun notifyPolicyChanged() {
+            _policyEpoch.value += 1L
+        }
 
         @Volatile
         private var loaded: FirewallConfig? = null

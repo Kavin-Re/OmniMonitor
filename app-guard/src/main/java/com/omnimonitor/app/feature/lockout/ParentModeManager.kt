@@ -115,7 +115,21 @@ object ParentModeManager {
                 .putInt(KEY_BOOT_COUNT, SharedAppSessionManager.safeBootCount(it))
                 .apply()
             postOngoingNotification(it)
+            com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.notifyPolicyChanged()
+            com.omniguard.app.GuardWidgetProvider.requestUpdate(it)
         }
+    }
+
+    @Synchronized
+    fun expiresAtUtc(
+        context: Context? = null,
+        nowUtc: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = safeElapsedRealtime()
+    ): Long? {
+        if (!isActive(context, nowElapsedMs)) return null
+        val started = startedAtElapsedMs ?: return null
+        val leftMs = (MAX_DURATION_MS - (nowElapsedMs - started)).coerceAtLeast(0L)
+        return nowUtc + leftMs
     }
 
     @Synchronized
@@ -133,6 +147,8 @@ object ParentModeManager {
                     .commit()
             }
             cancelOngoingNotification(it)
+            com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.notifyPolicyChanged()
+            com.omniguard.app.GuardWidgetProvider.requestUpdate(it)
         }
     }
 

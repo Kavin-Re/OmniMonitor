@@ -16,6 +16,8 @@ import androidx.annotation.VisibleForTesting
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.GrantsLedger
+import com.omnimonitor.app.feature.lockout.GuardStatus
+import com.omnimonitor.app.feature.lockout.GuardStatusResolver
 import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import com.omnimonitor.app.feature.lockout.UsageSessionAggregator
 import com.omnimonitor.app.feature.lockout.formatUsageDuration
@@ -66,22 +68,38 @@ class GuardWidgetProvider : AppWidgetProvider() {
         @VisibleForTesting
         internal suspend fun load(context: Context): WidgetContent {
             val dao = AppDatabase.getInstance(context).lockDao()
-            val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
             val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
+            val (status, rule, usedMs) = GuardStatusResolver.load(context, nowUtc)
             val allowance = GrantsLedger.allowance(context, rule, nowUtc)
-            val usedMs = dao.getPoolUsage(rule.ruleId, allowance.cycleKey)?.usedMs ?: 0L
             val budgetMs = allowance.effectiveBudgetMs
             val leftMs = allowance.remainingMs(usedMs)
             val top = UsageSessionAggregator.today(dao, rule, nowUtc).appSummaries.take(2)
             fun time(ms: Long) = if (ms <= 0L) "0m" else formatUsageDuration(ms)
+            fun clock(utc: Long) = GuardStatusResolver.formatUntilClock(utc)
+            val headline = when (status) {
+                GuardStatus.Paused -> "Limit is paused"
+                is GuardStatus.ParentMode -> "Parent Mode on"
+                is GuardStatus.LockedByParent -> "Paused by a parent"
+                is GuardStatus.StudySprint -> "Study sprint until ${clock(status.untilUtc)}"
+                is GuardStatus.Pass -> "Pass active until ${clock(status.untilUtc)}"
+                is GuardStatus.NightQuiet -> "Night Quiet until ${clock(status.untilUtc)}"
+                is GuardStatus.Study -> "Study time until ${clock(status.untilUtc)}"
+                is GuardStatus.Break -> "Break until ${clock(status.untilUtc)}"
+                is GuardStatus.SaveGrace -> "${time(status.leftMs)} left to save"
+                is GuardStatus.Exhausted -> "No time left today"
+                is GuardStatus.Available -> "${time(status.leftMs)} left"
+            }
+            val detail = when (status) {
+                is GuardStatus.NightQuiet,
+                is GuardStatus.Study,
+                is GuardStatus.StudySprint,
+                is GuardStatus.Break ->
+                    if (leftMs > 0L) "${time(leftMs)} kept for today" else "${time(usedMs)} of ${time(budgetMs)} used"
+                else -> "${time(usedMs)} of ${time(budgetMs)} used"
+            }
             return WidgetContent(
-                status = when {
-                    !rule.enabled -> "Limit is paused"
-                    allowance.lockNow -> "Paused by a parent"
-                    leftMs <= 0L -> "No time left today"
-                    else -> "${time(leftMs)} left"
-                },
-                used = "${time(usedMs)} of ${time(budgetMs)} used",
+                status = headline,
+                used = detail,
                 apps = if (top.isEmpty()) "No limited app used yet" else top.joinToString(" • ") {
                     "${GameLockoutCoordinator.getHumanAppLabel(context, it.packageName)} ${time(it.totalMs)}"
                 },

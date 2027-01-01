@@ -653,6 +653,7 @@ object GameLockoutCoordinator {
             limitedAppVisible = false
             refreshWidgetOnChange(context, "off")
             cancelLiveCountdownNotification(context)
+            refreshWidgetOnChange(context, "PARENT_MODE")
             publishAndReconcile(context, dao, DesiredLockState())
             return
         }
@@ -713,6 +714,7 @@ object GameLockoutCoordinator {
             _liveBanner.value = null
             limitedAppVisible = false
             cancelLiveCountdownNotification(context)
+            refreshWidgetOnChange(context, "PARENT_MODE")
             publishAndReconcile(context, dao, DesiredLockState())
             return
         }
@@ -769,14 +771,24 @@ object GameLockoutCoordinator {
             val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
             val studySprintActive = validTimers.any { it.timerType == "STUDY_SPRINT" }
             val allowance = GrantsLedger.allowance(context, rule, nowUtc)
-            if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
-                val usedMinutes = (currentUsage?.usedMs ?: 0L) / 60_000L
-                refreshWidgetOnChange(context, "$cycleKey|$usedMinutes|${allowance.effectiveBudgetMs}|${allowance.lockNow}")
-            }
             val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
             val isScheduledLock = allowance.lockNow || isSleepNow ||
                 ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc) ||
                 studySprintActive
+            if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
+                val usedMinutes = (currentUsage?.usedMs ?: 0L) / 60_000L
+                val resolved = GuardStatusResolver.resolve(
+                    rule = rule,
+                    allowance = allowance,
+                    usedMs = currentUsage?.usedMs ?: 0L,
+                    timers = validTimers,
+                    schedules = listOf(sleepSchedule, studySchedule),
+                    isParentMode = false,
+                    parentModeUntilUtc = null,
+                    nowUtc = nowUtc
+                )
+                refreshWidgetOnChange(context, "$cycleKey|$usedMinutes|${resolved::class.simpleName}|${resolved.untilUtc}")
+            }
             if (hasActivePass && !studySprintActive && !allowance.lockNow) {
                 // Not locked: left out of policyInputs. The end is announced when the app closes with it.
                 val inUse = onScreen.firstOrNull { it in members && !isCountOnlyTarget(context, it) }

@@ -185,6 +185,7 @@ object SharedAppSessionManager {
                 .putInt(KEY_BOOT_COUNT, safeBootCount(it))
                 .apply()
             postOngoingNotification(it, state)
+            com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.notifyPolicyChanged()
         }
         return state
     }
@@ -199,6 +200,7 @@ object SharedAppSessionManager {
         context?.let {
             clearSessionKeys(it)
             cancelOngoingNotification(it)
+            com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.notifyPolicyChanged()
         }
         return prevTarget
     }
