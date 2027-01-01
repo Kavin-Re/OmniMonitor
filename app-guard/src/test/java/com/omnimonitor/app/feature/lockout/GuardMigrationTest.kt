@@ -63,7 +63,7 @@ class GuardMigrationTest {
         createVersion1()
         val db = AppDatabase.getInstance(context)
         val open = db.openHelper.writableDatabase
-        assertEquals(2, open.version)
+        assertEquals(3, open.version)
         for (table in oldTables.filter { it.getString("tableName") != "mesh_outbox" }) {
             val name = table.getString("tableName")
             val columns = table.columns().joinToString(",") { it.getString("columnName") }
