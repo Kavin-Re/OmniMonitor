@@ -308,8 +308,7 @@ fun BluetoothRfScreen(
 }
 
 @Composable
-fun GnssScreen(state: OmniUiState) {
-    val g = state.gnss
+fun GnssScreen(g: com.omnimonitor.app.telemetry.gnss.GnssSnapshot) {
     val locPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { }

@@ -2,10 +2,10 @@ package com.omnimonitor.app.core.monitoring
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
@@ -15,13 +15,15 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
 import com.omnimonitor.app.core.FormatUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -35,6 +37,7 @@ class FloatingHudService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) LiveMonitorControl.stopHud(this)
         if (intent?.action == ACTION_STOP || !Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -51,11 +54,22 @@ class FloatingHudService : Service() {
             .setContentText("Overlay active")
             .setOngoing(true)
             .setSilent(true)
+            .addAction(
+                0,
+                "Stop",
+                PendingIntent.getService(
+                    this,
+                    2,
+                    Intent(this, FloatingHudService::class.java).setAction(ACTION_STOP),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
             .build()
-        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        } else 0
-        ServiceCompat.startForeground(this, 4203, notif, fgsType)
+        if (!LiveMonitorControl.enterForeground(this, 4203, notif)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        _isRunning.value = true
         if (hudView == null) {
             attachOverlay()
         }
@@ -105,6 +119,7 @@ class FloatingHudService : Service() {
     }
 
     override fun onDestroy() {
+        _isRunning.value = false
         tickerJob?.cancel()
         hudView?.let { v ->
             runCatching {
@@ -118,5 +133,8 @@ class FloatingHudService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.omnimonitor.app.HUD_STOP"
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
     }
 }

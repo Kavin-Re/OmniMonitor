@@ -24,11 +24,8 @@ class DepthPass1Test {
     }
 
     @Test
-    fun burnRateConfidence_earfcn_and2gAnomalyDebounceWork() {
+    fun earfcn_and2gAnomalyDebounceWork() {
         assertTrue(NetworkAccountingDepth.reconcileFgBgTotal(600_000L, 400_000L, 1_000_000L))
-        val ci = NetworkAccountingDepth.computeBurnRateConfidence(listOf(100.0, 200.0, 300.0, 400.0), 1000.0)
-        assertTrue(ci.minDaysRemaining <= ci.medianDaysRemaining && ci.medianDaysRemaining <= ci.maxDaysRemaining)
-
         assertEquals("LTE B3", NetworkAccountingDepth.earfcnToBand(1500).bandName)
         assertEquals("NR n78", NetworkAccountingDepth.nrArfcnToBand(632628).bandName)
 

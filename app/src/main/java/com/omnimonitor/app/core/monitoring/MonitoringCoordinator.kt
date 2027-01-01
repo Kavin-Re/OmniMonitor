@@ -178,11 +178,23 @@ class MonitoringCoordinator(
         )
     }
 
-    private fun bytesSince(networkType: Int, startMs: Long): Long? {
+    /** One question to Android per day that is over, so not for every sample. */
+    fun queryDailyMobileUse(now: ZonedDateTime = ZonedDateTime.now()): com.omnimonitor.app.feature.dataplan.DailyMobileUse? {
+        val start = DataPlan.cycleStart(now, runBlocking { prefs.settings.first() }.billingCycleStartDay)
+        val days = generateSequence(start) { it.plusDays(1) }.takeWhile { it < now.toLocalDate() }
+        fun startOf(day: java.time.LocalDate) = day.atStartOfDay(now.zone).toInstant().toEpochMilli()
+        @Suppress("DEPRECATION")
+        val bytes = days.map { bytesSince(ConnectivityManager.TYPE_MOBILE, startOf(it), startOf(it.plusDays(1))) }.toList()
+        // A day that could not be read must not count as a day without data.
+        if (bytes.any { it == null }) return null
+        return com.omnimonitor.app.feature.dataplan.DailyMobileUse(start, bytes.filterNotNull())
+    }
+
+    private fun bytesSince(networkType: Int, startMs: Long, endMs: Long = System.currentTimeMillis()): Long? {
         if (!PermissionChecker.hasUsageStatsPermission(context)) return null
         return runCatching {
             val stats = context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
-            val bucket = stats.querySummaryForDevice(networkType, null, startMs, System.currentTimeMillis())
+            val bucket = stats.querySummaryForDevice(networkType, null, startMs, endMs)
             bucket.rxBytes + bucket.txBytes
         }.getOrNull()
     }

@@ -20,6 +20,8 @@ data class IntelligenceReport(
  * Evaluates cross-category rules #101-#113 from live & Room-persisted telemetry.
  */
 object IntelligenceEngine {
+    private const val FAST_DRAIN_PER_HOUR = 12f
+
     fun actionFor(ruleId: String): NextBestAction = when (ruleId) {
         "#101" -> NextBestAction("Check Battery", "battery", "Sustained heat accelerates cell wear.")
         "#102" -> NextBestAction("View Charging", "battery", "Cable or adapter may be limiting wattage.")
@@ -74,8 +76,13 @@ object IntelligenceEngine {
             add("#105", "Data Quota Warning", "WARN", "${FormatUtils.formatBytes(state.planMobileBytes)} used of ${state.dataPlanSettings.mobileQuotaMb} MB", 8)
         }
         // #106 Storage Headroom
-        if (state.storage.totalBytes > 0L && state.storage.freeBytes < 10L * 1024L * 1024L * 1024L) {
-            add("#106", "Low Storage Headroom", "WARN", "${FormatUtils.formatBytes(state.storage.freeBytes)} free of ${FormatUtils.formatBytes(state.storage.totalBytes)}", 10)
+        if (state.storage.totalBytes > 0L) {
+            val isFewBytes = state.storage.freeBytes < 10L * 1024L * 1024L * 1024L
+            val freePct = state.storage.freeBytes * 100L / state.storage.totalBytes
+            if (isFewBytes || freePct <= 12L) {
+                val detail = "${FormatUtils.formatBytes(state.storage.freeBytes)} ($freePct%) free of ${FormatUtils.formatBytes(state.storage.totalBytes)}"
+                add("#106", "Low Storage Headroom", "WARN", detail, if (isFewBytes) 10 else 6)
+            }
         }
         // #107 Sideloaded High-Risk App Flag
         val riskySideloads = state.privacyReports.count {
@@ -93,8 +100,10 @@ object IntelligenceEngine {
             add("#109", "High 24h Screen Time", "INFO", "${FormatUtils.formatDuration(state.screenTime.totalScreenTimeMs)} foreground usage", 5)
         }
         // #110 Failure / Coverage Gap Detector
-        if (state.activeFailures.isNotEmpty()) {
-            add("#110", "Active Capability Gaps", "WARN", "${state.activeFailures.size} detector(s) flagged restrictions", 5)
+        // Only what the user can change. Nobody should lose points for what Android never gives to an app.
+        val gaps = state.activeFailures.filter { it.code.userCanFix }
+        if (gaps.isNotEmpty()) {
+            add("#110", "Access Is Missing", "WARN", gaps.joinToString(". ") { it.message }, 5)
         }
         // #111 Network Health Watch
         if (state.radio.internetHealth.summary.startsWith("Failed") || state.radio.internetHealth.summary.startsWith("Degraded")) {
@@ -117,9 +126,14 @@ object IntelligenceEngine {
             }
         }
         // #115 Data Burn-Rate Days Left
-        state.burnRateConfidence?.let { burn ->
-            if (quotaBytes > 0L && burn.medianDaysRemaining in 0.1..5.0) {
-                add("#115", "Quota Burn-Rate Alert", "WARN", "Median ${String.format("%.1f", burn.medianDaysRemaining)} days left at ${String.format("%.0f", burn.avgMbPerDay)} MB/day", 6)
+        state.dataForecast?.let { forecast ->
+            val days = forecast.daysUntilEmpty
+            if (days != null && days < forecast.daysLeft) {
+                add(
+                    "#115", "Data Plan Ends Early", "WARN",
+                    "On a usual day (${FormatUtils.formatBytes(forecast.medianBytesPerDay)}) the plan is used up in about $days days, " +
+                        "and the cycle lasts ${forecast.daysLeft} more", 6
+                )
             }
         }
         // #116 Charge Phase Watch
@@ -128,23 +142,14 @@ object IntelligenceEngine {
         } else if (state.chargePhase == com.omnimonitor.app.telemetry.battery.ChargePhase.HOLD_FULL) {
             add("#116", "Hold-Full Trickle Charge", "INFO", "Device sitting at ${state.battery.levelPercent}% on charger")
         }
-        // #117 Unattributed Battery Drain Watch
-        val drainPctPerHr = state.batteryAnalytics.ratePercentPerHour?.let { kotlin.math.abs(it) } ?: 0f
-        state.drainAttribution?.let { attr ->
-            if (attr.unattributedPercent >= 50.0 && drainPctPerHr >= 6f) {
-                add("#117", "High Unattributed Drain", "INFO", "${attr.unattributedPercent.toInt()}% drain from OS/background wakeups")
-            }
+        // #117 Fast Battery Drain. Android does not tell apps which app used the battery.
+        val rate = state.batteryAnalytics.ratePercentPerHour ?: 0f
+        if (rate <= -FAST_DRAIN_PER_HOUR) {
+            add("#117", "Fast Battery Drain", "INFO", String.format(java.util.Locale.US, "%.0f%% per hour since the phone was unplugged", -rate))
         }
         // #118 Wake Coincidence Burst
         if (state.wakeCoincidencesCount >= 10) {
             add("#118", "Wake Coincidence Burst", "INFO", "${state.wakeCoincidencesCount} screen-ons coincided with notifications")
-        }
-        // #119 Storage Growth Forecast Watch
-        if (state.storage.totalBytes > 0L) {
-            val freePct = (state.storage.freeBytes * 100L) / state.storage.totalBytes
-            if (freePct <= 12L) {
-                add("#119", "Low Storage Percentage", "WARN", "Only $freePct% storage remaining", 6)
-            }
         }
         // #120 Media/Thumbnail Bloat
         if (state.storageCleaner.duplicateGroups.size >= 5) {

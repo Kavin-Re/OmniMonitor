@@ -1,10 +1,7 @@
 package com.omnimonitor.app.core.monitoring
 
 import android.app.ActivityManager
-import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
-import android.content.Intent
-import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import com.omnimonitor.app.core.diagnostics.ApiDiagnosticItem
@@ -19,16 +16,17 @@ enum class MonitorTask(val id: String) {
     NETWORK_SAMPLER("network_sampler")
 }
 
-enum class FailureCode {
-    FGS_START_BLOCKED,
-    SHIZUKU_BINDER_DEAD,
-    USAGE_ACCESS_REVOKED,
-    NOTIFICATION_LISTENER_UNBOUND,
-    VPN_TUNNEL_REVOKED,
-    NETWORK_STATS_RESTRICTED,
-    READ_LOGS_RESTRICTED,
-    DATABASE_ERROR,
-    LOW_RESOURCE_PRESSURE
+/** [userCanFix]: false for what Android keeps from every normal app, and for what another rule already counts. */
+enum class FailureCode(val userCanFix: Boolean) {
+    FGS_START_BLOCKED(true),
+    SHIZUKU_BINDER_DEAD(false),
+    USAGE_ACCESS_REVOKED(true),
+    NOTIFICATION_LISTENER_UNBOUND(true),
+    VPN_TUNNEL_REVOKED(true),
+    NETWORK_STATS_RESTRICTED(false),
+    READ_LOGS_RESTRICTED(false),
+    DATABASE_ERROR(false),
+    LOW_RESOURCE_PRESSURE(false)
 }
 
 data class FailureDetection(
@@ -45,37 +43,8 @@ class MonitorRuntime(
     var shizukuBinderDied: Boolean = false
         private set
 
-    @Volatile
-    var lastFgsBlockedReason: String? = null
-        private set
-
     init {
         watchShizuku { alive -> shizukuBinderDied = !alive }
-    }
-
-    fun startForegroundMonitorSafely(): Boolean {
-        return try {
-            val intent = Intent(context, LiveMonitorService::class.java).apply {
-                action = LiveMonitorService.ACTION_START
-            }
-            context.startForegroundService(intent)
-            lastFgsBlockedReason = null
-            true
-        } catch (e: Exception) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
-                lastFgsBlockedReason = "ForegroundServiceStartNotAllowedException: ${e.message}"
-            } else {
-                lastFgsBlockedReason = e.message ?: e.javaClass.simpleName
-            }
-            false
-        }
-    }
-
-    fun stopForegroundMonitor() {
-        try {
-            context.stopService(Intent(context, LiveMonitorService::class.java))
-        } catch (_: Exception) {
-        }
     }
 
     /**
@@ -90,8 +59,8 @@ class MonitorRuntime(
         val failures = mutableListOf<FailureDetection>()
 
         // 1. FGS Start Blocked
-        lastFgsBlockedReason?.let {
-            failures += FailureDetection(FailureCode.FGS_START_BLOCKED, it)
+        if (LiveMonitorControl.isPaused(context)) {
+            failures += FailureDetection(FailureCode.FGS_START_BLOCKED, "Live Monitor is paused. Open the app to resume it")
         }
         // 2. Shizuku Binder Dead
         if (shizukuBinderDied) {

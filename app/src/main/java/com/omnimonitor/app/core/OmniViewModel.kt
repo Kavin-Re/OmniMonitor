@@ -57,6 +57,7 @@ import com.omnimonitor.app.telemetry.logs.LogEntry
 import com.omnimonitor.app.telemetry.logs.SystemLogReader
 import com.omnimonitor.app.telemetry.network.NetworkSnapshot
 import com.omnimonitor.app.telemetry.notifications.NotificationEvent
+import com.omnimonitor.app.core.monitoring.MonitoringCoordinator
 import com.omnimonitor.app.telemetry.notifications.NotificationHistoryStore
 import com.omnimonitor.app.telemetry.privacy.AppPrivacyReport
 import com.omnimonitor.app.telemetry.privacy.PrivacyAuditor
@@ -80,6 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -87,6 +89,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -135,13 +140,15 @@ data class OmniUiState(
     val exitReasons: List<ExitReasonEntry> = emptyList(),
     val elfReport: ElfAlignmentReport? = null,
     val webCompanion: WebCompanionState = WebCompanionState(),
-    val burnRateConfidence: com.omnimonitor.app.telemetry.network.BurnRateConfidenceInterval? = null,
+    val dailyMobileUse: com.omnimonitor.app.feature.dataplan.DailyMobileUse? = null,
     val chargePhase: com.omnimonitor.app.telemetry.battery.ChargePhase = com.omnimonitor.app.telemetry.battery.ChargePhase.DISCHARGING,
-    val drainAttribution: com.omnimonitor.app.telemetry.battery.DrainAttributionResult? = null,
     val wakeCoincidencesCount: Int = 0
 ) {
     /** What counts against the data plan. The last 24 hours stand in until the cycle has been measured. */
     val planMobileBytes: Long get() = planUsage?.mobileBytes ?: network.mobileBytes24h
+
+    val dataForecast: com.omnimonitor.app.feature.dataplan.DataPlanForecast?
+        get() = com.omnimonitor.app.feature.dataplan.DataPlanBurnRate.forecast(dailyMobileUse, planUsage, dataPlanSettings.mobileQuotaMb)
 }
 
 class OmniViewModel(application: Application) : AndroidViewModel(application) {
@@ -186,6 +193,9 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun showBluetooth() = _uiState.update { it.copy(bluetoothRf = bluetoothRfTelemetry.sample()) }
     private val gnssTelemetry = GnssTelemetry(context)
+    private val coordinator = MonitoringCoordinator(context, prefs, db)
+    private val locationAllowed = MutableStateFlow(com.omnimonitor.app.core.permissions.PermissionStep.LOCATION.isGranted(context))
+    private val webCompanionRuns = MutableStateFlow(false)
 
     private val _uiState = MutableStateFlow(
         OmniUiState(
@@ -196,6 +206,13 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
     val uiState: StateFlow<OmniUiState> = _uiState.asStateFlow()
+
+    /** Only the GNSS page collects this. The receiver stops five seconds after the page is left. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val gnss: StateFlow<GnssSnapshot> = locationAllowed.flatMapLatest { gnssTelemetry.observe() }
+        .onEach { now -> _uiState.update { it.copy(gnss = now) } }
+        .onCompletion { _uiState.update { it.copy(gnss = it.gnss.copy(satellites = emptyList())) } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GnssSnapshot())
 
     private var selectedTimelineHours = 6
     private var batteryRows: List<BatterySampleEntity> = emptyList()
@@ -262,7 +279,13 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             prefs.updateDataPlan(mobileQuotaMb, wifiQuotaMb, billingCycleDay, warnAt80, warnAt100)
+            refreshDailyUse()
         }
+    }
+
+    private fun refreshDailyUse() {
+        val daily = coordinator.queryDailyMobileUse()
+        _uiState.update { it.copy(dailyMobileUse = daily) }
     }
 
     fun setStoreNotificationTitles(enabled: Boolean) {
@@ -362,6 +385,8 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 webCompanionServer.start(allowTailscale = allowTailscale)
             }
+            webCompanionRuns.value = next.isRunning
+            hub.watchedRemotely.value = next.isRunning
             _uiState.update { it.copy(webCompanion = next) }
         }
     }
@@ -389,6 +414,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         sensorJob?.cancel()
         bluetoothRfTelemetry.stopBleScan()
         webCompanionServer.stop()
+        hub.watchedRemotely.value = false
         super.onCleared()
     }
 
@@ -406,18 +432,33 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** After a visit to Android's settings. Measures nothing, so it can run whenever the app comes back. */
+    fun refreshCapabilities() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val before = _uiState.value.capabilities
+            val caps = PermissionChecker.inspect(context)
+            locationAllowed.value = caps.hasLocation
+            // The pages are empty without it, so they are filled as soon as it is there.
+            if (caps.hasUsageStats && !before.hasUsageStats && _uiState.value.apiDiagnostics.isNotEmpty()) return@launch refreshHeavyCollectors()
+            val diagnostics = capabilityManager.evaluateAndRecordTransitions()
+            _uiState.update { it.copy(capabilities = caps, apiDiagnostics = diagnostics, activeFailures = failures(diagnostics)) }
+        }
+    }
+
+    private fun failures(diagnostics: List<ApiDiagnosticItem>) = monitorRuntime.runFailureDetectors(
+        diagnostics = diagnostics,
+        vpnShouldBeActive = _uiState.value.firewall.blockedPackages.isNotEmpty(),
+        vpnActuallyActive = _uiState.value.firewall.isActive,
+        dbError = null
+    )
+
     fun refreshHeavyCollectors() {
         viewModelScope.launch(Dispatchers.IO) {
             telemetryIngestion.recordBootSessionIfNeeded()
             val caps = PermissionChecker.inspect(context)
             val shizuku = ShizukuBridge.inspect(context)
             val diagnostics = capabilityManager.evaluateAndRecordTransitions()
-            val failures = monitorRuntime.runFailureDetectors(
-                diagnostics = diagnostics,
-                vpnShouldBeActive = _uiState.value.firewall.blockedPackages.isNotEmpty(),
-                vpnActuallyActive = _uiState.value.firewall.isActive,
-                dbError = null
-            )
+            val failures = failures(diagnostics)
             val screenTime = screenTimeTelemetry.collectLast24Hours()
             val hardware = hardwareTelemetry.collect()
             val bluetoothRf = bluetoothRfTelemetry.sample()
@@ -477,17 +518,11 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             delay(350L)
+            refreshDailyUse()
             val topApps = storageTelemetry.queryTopAppStorage()
             val privacy = packageInventoryRepo.getOrRefreshInventory()
 
             val currentSnapshot = _uiState.value
-            val dailyMbSample = listOf(
-                (currentSnapshot.network.mobileBytes24h / (1024.0 * 1024.0)).coerceAtLeast(0.1)
-            )
-            val remainingMb = (currentSnapshot.dataPlanSettings.mobileQuotaMb -
-                (currentSnapshot.planMobileBytes / (1024.0 * 1024.0))).coerceAtLeast(0.0)
-            val burnConfidence = com.omnimonitor.app.telemetry.network.NetworkAccountingDepth
-                .computeBurnRateConfidence(dailyMbSample, remainingMb)
             val powerSample = com.omnimonitor.app.telemetry.battery.PowerSample(
                 elapsedMs = System.currentTimeMillis(),
                 voltageMv = currentSnapshot.battery.voltageMv,
@@ -497,21 +532,13 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
             )
             val phase = com.omnimonitor.app.telemetry.battery.BatteryAndThermalDepth
                 .classifyChargePhase(powerSample, currentSnapshot.battery.statusLabel == "Charging" || currentSnapshot.battery.statusLabel == "Full")
-            val appWeights = currentSnapshot.screenTime.apps.take(5).associate { app ->
-                app.appName to app.foregroundTimeMs.toDouble()
-            }
-            val drainRate = currentSnapshot.batteryAnalytics.ratePercentPerHour?.let { kotlin.math.abs(it).toDouble() } ?: 0.0
-            val drainAttr = com.omnimonitor.app.telemetry.battery.BatteryAndThermalDepth
-                .attributeDrainWithUnattributed(appWeights, drainRate * 6.0)
             val wakeCount = currentSnapshot.timelineSummary.notificationsFollowedByUnlock
 
             _uiState.update {
                 it.copy(
                     storage = it.storage.copy(topApps = topApps),
                     privacyReports = privacy,
-                    burnRateConfidence = burnConfidence,
                     chargePhase = phase,
-                    drainAttribution = drainAttr,
                     wakeCoincidencesCount = wakeCount
                 )
             }
@@ -533,10 +560,11 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun startLiveTelemetry() {
-        // Only while a screen or the web companion shows the values.
+        // Only while a screen or the web companion shows the values. Nothing in here may collect _uiState itself, or it
+        // would count as a screen.
         val someoneIsLooking = combine(
             _uiState.subscriptionCount.map { it > 0 },
-            _uiState.map { it.webCompanion.isRunning }.distinctUntilChanged()
+            webCompanionRuns
         ) { onScreen, onWeb -> onScreen || onWeb }.distinctUntilChanged()
         viewModelScope.launch(Dispatchers.IO) {
             someoneIsLooking
@@ -550,7 +578,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
         val cpuRam = sample.cpuRam
         if (sample.takenAtElapsedMs - batteryCurveAt >= 15_000L) {
             batteryCurveAt = sample.takenAtElapsedMs
-            batteryRows = db.sampleDao().recentBatterySamples(60)
+            batteryRows = db.sampleDao().recentBatterySamples(BATTERY_ROWS)
         }
         val analytics = BatteryAnalytics.compute(
             batteryRows,
@@ -570,7 +598,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                 cpuRam = cpuRam,
                 battery = battery,
                 batteryAnalytics = analytics,
-                batteryHistoryLevels = batteryRows.reversed().map { row -> row.levelPercent.toFloat() },
+                batteryHistoryLevels = batteryRows.take(60).reversed().map { row -> row.levelPercent.toFloat() },
                 networkSpeedHistoryKb = if (sample.network.speedMeasured) (it.networkSpeedHistoryKb + speedKb).takeLast(30) else it.networkSpeedHistoryKb,
                 ramUsageHistoryPercent = (it.ramUsageHistoryPercent + ramPercent).takeLast(30),
                 radio = sample.radio.copy(internetHealth = it.radio.internetHealth),
@@ -623,22 +651,13 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(bootSessions = boots) }
             }
         }
-        viewModelScope.launch {
-            // Again after the permission was given, and only while the app is on screen.
-            val watch = combine(
-                _uiState.map { it.capabilities.hasLocation },
-                _uiState.subscriptionCount.map { it > 0 }
-            ) { allowed, onScreen -> allowed && onScreen }
-            gnssTelemetry.observeSatellitesWhile(watch).collect { sats ->
-                _uiState.update { state ->
-                    state.copy(gnss = state.gnss.copy(satellites = sats))
-                }
-            }
-        }
     }
 
     private companion object {
         const val FIRST_TIMELINE_PAGE = 500
         const val TIMELINE_PAGE = 200
+
+        /** Six hours at one every 45 seconds. */
+        const val BATTERY_ROWS = 480
     }
 }

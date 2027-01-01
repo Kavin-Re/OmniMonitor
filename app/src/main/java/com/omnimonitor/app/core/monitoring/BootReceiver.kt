@@ -13,7 +13,9 @@ class BootReceiver : BroadcastReceiver() {
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             val appCtx = context.applicationContext
             TelemetryWorker.schedule(appCtx)
-            val pending = goAsync()
+            // Android lets an app start such services for a moment after these two events.
+            LiveMonitorControl.resume(appCtx)
+            val pending: PendingResult? = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val db = com.omnimonitor.app.core.database.AppDatabase.getInstance(appCtx)
@@ -21,7 +23,7 @@ class BootReceiver : BroadcastReceiver() {
                         TelemetryIngestion(appCtx, db).recordBootSessionIfNeeded()
                     }
                 } finally {
-                    pending.finish()
+                    pending?.finish()
                 }
             }
         }

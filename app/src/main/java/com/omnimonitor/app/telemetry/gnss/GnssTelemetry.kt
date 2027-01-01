@@ -11,13 +11,10 @@ import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 
 data class GnssSatelliteInfo(
@@ -94,10 +91,11 @@ class GnssTelemetry(private val context: Context) {
         }
     }
 
-    /** The satellites while [watch] is true, and none otherwise. */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeSatellitesWhile(watch: Flow<Boolean>): Flow<List<GnssSatelliteInfo>> =
-        watch.distinctUntilChanged().flatMapLatest { if (it) observeSatellites() else flowOf(emptyList()) }
+    /**
+     * The position and the satellites. The receiver runs, and Android shows its location icon, for as long as somebody
+     * collects this.
+     */
+    fun observe(): Flow<GnssSnapshot> = observeSatellites().map { sample(it) }
 
     @SuppressLint("MissingPermission")
     private fun observeSatellites(): Flow<List<GnssSatelliteInfo>> = callbackFlow {
@@ -110,6 +108,7 @@ class GnssTelemetry(private val context: Context) {
             close()
             return@callbackFlow
         }
+        trySend(emptyList())
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val callback = object : GnssStatus.Callback() {
             override fun onSatelliteStatusChanged(status: GnssStatus) {

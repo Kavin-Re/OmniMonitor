@@ -21,6 +21,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
@@ -96,6 +97,28 @@ class TelemetryHubTest {
     }
 
     @Test
+    fun aDarkScreenIsMeasuredOnceAMinute_unlessABrowserIsWatching() = runTest {
+        val at = mutableListOf<Long>()
+        val screen = MutableStateFlow(true)
+        val hub = TelemetryHub(
+            backgroundScope, { testScheduler.currentTime }, { at += testScheduler.currentTime; sample(testScheduler.currentTime) }, {}, screenOn = screen
+        )
+        backgroundScope.launch { hub.live.collect {} }
+        advanceTimeBy(2_000)
+        screen.value = false
+        advanceTimeBy(300_000)
+        assertEquals(listOf(0L, 1_500L, 3_000L, 63_000L, 123_000L, 183_000L, 243_000L), at)
+        screen.value = true
+        runCurrent()
+        assertEquals("at once when the screen comes on", 302_000L, at.last())
+        screen.value = false
+        hub.watchedRemotely.value = true
+        val before = at.size
+        advanceTimeBy(15_000)
+        assertEquals(before + 9, at.size)
+    }
+
+    @Test
     fun aOneTimeReaderReusesAFreshSample() = runTest {
         var taken = 0
         val hub = TelemetryHub(backgroundScope, { testScheduler.currentTime }, { taken++; sample(testScheduler.currentTime) }, {})
@@ -164,7 +187,6 @@ class TelemetryHubTest {
     fun dataPlanComparesTheWholeCycleWithTheQuota() {
         val used = 20 * 300 * mb
         assertTrue(DataPlanBurnRate.usedShare(used, 5_120) >= 1f)
-        assertEquals(0, DataPlanBurnRate.compute(300 * mb, 5_120, used).daysRemainingAtRate)
         val state = OmniUiState(
             dataPlanSettings = DataPlanSettings(mobileQuotaMb = 5_120),
             network = NetworkSnapshot(mobileBytes24h = 300 * mb),

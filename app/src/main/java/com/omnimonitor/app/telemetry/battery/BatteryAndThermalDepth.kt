@@ -16,12 +16,6 @@ enum class ChargePhase {
     DISCHARGING
 }
 
-data class DrainAttributionResult(
-    val appSharesPercent: Map<String, Double>,
-    val unattributedPercent: Double,
-    val confidenceGrade: String
-)
-
 object BatteryAndThermalDepth {
     /**
      * Trapezoidal energy integration in mWh over elapsedRealtimeMs.
@@ -56,24 +50,6 @@ object BatteryAndThermalDepth {
             return ChargePhase.CV_TAPER
         }
         return ChargePhase.CONSTANT_CURRENT
-    }
-
-    fun attributeDrainWithUnattributed(
-        appWeights: Map<String, Double>,
-        totalObservedDrainPercent: Double
-    ): DrainAttributionResult {
-        if (totalObservedDrainPercent <= 0.0 || appWeights.isEmpty()) {
-            return DrainAttributionResult(emptyMap(), 100.0, "LOW")
-        }
-        val weightSum = appWeights.values.sum().coerceAtLeast(0.0)
-        // Cap attributed foreground/network model at 85% so background/OS idle stays honestly unattributed
-        val attributedTotal = minOf(85.0, if (weightSum > 0.0) 80.0 else 0.0)
-        val shares = if (weightSum > 0.0) {
-            appWeights.mapValues { (_, w) -> (w / weightSum) * attributedTotal }
-        } else emptyMap()
-        val unattributed = (100.0 - shares.values.sum()).coerceIn(0.0, 100.0)
-        val grade = if (shares.isNotEmpty() && totalObservedDrainPercent >= 5.0) "MEDIUM" else "LOW"
-        return DrainAttributionResult(shares, unattributed, grade)
     }
 
     fun thermalSlopeDegCPerMin(older: PowerSample, newer: PowerSample): Double {

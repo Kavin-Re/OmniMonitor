@@ -40,6 +40,7 @@ fun DataPlanScreen(
     mobileCycleBytes: Long,
     wifiCycleBytes: Long?,
     mobileBytes24h: Long,
+    forecast: DataPlanForecast?,
     onSavePlan: (Long, Long, Int, Boolean, Boolean) -> Unit
 ) {
     var mobileMbText by remember(settings.mobileQuotaMb) { mutableStateOf(settings.mobileQuotaMb.toString()) }
@@ -50,10 +51,6 @@ fun DataPlanScreen(
     var savedFeedback by remember { mutableStateOf(false) }
 
     val usedShare = DataPlanBurnRate.usedShare(mobileCycleBytes, settings.mobileQuotaMb)
-    val forecast = remember(mobileCycleBytes, mobileBytes24h, settings.mobileQuotaMb) {
-        DataPlanBurnRate.compute(mobileBytes24h, settings.mobileQuotaMb, mobileCycleBytes)
-    }
-
     val alerts = rememberAlertsAccess()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -65,10 +62,15 @@ fun DataPlanScreen(
                 KeyValueRow("Mobile (this cycle)", "${FormatUtils.formatBytes(mobileCycleBytes)} / ${settings.mobileQuotaMb} MB")
                 LinearProgressIndicator(progress = { usedShare.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 Spacer(modifier = Modifier.height(4.dp))
-                KeyValueRow("Burn Rate", String.format(java.util.Locale.US, "%.0f MB/day", forecast.burnRateMbPerDay))
-                KeyValueRow("30-Day Projection", "${forecast.projected30DayMb} MB")
                 KeyValueRow("Mobile (24h)", FormatUtils.formatBytes(mobileBytes24h))
-                KeyValueRow("Days Left on Quota", forecast.daysRemainingAtRate?.let { "$it days" } ?: "—")
+                if (forecast == null) {
+                    KeyValueRow("Forecast", "From the third day of the cycle on")
+                } else {
+                    KeyValueRow("Usual Day", FormatUtils.formatBytes(forecast.medianBytesPerDay))
+                    KeyValueRow("By the End of the Cycle", "About ${FormatUtils.formatBytes(forecast.expectedBytes)}")
+                    KeyValueRow("Likely Range", "${FormatUtils.formatBytes(forecast.lowBytes)} to ${FormatUtils.formatBytes(forecast.highBytes)}")
+                    KeyValueRow("Plan Lasts", forecast.daysUntilEmpty?.let { "About $it more days" } ?: "Until the cycle ends")
+                }
                 KeyValueRow("Wi-Fi (this cycle)", "${wifiCycleBytes?.let { FormatUtils.formatBytes(it) } ?: "Not measured"} / ${settings.wifiQuotaMb} MB")
                 KeyValueRow("Billing Cycle Reset Day", "Day ${settings.billingCycleStartDay}")
             }

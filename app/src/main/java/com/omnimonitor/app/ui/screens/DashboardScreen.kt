@@ -536,7 +536,7 @@ fun ToolsTabScreen(
             GroupedSection(title = "System & Setup") {
                 HubActionRow(
                     title = "Setup Wizard",
-                    subtitle = "Usage Access, Notification Listener & Shizuku",
+                    subtitle = "Usage Access, notifications, location, battery and overlay",
                     icon = Icons.Outlined.Tune,
                     onClick = { onOpenRoute("setup") }
                 )

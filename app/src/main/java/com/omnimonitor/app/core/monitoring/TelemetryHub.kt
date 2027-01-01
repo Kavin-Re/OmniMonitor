@@ -22,12 +22,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class LiveSample(
     val takenAtElapsedMs: Long,
@@ -48,8 +53,12 @@ class TelemetryHub(
     private val elapsedMs: () -> Long,
     private val measure: () -> LiveSample,
     private val record: suspend (LiveSample) -> Unit,
-    private val primeSpeed: () -> Unit = {}
+    private val primeSpeed: () -> Unit = {},
+    private val screenOn: StateFlow<Boolean> = MutableStateFlow(true)
 ) {
+    /** Somebody reads the values in a browser, so the dark screen of this phone does not matter. */
+    val watchedRemotely = MutableStateFlow(false)
+
     private val oneAtATime = Mutex()
 
     @Volatile
@@ -67,8 +76,14 @@ class TelemetryHub(
                 null
             }
             if (sample != null) emit(sample)
-            delay(PERIOD_MS)
+            pause()
         }
+    }
+
+    /** With a dark screen nobody sees the numbers, and the history needs no more than one a minute. */
+    private suspend fun pause() {
+        if (screenOn.value || watchedRemotely.value) return delay(PERIOD_MS)
+        withTimeoutOrNull(DARK_PERIOD_MS) { combine(screenOn, watchedRemotely) { on, remote -> on || remote }.first { it } }
     }
 
     val live: SharedFlow<LiveSample> =
@@ -95,6 +110,7 @@ class TelemetryHub(
 
     companion object {
         const val PERIOD_MS = 1_500L
+        const val DARK_PERIOD_MS = 60_000L
         const val KEEP_ALIVE_MS = 5_000L
         private const val TAG = "TelemetryHub"
 
@@ -133,7 +149,8 @@ class TelemetryHub(
                     )
                 },
                 record = { if (!SelfCrashGuard.safeModeActive) recorder.record(it) },
-                primeSpeed = { network.sampleSpeedOnly() }
+                primeSpeed = { network.sampleSpeedOnly() },
+                screenOn = ScreenState.isOn(context)
             )
         }
     }

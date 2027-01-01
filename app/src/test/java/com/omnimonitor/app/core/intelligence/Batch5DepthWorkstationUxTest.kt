@@ -7,7 +7,6 @@ import com.omnimonitor.app.core.web.WebCompanionServer
 import com.omnimonitor.app.core.monitoring.HotspotSnapshot
 import com.omnimonitor.app.core.timeline.BetweenWindowSummary
 import com.omnimonitor.app.telemetry.battery.BatteryAnalyticsSnapshot
-import com.omnimonitor.app.telemetry.battery.DrainAttributionResult
 import com.omnimonitor.app.telemetry.bluetooth.BleBeaconEntry
 import com.omnimonitor.app.telemetry.bluetooth.BluetoothRfSnapshot
 import com.omnimonitor.app.telemetry.firewall.FirewallState
@@ -22,11 +21,12 @@ import com.omnimonitor.app.telemetry.storage.DuplicateGroup
 import com.omnimonitor.app.telemetry.storage.LargeFileEntry
 import com.omnimonitor.app.telemetry.storage.StorageCleanerReport
 import com.omnimonitor.app.telemetry.battery.ChargePhase
-import com.omnimonitor.app.telemetry.network.BurnRateConfidenceInterval
 import com.omnimonitor.app.telemetry.network.NetworkSnapshot
 import com.omnimonitor.app.telemetry.radio.LinkAndInterfaceSnapshot
 import com.omnimonitor.app.telemetry.radio.RadioSnapshot
 import com.omnimonitor.app.telemetry.storage.StorageSnapshot
+import com.omnimonitor.app.core.monitoring.PlanUsage
+import com.omnimonitor.app.feature.dataplan.DailyMobileUse
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,17 +38,17 @@ class Batch5DepthWorkstationUxTest {
 
     private val plan = DataPlanSettings(mobileQuotaMb = 1_000L)
     private val mb = 1024L * 1024L
+    private val cycle = java.time.LocalDate.of(2027, 3, 1)
 
     /** One phone per rule on which that rule applies. */
     private val cases: Map<String, OmniUiState> = mapOf(
         "#114" to OmniUiState(network = NetworkSnapshot(topApps = listOf(AppNetworkUsage("a", "A", 20 * mb, 0, 5 * mb, 15 * mb)))),
-        "#115" to OmniUiState(dataPlanSettings = plan, burnRateConfidence = BurnRateConfidenceInterval(250.0, 1.0, 2.0, 3.0)),
-        "#116" to OmniUiState(chargePhase = ChargePhase.THERMAL_THROTTLE),
-        "#117" to OmniUiState(
-            batteryAnalytics = BatteryAnalyticsSnapshot(ratePercentPerHour = -8f), drainAttribution = DrainAttributionResult(emptyMap(), 60.0, "LOW")
+        "#115" to OmniUiState(
+            dataPlanSettings = plan, dailyMobileUse = DailyMobileUse(cycle, List(3) { 100 * mb }), planUsage = PlanUsage(cycle, 300 * mb, null)
         ),
+        "#116" to OmniUiState(chargePhase = ChargePhase.THERMAL_THROTTLE),
+        "#117" to OmniUiState(batteryAnalytics = BatteryAnalyticsSnapshot(ratePercentPerHour = -15f)),
         "#118" to OmniUiState(wakeCoincidencesCount = 10),
-        "#119" to OmniUiState(storage = StorageSnapshot(totalBytes = 1_000_000 * mb, freeBytes = 120_000 * mb)),
         "#120" to OmniUiState(storageCleaner = StorageCleanerReport(duplicateGroups = List(5) { DuplicateGroup("$it", 1, emptyList()) })),
         "#121" to OmniUiState(storageCleaner = StorageCleanerReport(largeFiles = List(8) { LargeFileEntry("$it", "/$it", 1) })),
         "#122" to OmniUiState(notifications = List(150) { NotificationEvent(it, "p", "t", "x", 0) }),
@@ -68,7 +68,7 @@ class Batch5DepthWorkstationUxTest {
 
     @Test
     fun eachRuleFrom114To132AppliesOnlyToItsOwnCase() {
-        assertEquals((114..132).map { "#$it" }, cases.keys.toList())
+        assertEquals(((114..132) - 119).map { "#$it" }, cases.keys.toList())
         fun rules(state: OmniUiState) = IntelligenceEngine.evaluate(state).insights.map { it.ruleId }.filter { it in cases }
         assertEquals(emptyList<String>(), rules(OmniUiState()))
         for ((rule, state) in cases) assertEquals(listOf(rule), rules(state))

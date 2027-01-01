@@ -83,7 +83,6 @@ import com.omnimonitor.app.ui.screens.RadioScreen
 import com.omnimonitor.app.ui.screens.ScreenTimeScreen
 import com.omnimonitor.app.ui.screens.SensorsScreen
 import com.omnimonitor.app.ui.screens.SetupWizardScreen
-import com.omnimonitor.app.ui.screens.SetupWizardStep
 import com.omnimonitor.app.ui.screens.StorageScreen
 import com.omnimonitor.app.ui.screens.SystemLogsScreen
 import com.omnimonitor.app.ui.screens.TodayTabScreen
@@ -115,6 +114,7 @@ class MainActivity : ComponentActivity() {
             !com.omnimonitor.app.core.security.AppLockGuard.isDeviceSecure(this)
         com.omnimonitor.app.core.shortcuts.OmniShortcuts.publish(applicationContext)
         com.omnimonitor.app.core.notifications.OmniNotificationRouter.ensureChannels(applicationContext)
+        com.omnimonitor.app.core.monitoring.LiveMonitorControl.resume(applicationContext)
         pendingRoute = intent?.getStringExtra("navigate_to")
         setContent {
             val vm: OmniViewModel = viewModel()
@@ -201,9 +201,12 @@ fun OmniMonitorApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val backStack by navController.currentBackStackEntryAsState()
     val currentDestination = backStack?.destination
-    androidx.compose.runtime.LaunchedEffect(initialRoute, currentDestination) {
+    var welcomeRoute by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { viewModel.refreshCapabilities() }
+    val wantedRoute = initialRoute ?: welcomeRoute
+    androidx.compose.runtime.LaunchedEffect(wantedRoute, currentDestination) {
         if (currentDestination == null) return@LaunchedEffect
-        val route = initialRoute ?: return@LaunchedEffect
+        val route = wantedRoute ?: return@LaunchedEffect
         when (route) {
             "dashboard" -> navController.navigate(TopTab.Today.route) { launchSingleTop = true }
             "mark_moment" -> {
@@ -228,6 +231,7 @@ fun OmniMonitorApp(
                 }
             }
         }
+        welcomeRoute = null
         onConsumeInitialRoute()
     }
     val currentRoute = currentDestination?.route ?: TopTab.Today.route
@@ -238,6 +242,7 @@ fun OmniMonitorApp(
             onChooseFullMonitor = {
                 viewModel.setAppExperienceMode(com.omnimonitor.app.core.datastore.AppExperienceMode.FULL_MONITOR)
                 viewModel.setOnboardingCompleted(true)
+                welcomeRoute = "setup"
             },
             onSkip = { viewModel.setOnboardingCompleted(true) }
         )
@@ -266,11 +271,10 @@ fun OmniMonitorApp(
                         navController.navigate("timeline")
                     }
                     com.omnimonitor.app.feature.search.PaletteActionType.TOGGLE_HUD -> {
-                        if (android.provider.Settings.canDrawOverlays(context)) {
-                            val svc = android.content.Intent(context, com.omnimonitor.app.core.monitoring.FloatingHudService::class.java)
-                            context.startForegroundService(svc)
-                        } else {
-                            navController.navigate("tools_hub")
+                        if (com.omnimonitor.app.core.monitoring.FloatingHudService.isRunning.value) {
+                            com.omnimonitor.app.core.monitoring.LiveMonitorControl.stopHud(context)
+                        } else if (!com.omnimonitor.app.core.monitoring.LiveMonitorControl.startHud(context)) {
+                            navController.navigate("setup")
                         }
                     }
                     com.omnimonitor.app.feature.search.PaletteActionType.RUN_HEALTH_PROBE -> {
@@ -297,6 +301,7 @@ fun OmniMonitorApp(
         "dataplan" -> "Data Plans"
         "devices" -> "Devices & Fleet"
         "settings" -> "Settings & Diagnostics"
+        "setup" -> "Setup"
         else -> activeCategory?.title ?: "OmniMonitor"
     }
 
@@ -486,6 +491,7 @@ fun OmniMonitorApp(
                     mobileCycleBytes = uiState.planMobileBytes,
                     wifiCycleBytes = uiState.planUsage?.wifiBytes,
                     mobileBytes24h = uiState.network.mobileBytes24h,
+                    forecast = uiState.dataForecast,
                     onSavePlan = viewModel::saveDataPlan
                 )
             }
@@ -514,28 +520,7 @@ fun OmniMonitorApp(
                 )
             }
             composable("setup") {
-                SetupWizardScreen(
-                    steps = uiState.apiDiagnostics.map { cap ->
-                        SetupWizardStep(
-                            id = cap.name,
-                            title = cap.name,
-                            description = cap.detail,
-                            granted = cap.state == CapabilityState.AVAILABLE,
-                            optional = cap.name.contains("Shizuku", ignoreCase = true)
-                        )
-                    },
-                    onGrantStep = { stepId ->
-                        val intent = setupStepIntent(stepId, context.packageName)
-                        if (intent != null) {
-                            runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                                .onFailure { navController.navigate("settings") }
-                        } else {
-                            navController.navigate("settings")
-                        }
-                    },
-                    appExperienceMode = uiState.dataPlanSettings.appExperienceMode,
-                    onSelectAppExperienceMode = viewModel::setAppExperienceMode
-                )
+                SetupWizardScreen()
             }
             composable(MonitorCategory.NETWORK_DATA.route) { NetworkDataScreen(uiState) }
             composable(MonitorCategory.SCREEN_TIME.route) { ScreenTimeScreen(uiState) }
@@ -595,7 +580,10 @@ fun OmniMonitorApp(
                     onToggleBleScan = viewModel::toggleBleScan
                 )
             }
-            composable(MonitorCategory.GNSS_LOCATION.route) { GnssScreen(uiState) }
+            composable(MonitorCategory.GNSS_LOCATION.route) {
+                val gnss by viewModel.gnss.collectAsStateWithLifecycle()
+                GnssScreen(gnss)
+            }
         }
         }
     }
@@ -639,7 +627,7 @@ private fun WelcomeIntentGate(
                     onClick = onChooseFullMonitor,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Start Full Device Monitor")
+                    Text("Choose What It May See")
                 }
             }
             androidx.compose.foundation.layout.Spacer(Modifier.height(16.dp))
@@ -650,21 +638,5 @@ private fun WelcomeIntentGate(
                 Text("Skip")
             }
         }
-    }
-}
-
-/** The settings page where a step of the setup wizard can be granted, or null when there is none. */
-internal fun setupStepIntent(stepId: String, packageName: String): android.content.Intent? {
-    fun has(vararg words: String) = words.any { stepId.contains(it, ignoreCase = true) }
-    return when {
-        has("Usage") -> android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
-        has("Notification Listener") -> android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-        has("Notification") -> android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
-        has("Location", "Bluetooth", "Phone", "Storage", "Media") -> android.content.Intent(
-            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            android.net.Uri.fromParts("package", packageName, null)
-        )
-        else -> null
     }
 }

@@ -1,110 +1,101 @@
 package com.omnimonitor.app.ui.screens
 
+import android.app.Activity
 import android.content.Intent
-import android.net.Uri
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.omnimonitor.app.core.permissions.PermissionStep
 
-data class SetupWizardStep(
-    val id: String,
-    val title: String,
-    val description: String,
-    val granted: Boolean,
-    val optional: Boolean = false
-)
-
+/** What the user can allow. Every step is asked for by a dialog or opens the page with its switch. */
 @Composable
-fun SetupWizardScreen(
-    steps: List<SetupWizardStep>,
-    onGrantStep: (String) -> Unit,
-    appExperienceMode: com.omnimonitor.app.core.datastore.AppExperienceMode = com.omnimonitor.app.core.datastore.AppExperienceMode.FULL_MONITOR,
-    onSelectAppExperienceMode: (com.omnimonitor.app.core.datastore.AppExperienceMode) -> Unit = {},
-    modifier: Modifier = Modifier
-) {
+fun SetupWizardScreen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    fun read() = PermissionStep.entries.filter { it.isGranted(context) }.toSet()
+    var granted by remember { mutableStateOf(read()) }
+    // The settings pages give no result.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = read() }
+
+    fun openSettings(step: PermissionStep) {
+        runCatching { context.startActivity(step.settingsIntent(context)) }
+            .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+    }
+
+    var asked by rememberSaveable { mutableStateOf<PermissionStep?>(null) }
+    val dialog = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        granted = read()
+        val step = asked ?: return@rememberLauncherForActivityResult
+        // Refused for good: Android answers without a dialog, and only the settings page helps.
+        val canAskAgain = step.permissions.any { (context as? Activity)?.shouldShowRequestPermissionRationale(it) == true }
+        if (step !in granted && !canAskAgain) openSettings(step)
+        asked = null
+    }
+
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
+            Text("What OmniMonitor may see", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
-                text = "OmniMonitor Setup Wizard",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-            val completed = steps.count { it.granted }
-            Text(
-                text = "$completed of ${steps.size} capabilities configured",
+                "${granted.size} of ${PermissionStep.entries.size} allowed. All of it is optional and stays on this phone.",
                 style = MaterialTheme.typography.bodySmall
             )
-        }
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Workstation & Telemetry Mode", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "OmniMonitor is configured for full hardware/OS telemetry, 4-device workstation diagnostics, and mesh peer status.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    if (appExperienceMode != com.omnimonitor.app.core.datastore.AppExperienceMode.FULL_MONITOR) {
-                        Button(onClick = { onSelectAppExperienceMode(com.omnimonitor.app.core.datastore.AppExperienceMode.FULL_MONITOR) }) {
-                            Text("Switch to Full Device Monitor")
-                        }
-                    }
-                }
+            if (Build.VERSION.SDK_INT >= 33 && PermissionStep.NOTIFICATION_ACCESS !in granted) {
+                Text(
+                    "If Android calls a setting restricted: open App Info, tap the three dots, then \"Allow restricted settings\".",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
-        items(steps, key = { it.id }) { step ->
+        items(PermissionStep.entries, key = { it.name }) { step ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = step.title + if (step.optional) " (Optional)" else "",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(step.description, style = MaterialTheme.typography.bodySmall)
+                        Text(step.title, fontWeight = FontWeight.SemiBold)
+                        Text(step.unlocks, style = MaterialTheme.typography.bodySmall)
                     }
                     Button(
-                        onClick = { onGrantStep(step.id) },
-                        enabled = !step.granted
-                    ) {
-                        Text(if (step.granted) "Granted" else "Configure")
-                    }
+                        enabled = step !in granted,
+                        onClick = {
+                            if (step.permissions.isEmpty()) openSettings(step) else {
+                                asked = step
+                                dialog.launch(step.permissions.toTypedArray())
+                            }
+                        }
+                    ) { Text(if (step in granted) "Allowed" else "Allow") }
                 }
             }
         }

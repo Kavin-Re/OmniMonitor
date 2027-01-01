@@ -2,13 +2,6 @@ package com.omnimonitor.app.telemetry.network
 
 import kotlin.math.roundToInt
 
-data class BurnRateConfidenceInterval(
-    val avgMbPerDay: Double,
-    val minDaysRemaining: Double,
-    val medianDaysRemaining: Double,
-    val maxDaysRemaining: Double
-)
-
 data class CellularBandInfo(
     val bandName: String,
     val approxFreqMhz: Int
@@ -25,23 +18,6 @@ object NetworkAccountingDepth {
         val sum = fgBytes + bgBytes
         val tolerance = maxOf(1024L, (totalBytes * 0.02).toLong())
         return kotlin.math.abs(sum - totalBytes) <= tolerance
-    }
-
-    fun computeBurnRateConfidence(dailyUsageMb: List<Double>, remainingQuotaMb: Double): BurnRateConfidenceInterval {
-        if (dailyUsageMb.isEmpty() || remainingQuotaMb <= 0.0) {
-            return BurnRateConfidenceInterval(0.0, 0.0, 0.0, 0.0)
-        }
-        val sorted = dailyUsageMb.sorted()
-        val avg = sorted.average().coerceAtLeast(0.1)
-        val p25 = sorted[(sorted.size * 0.25).toInt().coerceIn(0, sorted.lastIndex)].coerceAtLeast(0.1)
-        val p50 = sorted[(sorted.size * 0.50).toInt().coerceIn(0, sorted.lastIndex)].coerceAtLeast(0.1)
-        val p75 = sorted[(sorted.size * 0.75).toInt().coerceIn(0, sorted.lastIndex)].coerceAtLeast(0.1)
-        return BurnRateConfidenceInterval(
-            avgMbPerDay = avg,
-            minDaysRemaining = remainingQuotaMb / p75,
-            medianDaysRemaining = remainingQuotaMb / p50,
-            maxDaysRemaining = remainingQuotaMb / p25
-        )
     }
 
     fun earfcnToBand(earfcn: Int): CellularBandInfo = when (earfcn) {

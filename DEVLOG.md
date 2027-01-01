@@ -1136,3 +1136,11 @@ PENDING DEVICE VERIFY:
 - **`G-22` Advanced Protection on Android 17.** It can forbid the accessibility service. OmniGuard then says so once, does not ask for the switch, and does not try to turn it on again.
 - **Private DNS lock.** It is now also set when Device Owner comes after the web filter was turned on.
 - Not run on a real phone.
+
+### 158. OmniMonitor, Batch `M-02` to `M-06` of `v0.5.0`
+- **`M-02` Setup.** The wizard lists what the user can really allow (`PermissionStep`): Usage Access, notifications, location, phone, notification access, battery and overlay, each with what it unlocks. It updates on return from Android's settings, and the welcome screen opens it. What the phone can do stays on the diagnostics page.
+- **`M-03` Live Monitor (`LiveMonitorControl`).** The choice is stored, so Live Monitor and the overlay come back after a restart, an update or a restored backup. When Android refuses the start, a notification offers to resume, instead of a crash that could switch on Safe Mode. With a dark screen it measures once a minute. The notification has a Stop button, the tile and "Toggle HUD" really switch.
+- **`M-04` GPS** runs only on the GNSS page and stops five seconds after it is left. `OmniViewModel` also counted itself as an open screen, so it measured all the time. Fixed.
+- **`M-05` Battery estimate (`BatterySegments`).** Only the time since plugging in or unplugging counts, with a line through all samples. Before 4 samples and 20 minutes it says "Still measuring", and above 80% it promises no time to full.
+- **`M-06` Honest numbers.** The data forecast is the median day times the days left, with the range from a quiet to a busy day, from the third day on. The made-up battery share per app is gone, the battery page shows the share of screen time. The health score counts only access that the user can give, and low storage once (`#119` is now part of `#106`).
+- Not run on a real phone.

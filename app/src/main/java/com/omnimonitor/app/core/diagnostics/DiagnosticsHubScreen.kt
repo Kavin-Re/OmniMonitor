@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.ui.components.rememberDocumentSaver
 import com.omnimonitor.app.core.monitoring.FloatingHudService
+import com.omnimonitor.app.core.monitoring.LiveMonitorControl
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.omnimonitor.app.core.qr.QrCodeCard
 import com.omnimonitor.app.core.security.AppLockGuard
 import com.omnimonitor.app.telemetry.network.NetworkDeepToolsC1
@@ -88,16 +90,15 @@ fun DiagnosticsHubScreen(
                                 OutlinedButton(onClick = { hwResults = HardwareSelfTestSuite.runProbe(context) }) {
                                     Text("Re-run Probe")
                                 }
+                                val hudRuns by FloatingHudService.isRunning.collectAsStateWithLifecycle()
                                 Button(onClick = {
-                                    if (Settings.canDrawOverlays(context)) {
-                                        androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, FloatingHudService::class.java))
-                                    } else {
-                                        context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    when {
+                                        hudRuns -> LiveMonitorControl.stopHud(context)
+                                        !Settings.canDrawOverlays(context) ->
+                                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        else -> LiveMonitorControl.startHud(context)
                                     }
-                                }) { Text("Start 1Hz HUD") }
-                                OutlinedButton(onClick = {
-                                    context.startService(Intent(context, FloatingHudService::class.java).setAction(FloatingHudService.ACTION_STOP))
-                                }) { Text("Stop HUD") }
+                                }) { Text(if (hudRuns) "Stop HUD" else "Start 1Hz HUD") }
                             }
                         }
                     }

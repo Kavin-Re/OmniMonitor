@@ -13,7 +13,6 @@ import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.timeline.TimelineRepository
 import com.omnimonitor.app.core.web.RequestReader
 import com.omnimonitor.app.core.web.WebCompanionServer
-import com.omnimonitor.app.setupStepIntent
 import com.omnimonitor.app.telemetry.battery.BatterySnapshot
 import com.omnimonitor.app.telemetry.bluetooth.BluetoothRfTelemetry
 import com.omnimonitor.app.telemetry.network.NetworkSnapshot
@@ -225,31 +224,6 @@ class MainAppFixesTest {
     }
 
     @Test
-    fun satellitesAreWatchedOnceLocationIsAllowed() = runBlocking {
-        val locations = context.getSystemService(android.location.LocationManager::class.java)
-        fun watchers() = org.robolectric.util.ReflectionHelpers.getField<List<*>>(shadowOf(locations), "gnssStatusTransports").size
-        val watch = MutableStateFlow(false)
-        val job = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            com.omnimonitor.app.telemetry.gnss.GnssTelemetry(context).observeSatellitesWhile(watch).collect {}
-        }
-        suspend fun settle() = repeat(20) { kotlinx.coroutines.yield() }
-        settle()
-        assertEquals(0, watchers())
-        shadowOf(context).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
-        watch.value = true
-        settle()
-        assertEquals(1, watchers())
-        // The status callback alone does not switch a real receiver on.
-        fun gpsRequests() = shadowOf(locations).getLocationRequests(android.location.LocationManager.GPS_PROVIDER).size
-        assertEquals(1, gpsRequests())
-        watch.value = false
-        settle()
-        assertEquals(0, watchers())
-        assertEquals(0, gpsRequests())
-        job.cancel()
-    }
-
-    @Test
     fun aBluetoothScanStopsByItselfAndReportsProblems() {
         shadowOf(context).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
         val adapter = context.getSystemService(BluetoothManager::class.java).adapter
@@ -325,16 +299,6 @@ class MainAppFixesTest {
         var now = 0L
         val slow = RequestReader(endless) { now += 5_000; now }
         assertThrows(java.io.InterruptedIOException::class.java) { slow.readLine() }
-    }
-
-    @Test
-    fun eachSetupStepOpensThePageWhereItCanBeGranted() {
-        fun action(step: String) = setupStepIntent(step, "pkg")?.action
-        assertEquals(Settings.ACTION_USAGE_ACCESS_SETTINGS, action("UsageStats & UsageEvents"))
-        assertEquals(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, action("Notification Listener"))
-        assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, action("Post Notifications"))
-        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, action("Fine Location"))
-        assertNull(action("Shizuku"))
     }
 
     @Test

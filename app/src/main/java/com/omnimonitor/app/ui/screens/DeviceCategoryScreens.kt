@@ -274,6 +274,13 @@ fun CpuRamScreen(state: OmniUiState) {
     }
 }
 
+/** The five apps that were on screen the longest, or null when nothing was measured. */
+internal fun screenTimeShares(state: OmniUiState): List<Pair<String, Long>>? {
+    val total = state.screenTime.totalScreenTimeMs
+    if (total <= 0L) return null
+    return state.screenTime.apps.sortedByDescending { it.foregroundTimeMs }.take(5).map { it.appName to it.foregroundTimeMs * 100 / total }
+}
+
 @Composable
 fun BatteryScreen(state: OmniUiState) {
     val b = state.battery
@@ -290,11 +297,11 @@ fun BatteryScreen(state: OmniUiState) {
                     KeyValueRow("Status", b.statusLabel)
                     KeyValueRow("Estimated Time", a.etaSummary)
                     KeyValueRow(
-                        "Rolling Rate",
+                        "Rate Since Plugging or Unplugging",
                         a.ratePercentPerHour?.let { String.format(Locale.US, "%+.1f %%/hr (%d samples)", it, a.sampleCount) }
-                            ?: "Collecting (${a.sampleCount} samples)"
+                            ?: "${a.etaSummary} (${a.sampleCount} samples)"
                     )
-                    KeyValueRow("Discharge Rate", a.dischargeWindowSummary)
+                    KeyValueRow("Last Discharge", a.dischargeWindowSummary)
                     KeyValueRow("Charger Quality", b.chargerQuality)
                     KeyValueRow("Power", String.format(Locale.US, "%.2f W", b.powerWatts))
                     KeyValueRow("Thermal Status", b.thermalStatus)
@@ -309,6 +316,20 @@ fun BatteryScreen(state: OmniUiState) {
                     KeyValueRow("Voltage", "${b.voltageMv} mV")
                     KeyValueRow("Current", b.currentMicroAmps?.let { "$it µA" } ?: "Unsupported")
                     KeyValueRow("Technology", b.technology)
+                }
+            }
+        }
+        screenTimeShares(state)?.let { shares ->
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Share of screen time (24h)", fontWeight = FontWeight.SemiBold)
+                        shares.forEach { (app, percent) -> KeyValueRow(app, "$percent%") }
+                        Text(
+                            "Android does not tell apps how much battery each app used.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         }

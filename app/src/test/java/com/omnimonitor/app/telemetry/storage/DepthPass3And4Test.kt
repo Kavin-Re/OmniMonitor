@@ -35,15 +35,11 @@ class DepthPass3And4Test {
     }
 
     @Test
-    fun batteryIntegration_chargePhase_andUnattributedDrainWork() {
+    fun batteryIntegration_andChargePhaseWork() {
         // 4000mV * 1,000,000uA = 4000mW for 0.5h = 2000 mWh
         val s1 = PowerSample(0L, 4000, 1_000_000L, 50, 320)
         val s2 = PowerSample(1_800_000L, 4000, 1_000_000L, 70, 350)
         assertEquals(2000.0, BatteryAndThermalDepth.integrateEnergyMwh(listOf(s1, s2)), 0.1)
         assertEquals(ChargePhase.THERMAL_THROTTLE, BatteryAndThermalDepth.classifyChargePhase(s2.copy(tempDeciC = 420), true))
-
-        val attr = BatteryAndThermalDepth.attributeDrainWithUnattributed(mapOf("com.game" to 3.0, "com.chat" to 1.0), 20.0)
-        assertTrue(attr.unattributedPercent >= 15.0)
-        assertEquals(100.0, attr.appSharesPercent.values.sum() + attr.unattributedPercent, 0.01)
     }
 }

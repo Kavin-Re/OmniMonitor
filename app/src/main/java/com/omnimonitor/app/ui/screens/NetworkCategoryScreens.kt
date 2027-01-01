@@ -61,7 +61,7 @@ import com.omnimonitor.app.core.FormatUtils
 import com.omnimonitor.app.core.OmniUiState
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.export.TelemetryExporter
-import com.omnimonitor.app.core.monitoring.LiveMonitorService
+import com.omnimonitor.app.core.monitoring.LiveMonitorControl
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import com.omnimonitor.app.ui.components.KeyValueRow
 import com.omnimonitor.app.ui.components.MetricLineChart
@@ -106,14 +106,11 @@ fun NetworkDataScreen(state: OmniUiState) {
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(onClick = {
-                        val intent = Intent(context, LiveMonitorService::class.java).apply {
-                            action = if (state.isLiveServiceRunning) LiveMonitorService.ACTION_STOP else LiveMonitorService.ACTION_START
-                        }
                         if (state.isLiveServiceRunning) {
-                            context.startService(intent)
+                            LiveMonitorControl.stop(context)
                         } else {
                             alerts.askIfNeeded()
-                            context.startForegroundService(intent)
+                            LiveMonitorControl.start(context)
                         }
                     }) {
                         Text(if (state.isLiveServiceRunning) "Stop Background Live Monitor" else "Start Background Live Monitor")

@@ -19,6 +19,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectIndexed
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -28,10 +30,14 @@ class LiveMonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            LiveMonitorControl.stop(this)
             stopSelf()
             return START_NOT_STICKY
         }
-        startForegroundNotification()
+        if (!startForegroundNotification()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startLoop()
         _isRunning.value = true
         return START_STICKY
@@ -46,15 +52,12 @@ class LiveMonitorService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(): Boolean {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Live Telemetry Monitor", NotificationManager.IMPORTANCE_LOW)
         )
-        val fgsType = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        } else 0
-        androidx.core.app.ServiceCompat.startForeground(this, NOTIF_ID, buildNotification("Starting live telemetry..."), fgsType)
+        return LiveMonitorControl.enterForeground(this, NOTIF_ID, buildNotification("Starting live telemetry..."))
     }
 
     private fun startLoop() {
@@ -65,11 +68,10 @@ class LiveMonitorService : Service() {
             return
         }
         monitorJob = scope.launch {
-            var ticks = 0
             // Listening keeps the hub sampling and recording while no screen is open.
-            TelemetryHub.get(applicationContext).live.collect { sample ->
-                if (ticks++ % 3 == 0) nm.notify(NOTIF_ID, buildNotification(summaryOf(sample)))
-            }
+            TelemetryHub.get(applicationContext).live
+                .filter { ScreenState.isOn(applicationContext).value }
+                .collectIndexed { i, sample -> if (i % 3 == 0) nm.notify(NOTIF_ID, buildNotification(summaryOf(sample))) }
         }
     }
 
@@ -97,10 +99,19 @@ class LiveMonitorService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             )
+            .addAction(
+                0,
+                "Stop",
+                PendingIntent.getService(
+                    this,
+                    1,
+                    Intent(this, LiveMonitorService::class.java).setAction(ACTION_STOP),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
             .build()
 
     companion object {
-        const val ACTION_START = "com.omnimonitor.app.LIVE_START"
         const val ACTION_STOP = "com.omnimonitor.app.LIVE_STOP"
         private const val CHANNEL_ID = "omnimonitor_live"
         private const val NOTIF_ID = 4201

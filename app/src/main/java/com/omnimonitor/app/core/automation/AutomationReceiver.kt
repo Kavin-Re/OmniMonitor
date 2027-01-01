@@ -1,12 +1,10 @@
 package com.omnimonitor.app.core.automation
 
 import android.app.Activity
-import android.app.ForegroundServiceStartNotAllowedException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
-import com.omnimonitor.app.core.monitoring.LiveMonitorService
+import com.omnimonitor.app.core.monitoring.LiveMonitorControl
 import com.omnimonitor.app.core.monitoring.TelemetryHub
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,22 +66,11 @@ class AutomationReceiver : BroadcastReceiver() {
             }
             ACTION_TOGGLE_LIVE_MONITOR -> {
                 val enable = intent.getBooleanExtra(EXTRA_ENABLE, true)
-                val svcIntent = Intent(context, LiveMonitorService::class.java).apply {
-                    this.action = if (enable) LiveMonitorService.ACTION_START else LiveMonitorService.ACTION_STOP
-                }
-                var started = enable
-                var errorReason: String? = null
-                try {
-                    if (enable) context.startForegroundService(svcIntent) else context.startService(svcIntent)
-                } catch (e: Throwable) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
-                        started = false
-                        errorReason = "FGS_START_NOT_ALLOWED"
-                    } else {
-                        started = false
-                        errorReason = e.javaClass.simpleName
-                    }
-                }
+                if (!enable) LiveMonitorControl.stop(context)
+                val errorReason = if (enable) LiveMonitorControl.start(context)?.let {
+                    if (it == "ForegroundServiceStartNotAllowedException") "FGS_START_NOT_ALLOWED" else it
+                } else null
+                val started = enable && errorReason == null
                 if (isOrderedBroadcast) {
                     resultCode = if (errorReason == null) Activity.RESULT_OK else Activity.RESULT_CANCELED
                     resultData = if (errorReason == null) {
