@@ -55,13 +55,16 @@ class TimeRequestNotificationTest {
     @Test
     fun buttonsOfNeighbouringRequests_areSeparate() {
         val codes = mutableListOf<Int>()
+        val senders = mutableSetOf<String>()
         OmniNotificationRouter.timeRequestActionProvider =
-            OmniNotificationRouter.TimeRequestActionProvider { context, _, _, requestCode ->
+            OmniNotificationRouter.TimeRequestActionProvider { context, _, _, requestCode, peerId ->
+                senders += peerId
                 codes += requestCode
                 PendingIntent.getBroadcast(context, requestCode, Intent("approve"), PendingIntent.FLAG_IMMUTABLE)
             }
         for (i in 1L..5L) post(i, "dora", i)
         assertEquals(10, codes.toSet().size)
+        assertEquals(setOf("dora"), senders)
     }
 
     @Test

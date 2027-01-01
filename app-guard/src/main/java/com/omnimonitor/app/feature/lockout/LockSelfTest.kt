@@ -51,7 +51,10 @@ object LockSelfTest {
         shown?.complete(Unit)
     }
 
-    suspend fun run(context: Context, stepLimitMs: Long = STEP_LIMIT_MS): LockSelfTestResult {
+    suspend fun run(context: Context, stepLimitMs: Long = STEP_LIMIT_MS): LockSelfTestResult =
+        test(context, stepLimitMs).also { if (it.passed) SetupProgress.setProofDone(context) }
+
+    private suspend fun test(context: Context, stepLimitMs: Long): LockSelfTestResult {
         if (GameLockoutCoordinator.drillModeEnabled) return LockSelfTestResult.PRACTICE_MODE
         if (!PermissionChecker.hasUsageStatsPermission(context)) return LockSelfTestResult.NO_USAGE_ACCESS
         val canShowScreen = Settings.canDrawOverlays(context) || UrlBarGamingWatcherService.instance != null

@@ -64,6 +64,7 @@ object ProtectionHeartbeat {
     /** Writes the gap down, shows it here and queues it for the parent's phone. */
     suspend fun report(context: Context, gap: ProtectionGap) {
         logGap(context, gap)
+        SetupProgress.onGuardWasStopped(context)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong("gap_from", gap.fromUtc).putLong("gap_to", gap.toUtc).apply()
         OmniNotificationRouter.post(
@@ -71,7 +72,8 @@ object ProtectionHeartbeat {
             tier = NotificationTier.P2_HEADS_UP,
             dedupKey = "protection_gap_${gap.fromUtc}",
             title = "OmniGuard was not running",
-            body = gap.describe() + ". Check its battery settings.",
+            body = gap.describe() + ". Check its battery settings." +
+                if (AdvancedProtection.blocksWatcher(context)) " " + AdvancedProtection.WHY_WATCHER_IS_OFF else "",
             targetRoute = "lockout"
         )
         tellParent(context, gap)
@@ -81,7 +83,7 @@ object ProtectionHeartbeat {
     suspend fun tellParent(context: Context, gap: ProtectionGap) {
         if (ParentCommandEngine.getRole(context) != DeviceRole.CHILD_MANAGED) return
         val secret = ParentCommandEngine.getPairedSecretBase32(context)?.let(TotpEngine::decodeBase32) ?: return
-        FamilyOutbox.enqueue(context, ParentCommandEngine.signProtectionGap(secret, ParentCommandEngine.getPairId(context), gap))
+        FamilyOutbox.enqueue(context, ParentCommandEngine.signProtectionGap(secret, ChildPhone.ownSenderId(context), gap))
     }
 
     /** The last gap on this phone, until the owner says it is dealt with. */

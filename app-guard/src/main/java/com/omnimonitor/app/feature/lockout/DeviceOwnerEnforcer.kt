@@ -145,6 +145,9 @@ object DeviceOwnerEnforcer {
         runCatching {
             dpm.setSystemUpdatePolicy(admin, if (full) SystemUpdatePolicy.createWindowedInstallPolicy(120, 300) else null)
         }
+        // The web filter may have been turned on before this app became the Device Owner.
+        val filter = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.config(context)
+        if (filter.dnsSinkholeMode && filter.gamingDomainPackEnabled) syncSinkholeHardening(context, true)
         if (guarded) setTier(context, effective)
         return guarded
     }

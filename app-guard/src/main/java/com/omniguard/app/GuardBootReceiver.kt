@@ -7,9 +7,11 @@ import android.content.Intent
 import android.os.Build
 import android.os.UserManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.GuardZone
 import com.omnimonitor.app.feature.lockout.OtaUpdateManager
 import com.omnimonitor.app.feature.lockout.ProtectionHeartbeat
 import com.omnimonitor.app.feature.lockout.SelfProtection
+import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -22,6 +24,20 @@ class GuardBootReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     runCatching { SelfProtection.onDeviceOwnerChanged(context.applicationContext) }
+                } finally {
+                    pending?.finish()
+                }
+            }
+            return
+        }
+        if (action == Intent.ACTION_TIMEZONE_CHANGED) {
+            val pending = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    runCatching {
+                        GuardZone.onPhoneZoneChanged(context, TrustedTimeClock.now(context = context).trustedUtcMs)
+                        GuardWidgetProvider.requestUpdate(context)
+                    }
                 } finally {
                     pending?.finish()
                 }

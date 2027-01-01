@@ -39,7 +39,7 @@ import com.omnimonitor.app.core.database.entity.TotpRecoveryCodeEntity
         MeshOutboxEntity::class,
         LockGrantEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -85,6 +85,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** A command for several phones has one row for each of them, so the receiver becomes part of the key. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE `mesh_outbox_new` (`tokenId` TEXT NOT NULL, `targetPeerId` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, `payload` TEXT NOT NULL, `createdAtUtc` INTEGER NOT NULL, " +
+                        "`expiresAtUtc` INTEGER NOT NULL, `status` TEXT NOT NULL, `relayed` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`tokenId`, `targetPeerId`))"
+                )
+                db.execSQL(
+                    "INSERT INTO `mesh_outbox_new` SELECT `tokenId`, `targetPeerId`, `kind`, `payload`, `createdAtUtc`, " +
+                        "`expiresAtUtc`, `status`, `relayed` FROM `mesh_outbox` ORDER BY rowid"
+                )
+                db.execSQL("DROP TABLE `mesh_outbox`")
+                db.execSQL("ALTER TABLE `mesh_outbox_new` RENAME TO `mesh_outbox`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_mesh_outbox_kind_status` ON `mesh_outbox` (`kind`, `status`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -96,7 +115,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         internal fun build(context: Context, name: String): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
 
         /** Closes the database and runs [block] before anyone can open it again. The next caller gets a new instance. */

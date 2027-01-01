@@ -59,7 +59,8 @@ object OmniNotificationRouter {
             context: Context,
             minutes: Int,
             notificationId: Int,
-            requestCode: Int
+            requestCode: Int,
+            peerId: String
         ): PendingIntent
     }
 
@@ -174,7 +175,8 @@ object OmniNotificationRouter {
         requestedMinutes: Int,
         reason: String,
         peerId: String = "",
-        issuedAtUtc: Long = 0L
+        issuedAtUtc: Long = 0L,
+        sender: String? = null
     ): Boolean {
         val dedupKey = "time_req_${peerId}_${sequence}_$issuedAtUtc"
         if (!canShow(context, NotificationTier.P1_ACTION_REQUIRED)) return false
@@ -195,7 +197,7 @@ object OmniNotificationRouter {
         val tier = NotificationTier.P1_ACTION_REQUIRED
         val builder = NotificationCompat.Builder(context, tier.channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Extra Time Request: +${requestedMinutes}m")
+            .setContentTitle((sender ?: "Extra Time Request") + ": +${requestedMinutes}m")
             .setContentText(reason)
             .setStyle(NotificationCompat.BigTextStyle().bigText("$reason — tap Approve to send over Wi-Fi."))
             .setGroup(tier.groupKey)
@@ -206,11 +208,11 @@ object OmniNotificationRouter {
         if (actionProvider != null) {
             // Ids of neighbouring requests differ by one, so notifId + 1 would replace another request's button.
             val approvePi = actionProvider.createApprovePendingIntent(
-                context, requestedMinutes, notifId, "$dedupKey/approve".hashCode()
+                context, requestedMinutes, notifId, "$dedupKey/approve".hashCode(), peerId
             )
             builder.addAction(0, "Approve +${requestedMinutes}m", approvePi)
             if (requestedMinutes > 5) {
-                val counterPi = actionProvider.createApprovePendingIntent(context, 5, notifId, "$dedupKey/five".hashCode())
+                val counterPi = actionProvider.createApprovePendingIntent(context, 5, notifId, "$dedupKey/five".hashCode(), peerId)
                 builder.addAction(0, "Give +5m", counterPi)
             }
         }

@@ -199,7 +199,7 @@ class PackageChangeReceiver : BroadcastReceiver() {
                     val rule = dao.getRule(ruleId)
                     LockPolicyEngine.computeCycleKey(
                         nowUtc,
-                        rule?.zoneId ?: java.time.ZoneId.systemDefault().id,
+                        rule?.zoneId ?: GuardZone.id(context),
                         rule?.resetHour ?: 4
                     )
                 }

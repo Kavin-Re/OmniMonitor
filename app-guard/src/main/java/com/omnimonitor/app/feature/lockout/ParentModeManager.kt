@@ -120,17 +120,19 @@ object ParentModeManager {
         }
     }
 
+    /** Until [MAX_DURATION_MS] are over, or null when the mode is off. */
     @Synchronized
+    fun remainingMs(context: Context? = null, nowElapsedMs: Long = safeElapsedRealtime()): Long? {
+        if (!isActive(context, nowElapsedMs)) return null
+        val started = startedAtElapsedMs ?: return null
+        return (MAX_DURATION_MS - (nowElapsedMs - started)).coerceAtLeast(0L)
+    }
+
     fun expiresAtUtc(
         context: Context? = null,
         nowUtc: Long = System.currentTimeMillis(),
         nowElapsedMs: Long = safeElapsedRealtime()
-    ): Long? {
-        if (!isActive(context, nowElapsedMs)) return null
-        val started = startedAtElapsedMs ?: return null
-        val leftMs = (MAX_DURATION_MS - (nowElapsedMs - started)).coerceAtLeast(0L)
-        return nowUtc + leftMs
-    }
+    ): Long? = remainingMs(context, nowElapsedMs)?.let { nowUtc + it }
 
     @Synchronized
     fun endParentMode(context: Context? = null) {

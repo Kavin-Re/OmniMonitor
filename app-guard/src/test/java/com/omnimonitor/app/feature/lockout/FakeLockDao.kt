@@ -37,6 +37,7 @@ class FakeLockDao(private var totpConfig: TotpConfigEntity? = null) : LockDao {
     override suspend fun upsertRule(rule: LockRuleEntity) { rules[rule.ruleId] = rule; changed() }
     override suspend fun getRule(ruleId: String) = rules[ruleId]
     override fun observeRules() = observe { rules.values.sortedBy { it.name } }
+    override suspend fun getAllRules() = rules.values.toList()
     override suspend fun getEnabledRules() = rules.values.filter { it.enabled }
     override suspend fun deleteRule(ruleId: String) { rules -= ruleId; changed() }
 

@@ -114,12 +114,22 @@ object GameLockoutCoordinator {
     const val FAST_TICK_MS = 1_500L
     const val SLOW_TICK_MS = 15_000L
 
+    /** In Parent Mode only its end matters. This is how late the 2 minutes on the home screen may be noticed. */
+    const val PARENT_MODE_TICK_MS = 10_000L
+
     /** [wokenByWindows]: the accessibility service is on and starts a tick whenever another app opens. */
-    fun nextTickDelayMs(context: Context, wokenByWindows: Boolean): Long = when {
-        !wokenByWindows || limitedAppVisible -> FAST_TICK_MS
-        SharedAppSessionManager.getActiveAdultSession(context, SystemClock.elapsedRealtime()) != null -> FAST_TICK_MS
-        ParentModeManager.isActive(context, SystemClock.elapsedRealtime()) -> FAST_TICK_MS
-        else -> SLOW_TICK_MS
+    fun nextTickDelayMs(
+        context: Context,
+        wokenByWindows: Boolean,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Long {
+        if (!wokenByWindows) return FAST_TICK_MS
+        ParentModeManager.remainingMs(context, nowElapsedMs)?.let { return it.coerceIn(1L, PARENT_MODE_TICK_MS) }
+        return when {
+            limitedAppVisible -> FAST_TICK_MS
+            SharedAppSessionManager.getActiveAdultSession(context, nowElapsedMs) != null -> FAST_TICK_MS
+            else -> SLOW_TICK_MS
+        }
     }
 
     private val tickMutex = kotlinx.coroutines.sync.Mutex()
@@ -163,9 +173,10 @@ object GameLockoutCoordinator {
             startMinuteOfDay = startMin,
             endMinuteOfDay = endMin,
             name = "Night Quiet (${formatMinuteOfDay(startMin)}–${formatMinuteOfDay(endMin)})",
+            zoneId = GuardZone.id(context),
             enabled = prefs.getBoolean("sleep_enabled", false)
         )
-        studySchedule = studySchedule.copy(enabled = prefs.getBoolean("study_enabled", false))
+        studySchedule = studySchedule.copy(zoneId = GuardZone.id(context), enabled = prefs.getBoolean("study_enabled", false))
         mindfulPauseEnabled = prefs.getBoolean("mindful_pause_enabled", false)
     }
 
@@ -491,7 +502,7 @@ object GameLockoutCoordinator {
             maxSessionMs = 0L,
             cooldownMinutes = 0,
             gapForgivenessMs = 240_000L,
-            zoneId = ZoneId.systemDefault().id,
+            zoneId = GuardZone.id(context),
             resetHour = 4,
             rolloverEnabled = false,
             enabled = true,
@@ -516,7 +527,7 @@ object GameLockoutCoordinator {
             maxSessionMs = 30L * 60_000L,  // 30 min max continuous session
             cooldownMinutes = 15,
             gapForgivenessMs = 240_000L,   // 4 min gap forgiveness
-            zoneId = ZoneId.systemDefault().id,
+            zoneId = GuardZone.id(context),
             resetHour = 4,
             rolloverEnabled = false,
             enabled = false, // user explicitly enables when ready
@@ -641,6 +652,7 @@ object GameLockoutCoordinator {
         loadPersistedState(context)
         val db = AppDatabase.getInstance(context)
         val dao = db.lockDao()
+        runCatching { GuardZone.reconcile(context, TrustedTimeClock.now(context = context).trustedUtcMs) }
         val enabledRules = dao.getEnabledRules()
         val isInteractive = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
         val isKeyguardLocked = (context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked ?: false
@@ -1181,10 +1193,11 @@ object GameLockoutCoordinator {
         )
 
     /** The widget shows whole minutes, so it is drawn again only when one of its numbers changes. */
-    private fun refreshWidgetOnChange(context: Context, shown: String) {
+    private suspend fun refreshWidgetOnChange(context: Context, shown: String) {
         if (shown == lastWidgetState) return
         lastWidgetState = shown
         com.omniguard.app.GuardWidgetProvider.requestUpdate(context)
+        runCatching { ChildStatusPublisher.onChange(context) }
     }
 
     private fun showMindfulPause(context: Context, packageName: String, timeLeft: LaunchPrompt?) {
@@ -1595,7 +1608,7 @@ object GameLockoutCoordinator {
                 scheduledLocked = scheduledLocked
             ) { ruleId ->
                 val rule = dao.getRule(ruleId)
-                LockPolicyEngine.computeCycleKey(nowUtc, rule?.zoneId ?: ZoneId.systemDefault().id, rule?.resetHour ?: 4)
+                LockPolicyEngine.computeCycleKey(nowUtc, rule?.zoneId ?: GuardZone.id(context), rule?.resetHour ?: 4)
             }
             if (decision.shouldRelock) {
                 if (DeviceOwnerEnforcer.isDeviceOwner(context)) {
@@ -1622,6 +1635,7 @@ object GameLockoutCoordinator {
         )
         return when (outcome) {
             is QrFamilyOutcome.CommandApplied -> outcome.message
+            is QrFamilyOutcome.Superseded -> outcome.message
             is QrFamilyOutcome.Rejected -> "Command rejected: ${outcome.reason}"
             else -> "This is not a parent command."
         }

@@ -4,6 +4,8 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.omnimonitor.app.core.notifications.NotificationTier
+import com.omnimonitor.app.core.notifications.OmniNotificationRouter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,25 +27,22 @@ class TimeRequestActionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                val tag = ChildPhone.of(intent.getStringExtra(EXTRA_SENDER).orEmpty()).tag
                 if (minutes > 0 && ParentCommandEngine.getRole(appCtx) == DeviceRole.ADULT_PARENT) {
-                    val b32 = ParentCommandEngine.getPairedSecretBase32(appCtx) ?: return@launch
-                    val secretBytes = TotpEngine.decodeBase32(b32)
-                    if (secretBytes.isEmpty()) return@launch
-                    val tok = ParentCommandEngine.signCommand(
-                        secretBytes = secretBytes,
-                        type = ParentCommandType.GRANT_PASS,
-                        ruleId = GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                        valueMinutes = minutes.coerceIn(1, 240),
-                        sequence = ParentCommandEngine.nextParentSequence(appCtx),
-                        issuedAtUtc = TrustedTimeClock.now().trustedUtcMs
-                    ).toTokenString()
-                    FamilyOutbox.enqueue(appCtx, tok)
-                    ParentCommandEngine.clearPendingChildRequest(appCtx)
+                    val sent = FamilyCommands.enqueue(
+                        appCtx, ParentCommandType.GRANT_PASS, minutes.coerceIn(1, 240), FamilyCommands.targetFor(appCtx, tag)
+                    )
+                    if (sent is SentCommand.Refused) {
+                        OmniNotificationRouter.post(
+                            context = appCtx, tier = NotificationTier.P1_ACTION_REQUIRED, dedupKey = "request_refused_$tag",
+                            title = "The time was not sent", body = "${ChildPhone.labelOf(tag)}: ${sent.reason}", targetRoute = "lockout"
+                        )
+                        return@launch
+                    }
                     runCatching { FamilyOutbox.pushToRelay(appCtx) }
                     com.omniguard.app.GuardSyncWorker.enqueueExpeditedFlush(appCtx)
-                } else {
-                    ParentCommandEngine.clearPendingChildRequest(appCtx)
                 }
+                ParentCommandEngine.clearPendingChildRequest(appCtx, tag)
             } finally {
                 pending.finish()
             }
@@ -52,6 +51,7 @@ class TimeRequestActionReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_APPROVE_TIME = "com.omnimonitor.app.ACTION_APPROVE_TIME_REQUEST"
+        const val EXTRA_SENDER = "extra_sender"
         const val EXTRA_MINUTES = "extra_minutes"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     }

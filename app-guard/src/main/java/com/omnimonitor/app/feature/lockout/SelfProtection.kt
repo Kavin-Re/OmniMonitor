@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
 import com.omnimonitor.app.core.database.AppDatabase
@@ -154,6 +155,17 @@ object OwnerWindow {
         state = null
     }
 
+    /** The one way to this app's own page in Android's settings. Without the window, the protection closes that page. */
+    fun openAppInfo(context: Context): Boolean {
+        open(endsOnLeave = true)
+        return runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+    }
+
     fun isOpen(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
         state?.let { nowElapsedMs - it.openedAtMs in 0 until TTL_MS } == true
 
@@ -209,6 +221,7 @@ object AccessibilityKeeper {
         isWorking: Boolean = UrlBarGamingWatcher.isWorking(context)
     ): Boolean {
         if (!SelfProtection.mustBlock(context) || !wasOn(context) || !canRestore(context)) return false
+        if (AdvancedProtection.blocksWatcher(context)) return false // Android would take it away again at once.
         val component = ComponentName(context, UrlBarGamingWatcherService::class.java)
         val resolver = context.contentResolver
         val listed = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()

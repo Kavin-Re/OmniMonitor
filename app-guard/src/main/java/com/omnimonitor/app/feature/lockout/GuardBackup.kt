@@ -110,7 +110,7 @@ object GuardBackup {
         // Without a PIN or code nobody could turn the protection off, so it waits for the new PIN.
         if (protect && !needsPin) SelfProtection.setEnabled(context, true)
         if (protect) steps += "Turn on device admin and the accessibility service if Guard still asks for them."
-        steps += "Allow what Guard Readiness lists. Android's permissions are not part of a backup."
+        steps += "Follow the Setup card in Guard. Android's permissions are not part of a backup."
         return RestoreNotice(restored, steps, needsPin, protect && needsPin)
     }
 
@@ -231,6 +231,7 @@ internal object GuardSettings {
         val sinkholeOn = flag(FIREWALL, "enabled") && flag(FIREWALL, "dns_mode")
         val vpnAllowed = runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
         prefs(context, NEEDS_A_STEP.first()).edit().putBoolean("enabled", sinkholeOn && vpnAllowed).commit()
+        GuardZone.forget(context)
         GameLockoutCoordinator.loadPersistedState(context)
         UrlBarGamingWatcher.loadShortsBlockingPref(context)
 

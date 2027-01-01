@@ -32,10 +32,17 @@ data class SignedParentCommand(
     val sequence: Long,
     val issuedAtUtc: Long,
     val expiresAtUtc: Long,
-    val signatureHex: String
+    val signatureHex: String,
+    /** The tag of the one phone this is for, [ALL_PHONES], or null in the first version, which has no target. */
+    val targetTag: String? = null
 ) {
     fun toTokenString(): String {
-        return "OMNI1|${type.name}|$ruleId|$valueMinutes|$sequence|$issuedAtUtc|$expiresAtUtc|$signatureHex"
+        val fields = "${type.name}|$ruleId|$valueMinutes|$sequence|$issuedAtUtc|$expiresAtUtc"
+        return if (targetTag == null) "OMNI1|$fields|$signatureHex" else "OMNI2|$fields|$targetTag|$signatureHex"
+    }
+
+    companion object {
+        const val ALL_PHONES = "*"
     }
 }
 
@@ -65,6 +72,19 @@ data class SignedChildStatus(
     }
 }
 
+/** What the child's phone shows right now. [code] and [untilUtc] name the reason, see [GuardStatusCode]. */
+data class SignedChildStatus2(
+    val senderId: String,
+    val usedMinutes: Int,
+    val allowedMinutes: Int,
+    val code: String,
+    val untilUtc: Long,
+    val issuedAtUtc: Long,
+    val signatureHex: String
+) {
+    fun toTokenString(): String = "OMNI_STAT2|$senderId|$usedMinutes|$allowedMinutes|$code|$untilUtc|$issuedAtUtc|$signatureHex"
+}
+
 data class SignedRestrictedApps(
     val pairId: String,
     val appsCsv: String,
@@ -85,6 +105,7 @@ object ParentCommandEngine {
     private const val PREFS = "omnimonitor_parent_child"
     private const val KEY_ALIAS = "omni_parent_pair_aes"
     private const val MAX_FUTURE_SKEW_MS = 60_000L
+    private const val WINDOW = 64L
     private const val REQUEST_LIFETIME_MS = 24 * 3_600_000L
     private val RULE_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,48}$")
 
@@ -167,24 +188,89 @@ object ParentCommandEngine {
         return next
     }
 
+    /** Each number of a command counts once, also when a newer one arrived first. Restarts do not forget it. */
+    fun isNewSequence(context: Context, sequence: Long): Boolean {
+        val highest = getLastAcceptedChildSequence(context)
+        return when {
+            sequence > highest -> true
+            highest - sequence >= WINDOW -> false
+            else -> acceptedWindow(context, highest) ushr (highest - sequence).toInt() and 1L == 0L
+        }
+    }
+
+    fun acceptSequence(context: Context, sequence: Long) {
+        val highest = getLastAcceptedChildSequence(context)
+        val window = acceptedWindow(context, highest)
+        val next = if (sequence > highest) {
+            val step = sequence - highest
+            (if (step >= WINDOW) 0L else window shl step.toInt()) or 1L
+        } else {
+            window or (1L shl (highest - sequence).toInt())
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong("child_last_seq", maxOf(highest, sequence)).putLong("child_seq_window", next).commit()
+    }
+
+    /** Bit 0 is the highest number. After an update from a version without it, every earlier number counts as used. */
+    private fun acceptedWindow(context: Context, highest: Long): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("child_seq_window", if (highest > 0L) -1L else 0L)
+
+    /** The newest command of each kind that reached this phone, so that a late one does not undo it. */
+    fun newestSequence(context: Context, type: ParentCommandType, ruleId: String): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("newest_${type.name}_$ruleId", 0L)
+
+    fun rememberNewest(context: Context, cmd: SignedParentCommand) {
+        if (cmd.sequence <= newestSequence(context, cmd.type, cmd.ruleId)) return
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong("newest_${cmd.type.name}_${cmd.ruleId}", cmd.sequence).commit()
+    }
+
+    /** True when the parent gave a newer command that decides about the same thing. Applying this one would undo it. */
+    fun isSuperseded(context: Context, cmd: SignedParentCommand): Boolean {
+        val decidedBy = when (cmd.type) {
+            ParentCommandType.SET_BUDGET, ParentCommandType.SET_HOLIDAY_GRACE -> listOf(cmd.type)
+            ParentCommandType.LOCK_NOW -> listOf(
+                ParentCommandType.LOCK_NOW, ParentCommandType.UNLOCK_ALL, ParentCommandType.SET_BUDGET, ParentCommandType.GRANT_PASS
+            )
+            ParentCommandType.UNLOCK_ALL -> listOf(ParentCommandType.LOCK_NOW, ParentCommandType.UNLOCK_ALL, ParentCommandType.SET_BUDGET)
+            ParentCommandType.GRANT_PASS -> listOf(ParentCommandType.LOCK_NOW)
+            ParentCommandType.START_GUEST_VISIT, ParentCommandType.END_GUEST_VISIT ->
+                listOf(ParentCommandType.START_GUEST_VISIT, ParentCommandType.END_GUEST_VISIT)
+            else -> emptyList()
+        }
+        return decidedBy.any { newestSequence(context, it, cmd.ruleId) > cmd.sequence }
+    }
+
+    fun isInWindow(context: Context, sequence: Long): Boolean = getLastAcceptedChildSequence(context) - sequence < WINDOW
+
+    /** True once the parent's app has shown that it reads the second version of reports. */
+    fun isParentCurrent(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("parent_is_current", false)
+
+    fun setParentCurrent(context: Context) {
+        if (!isParentCurrent(context)) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("parent_is_current", true).apply()
+        }
+    }
+
+    /** A new pairing counts its commands from the start. */
+    fun startNewPairing(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val edit = prefs.edit().putLong("child_last_seq", 0L).remove("child_seq_window").remove("child_applied_seqs").remove("parent_is_current")
+        prefs.all.keys.filter { it.startsWith("newest_") }.forEach(edit::remove)
+        edit.commit()
+    }
+
     fun getLastAcceptedChildSequence(context: Context): Long {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("child_last_seq", 0L)
     }
 
-    fun setLastAcceptedChildSequence(context: Context, seq: Long) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("child_last_seq", seq).apply()
-    }
-
-    /** Tells a repeated command from one that was overtaken by a newer one and never applied. */
+    /** Tells a repeated command from one that this phone refused. */
     fun wasApplied(context: Context, sequence: Long): Boolean = sequence in appliedSequences(context)
 
     fun rememberApplied(context: Context, sequence: Long) {
         val recent = (appliedSequences(context) + sequence).takeLast(100)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("child_applied_seqs", recent.joinToString(",")).apply()
-    }
-
-    fun forgetApplied(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("child_applied_seqs").apply()
     }
 
     private fun appliedSequences(context: Context): List<Long> =
@@ -272,27 +358,40 @@ object ParentCommandEngine {
         valueMinutes: Int,
         sequence: Long,
         issuedAtUtc: Long,
-        ttlMs: Long = defaultLifetimeMs(type)
+        ttlMs: Long = defaultLifetimeMs(type),
+        targetTag: String? = null
     ): SignedParentCommand {
         val safeRuleId = sanitizeRuleId(ruleId)
         val maxMin = if (type == ParentCommandType.START_GUEST_VISIT) 43_200 else 1440
         val safeMinutes = valueMinutes.coerceIn(0, maxMin)
         val expiresAtUtc = issuedAtUtc + ttlMs
-        val payload = "${type.name}|$safeRuleId|$safeMinutes|$sequence|$issuedAtUtc|$expiresAtUtc"
+        val payload = commandPayload("${type.name}|$safeRuleId|$safeMinutes|$sequence|$issuedAtUtc|$expiresAtUtc", targetTag)
         val sig = hmacSha256Hex(secretBytes, payload)
-        return SignedParentCommand(type, safeRuleId, safeMinutes, sequence, issuedAtUtc, expiresAtUtc, sig)
+        return SignedParentCommand(type, safeRuleId, safeMinutes, sequence, issuedAtUtc, expiresAtUtc, sig, targetTag)
     }
 
+    private fun commandPayload(fields: String, targetTag: String?) = if (targetTag == null) fields else "OMNI2|$fields|$targetTag"
+
+    fun isCommand(token: String): Boolean = token.startsWith("OMNI1|") || token.startsWith("OMNI2|")
+
+    /** For a command that names another phone. It is not an answer to the parent, so nothing is sent back. */
+    const val OTHER_PHONE = "FOR_ANOTHER_PHONE"
+
+    /** [lastAcceptedSequence] may be [Long.MIN_VALUE] when the caller checks the number with [isNewSequence]. */
     fun verifyToken(
         secretBytes: ByteArray,
         token: String,
         nowUtcMs: Long,
-        lastAcceptedSequence: Long
+        lastAcceptedSequence: Long,
+        ownTag: String = ""
     ): CommandVerifyResult {
-        val parts = token.trim().split("|")
-        if (parts.size != 8 || parts[0] != "OMNI1") {
+        val all = token.trim().split("|")
+        val hasTarget = all.size == 9 && all[0] == "OMNI2"
+        if (!hasTarget && (all.size != 8 || all[0] != "OMNI1")) {
             return CommandVerifyResult.Rejected("INVALID_TOKEN_FORMAT")
         }
+        val targetTag = if (hasTarget) all[7] else null
+        val parts = if (hasTarget) all.take(7) + all[8] else all
         val type = runCatching { ParentCommandType.valueOf(parts[1]) }.getOrNull()
             ?: return CommandVerifyResult.Rejected("UNKNOWN_COMMAND_TYPE")
         val ruleId = parts[2]
@@ -316,10 +415,13 @@ object ParentCommandEngine {
             return CommandVerifyResult.Rejected("INVALID_EXPIRY_WINDOW")
         }
 
-        val payload = "${type.name}|$ruleId|$valueMinutes|$seq|$issued|$expires"
+        val payload = commandPayload("${type.name}|$ruleId|$valueMinutes|$seq|$issued|$expires", targetTag)
         val expectedSig = hmacSha256Hex(secretBytes, payload)
         if (!MessageDigest.isEqual(expectedSig.toByteArray(), sigHex.toByteArray())) {
             return CommandVerifyResult.Rejected("INVALID_SIGNATURE")
+        }
+        if (targetTag != null && targetTag != SignedParentCommand.ALL_PHONES && targetTag != ownTag) {
+            return CommandVerifyResult.Rejected(OTHER_PHONE)
         }
         if (nowUtcMs > expires) {
             return CommandVerifyResult.Rejected("TOKEN_EXPIRED")
@@ -328,7 +430,7 @@ object ParentCommandEngine {
             return CommandVerifyResult.Rejected("REPLAY_REJECTED")
         }
         return CommandVerifyResult.Valid(
-            SignedParentCommand(type, ruleId, valueMinutes, seq, issued, expires, sigHex)
+            SignedParentCommand(type, ruleId, valueMinutes, seq, issued, expires, sigHex, targetTag)
         )
     }
 
@@ -342,7 +444,7 @@ object ParentCommandEngine {
         val secretBytes = TotpEngine.decodeBase32(secretB32)
         if (secretBytes.isEmpty()) return null
         val seq = nextParentSequence(context)
-        return signChildRequest(secretBytes, getPairId(context), minutes, reason, seq, nowUtcMs).toTokenString()
+        return signChildRequest(secretBytes, ChildPhone.ownSenderId(context), minutes, reason, seq, nowUtcMs).toTokenString()
     }
 
     fun signProtectionGap(secretBytes: ByteArray, pairId: String, gap: ProtectionGap): String {
@@ -360,11 +462,12 @@ object ParentCommandEngine {
         return ProtectionGap(parts[1].toLongOrNull() ?: return null, parts[2].toLongOrNull() ?: return null, webFilterOnly)
     }
 
-    /** False when this gap, or a later one, was reported before. */
-    fun acceptProtectionGap(context: Context, gap: ProtectionGap): Boolean {
+    /** False when this gap, or a later one of the same phone, was reported before. */
+    fun acceptProtectionGap(context: Context, gap: ProtectionGap, tag: String = ""): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (gap.toUtc <= prefs.getLong("last_gap_utc", 0L)) return false
-        prefs.edit().putLong("last_gap_utc", gap.toUtc).apply()
+        val key = if (tag.isEmpty()) "last_gap_utc" else "last_gap_utc:$tag"
+        if (gap.toUtc <= prefs.getLong(key, 0L)) return false
+        prefs.edit().putLong(key, gap.toUtc).apply()
         return true
     }
 
@@ -441,6 +544,26 @@ object ParentCommandEngine {
         return SignedChildStatus(pairId, used, budget, locked, issued, sigHex)
     }
 
+    fun signChildStatus2(
+        secretBytes: ByteArray, senderId: String, usedMinutes: Int, allowedMinutes: Int, code: String, untilUtc: Long, issuedAtUtc: Long
+    ): SignedChildStatus2 {
+        val sender = sanitizeRuleId(senderId)
+        val sig = hmacSha256Hex(secretBytes, "STAT2|$sender|$usedMinutes|$allowedMinutes|$code|$untilUtc|$issuedAtUtc")
+        return SignedChildStatus2(sender, usedMinutes, allowedMinutes, code, untilUtc, issuedAtUtc, sig)
+    }
+
+    fun verifyChildStatus2(secretBytes: ByteArray, token: String, nowUtcMs: Long): SignedChildStatus2? {
+        val parts = token.trim().split("|")
+        if (parts.size != 8 || parts[0] != "OMNI_STAT2") return null
+        val used = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+        val allowed = parts[3].toIntOrNull()?.takeIf { it in 0..2880 } ?: return null
+        val until = parts[5].toLongOrNull() ?: return null
+        val issued = parts[6].toLongOrNull()?.takeIf { it <= nowUtcMs + MAX_FUTURE_SKEW_MS } ?: return null
+        val expected = hmacSha256Hex(secretBytes, "STAT2|${parts.subList(1, 7).joinToString("|")}")
+        if (!MessageDigest.isEqual(expected.toByteArray(), parts[7].toByteArray())) return null
+        return SignedChildStatus2(parts[1], used, allowed, parts[4], until, issued, parts[7])
+    }
+
     fun signRestrictedApps(
         secretBytes: ByteArray,
         pairId: String,
@@ -481,63 +604,37 @@ object ParentCommandEngine {
     fun getPairedSecretForPeer(context: Context, peerId: String): String? =
         if (peerId.isBlank()) getPairedSecretBase32(context) else getPeerSecretBase32(context, ChildPhone.of(peerId).pairId)
 
+    /** One open request for each phone, so that a second child does not replace the first one's. */
     fun savePendingChildRequest(context: Context, req: SignedChildRequest) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("pending_req_pair_id", req.pairId)
-            .putInt("pending_req_minutes", req.requestedMinutes)
-            .putString("pending_req_reason", req.reason)
-            .putLong("pending_req_seq", req.sequence)
-            .putLong("pending_req_issued", req.issuedAtUtc)
-            .putString("pending_req_sig", req.signatureHex)
-            .apply()
+            .putString(PENDING_PREFIX + ChildPhone.of(req.pairId).tag, req.toTokenString()).apply()
     }
 
-    fun getPendingChildRequest(context: Context): SignedChildRequest? {
+    /** Oldest first. */
+    fun getPendingChildRequests(context: Context, nowUtcMs: Long = System.currentTimeMillis()): List<SignedChildRequest> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val mins = prefs.getInt("pending_req_minutes", 0)
-        if (mins <= 0) return null
-        val issued = prefs.getLong("pending_req_issued", 0L)
-        if (System.currentTimeMillis() - issued > 2 * 3_600_000L) {
-            clearPendingChildRequest(context)
-            return null
-        }
-        return SignedChildRequest(
-            pairId = prefs.getString("pending_req_pair_id", "") ?: "",
-            requestedMinutes = mins,
-            reason = prefs.getString("pending_req_reason", "Extra time") ?: "Extra time",
-            sequence = prefs.getLong("pending_req_seq", 0L),
-            issuedAtUtc = issued,
-            signatureHex = prefs.getString("pending_req_sig", "") ?: ""
-        )
+        return prefs.all.filterKeys { it.startsWith(PENDING_PREFIX) }.mapNotNull { (key, token) ->
+            // It was verified before it was saved.
+            val p = (token as? String)?.split('|')?.takeIf { it.size == 7 }
+            val request = p?.let {
+                SignedChildRequest(
+                    it[1], it[2].toIntOrNull() ?: return@let null, it[3], it[4].toLongOrNull() ?: return@let null,
+                    it[5].toLongOrNull() ?: return@let null, it[6]
+                )
+            }
+            if (request == null || nowUtcMs - request.issuedAtUtc > PENDING_LIFETIME_MS) {
+                prefs.edit().remove(key).apply()
+                null
+            } else request
+        }.sortedBy { it.issuedAtUtc }
     }
 
-    fun clearPendingChildRequest(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove("pending_req_pair_id")
-            .remove("pending_req_minutes")
-            .remove("pending_req_reason")
-            .remove("pending_req_seq")
-            .remove("pending_req_issued")
-            .remove("pending_req_sig")
-            .apply()
+    fun clearPendingChildRequest(context: Context, tag: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(PENDING_PREFIX + tag).apply()
     }
 
-    fun grantExtraTimeFromPrimary(context: Context, minutes: Int): String? {
-        val b32 = getPairedSecretBase32(context) ?: return null
-        val secretBytes = TotpEngine.decodeBase32(b32)
-        if (secretBytes.isEmpty()) return null
-        val tok = signCommand(
-            secretBytes = secretBytes,
-            type = ParentCommandType.GRANT_PASS,
-            ruleId = GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-            valueMinutes = minutes.coerceIn(1, 240),
-            sequence = nextParentSequence(context),
-            issuedAtUtc = TrustedTimeClock.now().trustedUtcMs
-        ).toTokenString()
-        FamilyOutbox.send(context, tok)
-        clearPendingChildRequest(context)
-        return tok
-    }
+    private const val PENDING_PREFIX = "request:"
+    private const val PENDING_LIFETIME_MS = 2 * 3_600_000L
 
     data class LocalPinCheckResult(
         val authorized: Boolean,

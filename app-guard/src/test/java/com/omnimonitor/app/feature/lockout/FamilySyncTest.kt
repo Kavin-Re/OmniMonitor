@@ -98,14 +98,14 @@ class FamilySyncTest {
     }
 
     @Test
-    fun receiverConfirmsRepeatsAndRefusesOvertakenCommands() {
-        receive(command(5))
-        receive(command(5))
+    fun receiverConfirmsRepeatsAndRefusesNumbersFromLongAgo() {
+        receive(command(70))
+        receive(command(70))
         receive(command(4))
         val receipt = frame().single()
         assertTrue(receipt.startsWith(FamilyOutbox.ACK_PREFIX))
-        val results = receipt.removePrefix(FamilyOutbox.ACK_PREFIX).split(',').toSet()
-        assertEquals(setOf(FamilyOutbox.tokenId(command(5)) + ":A", FamilyOutbox.tokenId(command(4)) + ":R"), results)
+        val results = receipt.removePrefix(FamilyOutbox.ACK_PREFIX).split(',').filterNot { it.startsWith("from=") }.toSet()
+        assertEquals(setOf(FamilyOutbox.tokenId(command(70)) + ":A", FamilyOutbox.tokenId(command(4)) + ":R"), results)
         assertTrue(frame().isEmpty())
     }
 
@@ -124,7 +124,7 @@ class FamilySyncTest {
             secret, ParentCommandEngine.getPairId(context), 20, "Homework done", 3L, now
         ).toTokenString()
         assertTrue(receive(request)!!.contains("+20m"))
-        assertEquals(20, ParentCommandEngine.getPendingChildRequest(context)!!.requestedMinutes)
+        assertEquals(20, ParentCommandEngine.getPendingChildRequests(context, now).single().requestedMinutes)
     }
 
     @Test
@@ -132,7 +132,7 @@ class FamilySyncTest {
         val before = ParentCommandEngine.getPairedSecretBase32(context)
         receive("otpauth://totp/Omni?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP")
         assertEquals(before, ParentCommandEngine.getPairedSecretBase32(context))
-        assertTrue(frame().single().endsWith(":R"))
+        assertTrue(frame().single().contains(":R,"))
     }
 
     @Test

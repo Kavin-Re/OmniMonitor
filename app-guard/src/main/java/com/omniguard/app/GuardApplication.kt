@@ -23,11 +23,12 @@ class GuardApplication : Application() {
                 putExtra("navigate_to", targetRoute)
             }
         }
-        OmniNotificationRouter.timeRequestActionProvider = OmniNotificationRouter.TimeRequestActionProvider { ctx, minutes, notifId, reqCode ->
+        OmniNotificationRouter.timeRequestActionProvider = OmniNotificationRouter.TimeRequestActionProvider { ctx, minutes, notifId, reqCode, peerId ->
             val intent = Intent(ctx, TimeRequestActionReceiver::class.java).apply {
                 action = TimeRequestActionReceiver.ACTION_APPROVE_TIME
                 putExtra(TimeRequestActionReceiver.EXTRA_MINUTES, minutes)
                 putExtra(TimeRequestActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                putExtra(TimeRequestActionReceiver.EXTRA_SENDER, peerId)
             }
             PendingIntent.getBroadcast(
                 ctx,

@@ -84,7 +84,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val READINESS_CHECKS = 5
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -137,7 +136,6 @@ fun LockoutRoute(
     } else {
         listOf("Overview", "Games", "Rules", "Guard", "Family")
     }
-    var readinessExpanded by remember { mutableStateOf(false) }
     var deviceRole by remember { mutableStateOf(ParentCommandEngine.getRole(context)) }
     var pairedSecretInput by remember { mutableStateOf(ParentCommandEngine.getPairedSecretBase32(context).orEmpty()) }
     var commandTokenInput by remember { mutableStateOf("") }
@@ -174,15 +172,22 @@ fun LockoutRoute(
     var showAdbSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var autoSetChildAfterScan by remember { mutableStateOf(false) }
-    var scannedChildRequest by remember { mutableStateOf<SignedChildRequest?>(null) }
+    var pendingRequests by remember { mutableStateOf(ParentCommandEngine.getPendingChildRequests(context)) }
+    var familyChildren by remember { mutableStateOf(FamilyCommands.children(context)) }
+    /** The phone the command buttons are for. Null means all of them. */
+    var commandTarget by remember { mutableStateOf<String?>(null) }
     var access by remember(usageAccessGranted) { mutableStateOf(LiveAccess.read(context)) }
     val liveA11yEnabled = access.watcher
     val liveUsageGranted = access.usage
     val ignoringBatteryOpt = access.unrestrictedBattery
     val canDrawOverlays = access.overlay
     val isOwner = access.deviceOwner
-    var attemptedA11yEnable by remember { mutableStateOf(false) }
-    var showA11yPrePrompt by remember { mutableStateOf(false) }
+    // Read again with each permission, when the guard starts or stops, and when the filter does.
+    var setupPlan by remember(access, liveServiceRunning, firewall) {
+        mutableStateOf(SetupPlan.load(context, access, liveServiceRunning))
+    }
+    var testingLock by remember { mutableStateOf(false) }
+    var lockTestProblem by remember { mutableStateOf<String?>(null) }
     var useShuffledKeypad by remember { mutableStateOf(false) }
     var shuffledDigits by remember { mutableStateOf((0..9).shuffled()) }
     val isFocusFirstMode = remember {
@@ -197,6 +202,8 @@ fun LockoutRoute(
     var guardStatus by remember { mutableStateOf<GuardStatus?>(null) }
     var childSharesFingerprint by remember { mutableStateOf(ParentModeManager.isChildSharesFingerprint(context)) }
     var widgetFeedback by remember { mutableStateOf<String?>(null) }
+    var zoneQuestion by remember { mutableStateOf(GuardZone.question(context)) }
+    var zonePlanned by remember { mutableStateOf(GuardZone.planned(context)) }
     var showTechDiagnostics by remember { mutableStateOf(!isFocusFirstMode) }
 
     /** Some makers leave out a settings page. The main page always exists. */
@@ -233,6 +240,49 @@ fun LockoutRoute(
         }
     }
 
+    val adminRequest = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        OwnerSession.onPickerResult()
+        access = LiveAccess.read(context)
+    }
+
+    /** Opens what the next step of the setup needs. Coming back from there reads everything again. */
+    fun runSetupStep(step: SetupStep) {
+        SetupProgress.markTried(context, step)
+        val own = Uri.parse("package:${context.packageName}")
+        when (step) {
+            SetupStep.RESTRICTED -> gate.require("Allow restricted settings") {
+                SetupProgress.onRestrictedPageOpened(context)
+                if (!OwnerWindow.openAppInfo(context)) statusMessage = "Open OmniGuard's App Info in Settings."
+            }
+            SetupStep.USAGE -> openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            SetupStep.WATCHER -> openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            SetupStep.OVERLAY ->
+                openSettings(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            SetupStep.BATTERY -> openSettings(BatteryRequest.intent(context))
+            SetupStep.MAKER -> gate.require("Open the battery settings") {
+                OwnerWindow.open(endsOnLeave = true)
+                OemCompatibilityRegistry.openOemAutostartOrBatterySettings(context)
+            }
+            SetupStep.SERVICE -> GameLockoutCoordinator.startEnforcementService(context)
+            SetupStep.NOTIFICATIONS -> allowNotifications()
+            SetupStep.WEB_FILTER -> fixWebFilter()
+            SetupStep.DEVICE_ADMIN -> {
+                OwnerSession.keepThroughPicker()
+                runCatching { adminRequest.launch(SelfProtection.requestAdminIntent(context)) }
+                    .onFailure { OwnerSession.onPickerResult() }
+            }
+            SetupStep.PROOF -> scope.launch {
+                testingLock = true
+                try {
+                    lockTestProblem = LockSelfTest.run(context.applicationContext).takeIf { !it.passed }?.message
+                } finally {
+                    testingLock = false
+                }
+                setupPlan = SetupPlan.load(context, access, liveServiceRunning)
+            }
+        }
+    }
+
     fun pinWidget() {
         widgetFeedback = if (GuardWidgetProvider.requestPin(context)) {
             "Confirm in the window of your home screen."
@@ -251,6 +301,7 @@ fun LockoutRoute(
     suspend fun refreshState() {
         val accessNow = LiveAccess.read(context)
         access = accessNow
+        setupPlan = SetupPlan.load(context, accessNow, GuardMonitorService.isRunning.value)
         withContext(Dispatchers.IO) {
             val defaultRule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
             discoveredGames = GameLockoutCoordinator.discoverInstalledGames(context, defaultRule.ruleId)
@@ -265,6 +316,11 @@ fun LockoutRoute(
                 pausedToday = it.lockNow
             }
             guardStatus = GuardStatusResolver.load(context).first
+            zoneQuestion = GuardZone.question(context)
+            pendingRequests = ParentCommandEngine.getPendingChildRequests(context)
+            familyChildren = FamilyCommands.children(context)
+            if (familyChildren.none { it.tag == commandTarget }) commandTarget = null
+            zonePlanned = GuardZone.planned(context)
             parentModeOn = ParentModeManager.isActive(context)
             childSharesFingerprint = ParentModeManager.isChildSharesFingerprint(context)
             GuardWidgetProvider.requestUpdate(context)
@@ -279,6 +335,20 @@ fun LockoutRoute(
             )
         }
     }
+
+    // Call only from inside gate.require.
+    fun sendCommand(type: ParentCommandType, minutes: Int, done: String, tag: String? = commandTarget, ttlMs: Long? = null): Boolean =
+        when (val sent = FamilyCommands.send(context, type, minutes, tag, ttlMs)) {
+            is SentCommand.Queued -> {
+                generatedCommandToken = sent.token
+                statusMessage = done
+                true
+            }
+            is SentCommand.Refused -> {
+                statusMessage = sent.reason
+                false
+            }
+        }
 
     LaunchedEffect(Unit) { refreshState() }
 
@@ -313,7 +383,8 @@ fun LockoutRoute(
         if (enable) GameLockoutCoordinator.startEnforcementService(context)
         statusMessage = when {
             !enable -> "Game guard paused."
-            weekends -> "Weekend-Only Pool is on: ${WeekendPool.SUMMARY}."
+            weekends && LiveAccess.read(context).usage -> "Weekend-Only Pool is on: ${WeekendPool.SUMMARY}."
+            !LiveAccess.read(context).usage -> "The limit is saved, but nothing is counted until Usage Access is allowed."
             else -> "Active: ${minutes}m/day limit."
         }
         refreshState()
@@ -362,28 +433,6 @@ fun LockoutRoute(
 
     OwnerGateDialog(gate)
 
-    if (showA11yPrePrompt) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showA11yPrePrompt = false },
-            title = { Text("Enable Browser & App Watcher") },
-            text = {
-                Text("If Android 13–16 says 'Restricted setting', tap OK and come back here — we'll show the 1-tap App Info button to allow it.")
-            },
-            confirmButton = {
-                Button(onClick = {
-                    showA11yPrePrompt = false
-                    attemptedA11yEnable = true
-                    runCatching {
-                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                }) { Text("Open Accessibility") }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { showA11yPrePrompt = false }) { Text("Cancel") }
-            }
-        )
-    }
-
     if (showQrScanner) {
         QrScannerDialog(
             title = "Scan Family / TOTP QR",
@@ -415,8 +464,11 @@ fun LockoutRoute(
                         is QrFamilyOutcome.CommandApplied -> {
                             statusMessage = outcome.message
                         }
+                        is QrFamilyOutcome.Superseded -> {
+                            statusMessage = outcome.message
+                        }
                         is QrFamilyOutcome.ChildRequestReceived -> {
-                            scannedChildRequest = outcome.request
+                            ParentCommandEngine.savePendingChildRequest(context, outcome.request)
                             statusMessage = "Time request: +${outcome.request.requestedMinutes}m (${outcome.request.reason}). Choose Approve, +5m, or Talk Later below."
                         }
                         is QrFamilyOutcome.Rejected -> {
@@ -550,62 +602,48 @@ fun LockoutRoute(
             }
         }
 
-        val guardActive = ParentCommandEngine.hasLocalParentPin(context) || (mainRule?.enabled == true)
-        if (guardActive && (!liveUsageGranted || !liveA11yEnabled)) {
+        if (zoneQuestion != null || zonePlanned != null) {
             item {
-                GroupedSection(title = "Permission Check") {
-                    Text(
-                        text = if (!liveUsageGranted && !liveA11yEnabled) {
-                            "Usage Access and Browser/App Watcher are off. Focus Guard needs them to count time and catch browser YouTube."
-                        } else if (!liveUsageGranted) {
-                            "Usage Access was turned off — re-enable it so Focus Guard can track daily time."
-                        } else if (UrlBarGamingWatcher.isServiceEnabled(context)) {
-                            "Browser/App Watcher is switched on, but this phone stopped it. In Accessibility settings, turn it off and on again."
-                        } else if (attemptedA11yEnable) {
-                            "Android 13–16 Restricted Settings guide: 1. Open App Info → 2. Tap ⋮ (top-right) → 3. Tap Allow restricted settings, then tap Enable Watcher."
-                        } else {
-                            "Browser/App Watcher is off — enable it to catch browser YouTube & settings tampering."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (!liveUsageGranted) {
-                            Button(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                GroupedSection(title = "Time zone of the limits") {
+                    val asked = zoneQuestion
+                    if (asked == null) {
+                        Text("Limits change to $zonePlanned at the next daily reset.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text(
+                            "You are in a new time zone. Use ${GuardZone.name(asked)} for limits? It starts with the next daily reset.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                gate.require("Change the time zone of the limits") {
+                                    scope.launch {
+                                        GuardZone.use(context, asked, TrustedTimeClock.now(context = context).trustedUtcMs)
+                                        refreshState()
                                     }
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Usage Access") }
-                        }
-                        if (!liveA11yEnabled) {
-                            if (attemptedA11yEnable) {
-                                OutlinedButton(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(
-                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                    android.net.Uri.parse("package:${context.packageName}")
-                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("App Info") }
-                            }
-                            Button(
-                                onClick = { showA11yPrePrompt = true },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Enable Watcher") }
+                                }
+                            }) { Text("Use It") }
+                            OutlinedButton(onClick = {
+                                gate.require("Keep the time zone of the limits") {
+                                    GuardZone.keep(context, asked)
+                                    zoneQuestion = null
+                                }
+                            }) { Text("Keep ${GuardZone.id(context)}") }
                         }
                     }
                 }
+            }
+        }
+
+        if (setupPlan.isVisible) {
+            item {
+                SetupPlanCard(
+                    plan = setupPlan, busy = testingLock, problem = lockTestProblem,
+                    onStep = ::runSetupStep,
+                    onDone = { step ->
+                        if (step == SetupStep.MAKER) SetupProgress.setMakerDone(context) else SetupProgress.setProofDone(context)
+                        setupPlan = SetupPlan.load(context, access, liveServiceRunning)
+                    }
+                )
             }
         }
 
@@ -620,129 +658,18 @@ fun LockoutRoute(
                         style = MaterialTheme.typography.bodySmall
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { OemCompatibilityRegistry.openOemAutostartOrBatterySettings(context) }) { Text("Open settings") }
+                        Button(onClick = {
+                            gate.require("Open the battery settings") {
+                                OwnerWindow.open(endsOnLeave = true)
+                                OemCompatibilityRegistry.openOemAutostartOrBatterySettings(context)
+                            }
+                        }) { Text("Open settings") }
                         TextButton(onClick = {
                             gate.require("Clear this warning") {
                                 ProtectionHeartbeat.dismissGap(context)
                                 openGap = null
                             }
                         }) { Text("Done") }
-                    }
-                }
-            }
-        }
-
-        // Only where the owner turned the filter on.
-        val webFilterOff = WebFilterWatch.isWanted(firewall) && !WebFilterWatch.isWorking(firewall)
-        val readinessChecks = if (WebFilterWatch.isWanted(firewall)) READINESS_CHECKS + 1 else READINESS_CHECKS
-        val pendingChecks = listOf(
-            !liveUsageGranted, !liveServiceRunning, !ignoringBatteryOpt, !canDrawOverlays, !access.notifications, webFilterOff
-        ).count { it }
-        if (pendingChecks > 0) {
-            item {
-                GroupedSection {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { readinessExpanded = !readinessExpanded },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Guard Readiness (${readinessChecks - pendingChecks}/$readinessChecks)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (readinessExpanded) "Tap to collapse setup checks" else "1-tap Fix Next, or tap to review all checks",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(onClick = {
-                                when {
-                                    !liveUsageGranted -> openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    !canDrawOverlays -> openSettings(
-                                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                    !ignoringBatteryOpt -> openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    !liveServiceRunning -> {
-                                        GameLockoutCoordinator.startEnforcementService(context)
-                                        statusMessage = "Live guard started."
-                                    }
-                                    webFilterOff -> fixWebFilter()
-                                    else -> allowNotifications()
-                                }
-                            }) { Text("Fix Next") }
-                            StatusPill(text = "$pendingChecks Pending", tone = StatusTone.WARNING)
-                        }
-                    }
-                    if (readinessExpanded) {
-                        Column(
-                            modifier = Modifier.animateContentSize(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                "For Android 14/15 sideloaded installs: App Info -> ⋮ -> Allow restricted settings to enable Accessibility.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            WebGameBlocking.inAppPagesNote(firewall)?.let { note ->
-                                Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (!liveUsageGranted) {
-                                    OutlinedButton(onClick = {
-                                        openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    }) { Text("Usage Access") }
-                                }
-                                if (!canDrawOverlays) {
-                                    Button(onClick = {
-                                        openSettings(
-                                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        )
-                                    }) { Text("Allow Overlay") }
-                                }
-                                if (!liveServiceRunning) {
-                                    Button(onClick = {
-                                        GameLockoutCoordinator.startEnforcementService(context)
-                                        statusMessage = "Live guard started."
-                                    }) { Text("Start Guard") }
-                                }
-                            }
-                            if (webFilterOff) {
-                                OutlinedButton(onClick = { fixWebFilter() }) {
-                                    Text(if (firewall.bypassedByPrivateDns) "Open Network Settings" else "Turn On Web Filter")
-                                }
-                            }
-                            if (!access.notifications) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "Notifications are off, so time warnings, the live timer and the daily wrap-up stay hidden.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(onClick = { allowNotifications() }) { Text("Allow Notifications") }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = {
-                                    val appInfo = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    openSettings(appInfo)
-                                }) { Text("App Info") }
-                                if (!ignoringBatteryOpt) {
-                                    OutlinedButton(onClick = {
-                                        openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    }) { Text("Unrestricted Battery") }
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -992,18 +919,7 @@ fun LockoutRoute(
                                         }
                                         holidayGraceOn = enabled
                                         if (deviceRole == DeviceRole.ADULT_PARENT) {
-                                            val b32 = ParentCommandEngine.getPairedSecretBase32(context)
-                                            if (!b32.isNullOrBlank()) {
-                                                val tok = ParentCommandEngine.signCommand(
-                                                    TotpEngine.decodeBase32(b32),
-                                                    ParentCommandType.SET_HOLIDAY_GRACE,
-                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                    mins,
-                                                    ParentCommandEngine.nextParentSequence(context),
-                                                    TrustedTimeClock.now().trustedUtcMs
-                                                ).toTokenString()
-                                                FamilyOutbox.send(context, tok)
-                                            }
+                                            FamilyCommands.send(context, ParentCommandType.SET_HOLIDAY_GRACE, mins, tag = null)
                                         }
                                         statusMessage = if (enabled) "Holiday Grace (+30m a day) enabled for ${GrantsLedger.HOLIDAY_GRACE_DAYS} days." else "Holiday Grace turned off."
                                     }
@@ -1761,7 +1677,7 @@ fun LockoutRoute(
                                 }
                             }
                             if (healthStatus != null && healthStatus!!.protectionDegraded) {
-                                Text("Protection is not complete. Guard Readiness shows what is missing.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                Text("Protection is not complete. The Setup card shows what is missing.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                             }
                             if (isFocusFirstMode) {
                                 OutlinedButton(
@@ -1906,55 +1822,31 @@ fun LockoutRoute(
                 if (deviceRole == DeviceRole.ADULT_PARENT) {
                     item {
                         GroupedSection(title = "Primary Phone Console") {
-                                if (scannedChildRequest != null) {
-                                    StatusPill(
-                                        text = "Time request: +${scannedChildRequest!!.requestedMinutes}m — ${scannedChildRequest!!.reason}",
-                                        tone = StatusTone.INFO
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pendingRequests.forEach { request ->
+                                    val tag = ChildPhone.of(request.pairId).tag
+                                    fun answer(minutes: Int, done: String) {
+                                        val sent = minutes == 0 || sendCommand(
+                                            ParentCommandType.GRANT_PASS, minutes, done, tag = FamilyCommands.targetFor(context, tag)
+                                        )
+                                        if (minutes == 0) statusMessage = done
+                                        if (sent) {
+                                            ParentCommandEngine.clearPendingChildRequest(context, tag)
+                                            pendingRequests = ParentCommandEngine.getPendingChildRequests(context)
+                                        }
+                                    }
+                                    val who = if (familyChildren.size > 1) ChildPhone.labelOf(tag) else "Time request"
+                                    StatusPill(text = "$who: +${request.requestedMinutes}m — ${request.reason}", tone = StatusTone.INFO)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = {
                                             gate.require("Approve the time request") {
-                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
-                                                val mins = scannedChildRequest!!.requestedMinutes
-                                                val tok = ParentCommandEngine.signCommand(
-                                                    TotpEngine.decodeBase32(b),
-                                                    ParentCommandType.GRANT_PASS,
-                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                    mins,
-                                                    ParentCommandEngine.nextParentSequence(context),
-                                                    TrustedTimeClock.now().trustedUtcMs
-                                                ).toTokenString()
-                                                generatedCommandToken = tok
-                                                FamilyOutbox.send(context, tok)
-                                                ParentCommandEngine.clearPendingChildRequest(context)
-                                                scannedChildRequest = null
-                                                statusMessage = "Approved +${mins}m (queued for sync, QR ready)."
+                                                answer(request.requestedMinutes, "Approved +${request.requestedMinutes}m (queued for sync, QR ready).")
                                             }
-                                        }) { Text("Approve +${scannedChildRequest!!.requestedMinutes}m") }
+                                        }) { Text("Approve +${request.requestedMinutes}m") }
                                         OutlinedButton(onClick = {
-                                            gate.require("Offer 5 minutes") {
-                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
-                                                val tok = ParentCommandEngine.signCommand(
-                                                    TotpEngine.decodeBase32(b),
-                                                    ParentCommandType.GRANT_PASS,
-                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                    5,
-                                                    ParentCommandEngine.nextParentSequence(context),
-                                                    TrustedTimeClock.now().trustedUtcMs
-                                                ).toTokenString()
-                                                generatedCommandToken = tok
-                                                FamilyOutbox.send(context, tok)
-                                                ParentCommandEngine.clearPendingChildRequest(context)
-                                                scannedChildRequest = null
-                                                statusMessage = "Counter-offered +5m wrap-up pass (queued for sync, QR ready)."
-                                            }
+                                            gate.require("Offer 5 minutes") { answer(5, "Counter-offered +5m wrap-up pass (queued for sync, QR ready).") }
                                         }) { Text("Counter +5m") }
                                         OutlinedButton(onClick = {
-                                            gate.require("Answer the time request later") {
-                                                ParentCommandEngine.clearPendingChildRequest(context)
-                                                scannedChildRequest = null
-                                                statusMessage = "Deferred request — talk later."
-                                            }
+                                            gate.require("Answer the time request later") { answer(0, "Deferred request — talk later.") }
                                         }) { Text("Later") }
                                     }
                                 }
@@ -1987,24 +1879,16 @@ fun LockoutRoute(
                                 } else {
                                     Text("Save a shared pairing secret above first.", style = MaterialTheme.typography.bodySmall)
                                 }
+                                ChildPicker(familyChildren, commandTarget) { commandTarget = it }
                                 Text("Grant Extra Time (1 tap, sync + QR):", fontWeight = FontWeight.Medium)
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf(5, 15, 30, 60).forEach { mins ->
                                         OutlinedButton(
                                             onClick = {
                                                 gate.require("Grant extra time") {
-                                                    val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
-                                                    val tok = ParentCommandEngine.signCommand(
-                                                        TotpEngine.decodeBase32(b),
-                                                        ParentCommandType.GRANT_PASS,
-                                                        GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                        mins,
-                                                        ParentCommandEngine.nextParentSequence(context),
-                                                        TrustedTimeClock.now().trustedUtcMs
-                                                    ).toTokenString()
-                                                    generatedCommandToken = tok
-                                                    FamilyOutbox.send(context, tok)
-                                                    statusMessage = "+${mins}m pass queued. Delivery status is shown below."
+                                                    sendCommand(
+                                                        ParentCommandType.GRANT_PASS, mins, "+${mins}m pass queued. Delivery status is shown below."
+                                                    )
                                                 }
                                             },
                                             modifier = Modifier.weight(1f)
@@ -2022,18 +1906,7 @@ fun LockoutRoute(
                                             OutlinedButton(
                                                 onClick = {
                                                     gate.require("Set the paired phone's daily limit") {
-                                                        val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
-                                                        val tok = ParentCommandEngine.signCommand(
-                                                            TotpEngine.decodeBase32(b),
-                                                            ParentCommandType.SET_BUDGET,
-                                                            GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                            capMins,
-                                                            ParentCommandEngine.nextParentSequence(context),
-                                                            TrustedTimeClock.now().trustedUtcMs
-                                                        ).toTokenString()
-                                                        generatedCommandToken = tok
-                                                        FamilyOutbox.send(context, tok)
-                                                        statusMessage = "Set ${capMins}m/day cap (queued, QR below)."
+                                                        sendCommand(ParentCommandType.SET_BUDGET, capMins, "Set ${capMins}m/day cap (queued, QR below).")
                                                     }
                                                 },
                                                 modifier = Modifier.weight(1f)
@@ -2043,32 +1916,12 @@ fun LockoutRoute(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = {
                                             gate.require("Lock the paired phone") {
-                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
-                                                val tok = ParentCommandEngine.signCommand(
-                                                    TotpEngine.decodeBase32(b),
-                                                    ParentCommandType.LOCK_NOW,
-                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                    0,
-                                                    ParentCommandEngine.nextParentSequence(context),
-                                                    TrustedTimeClock.now().trustedUtcMs
-                                                ).toTokenString()
-                                                generatedCommandToken = tok
-                                                FamilyOutbox.send(context, tok)
+                                                sendCommand(ParentCommandType.LOCK_NOW, 0, "Lock queued. Delivery status is shown below.")
                                             }
                                         }) { Text("Lock Now") }
                                         OutlinedButton(onClick = {
                                             gate.require("Unlock the paired phone") {
-                                                val b = ParentCommandEngine.getPairedSecretBase32(context) ?: return@require
-                                                val tok = ParentCommandEngine.signCommand(
-                                                    TotpEngine.decodeBase32(b),
-                                                    ParentCommandType.UNLOCK_ALL,
-                                                    GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                                    0,
-                                                    ParentCommandEngine.nextParentSequence(context),
-                                                    TrustedTimeClock.now().trustedUtcMs
-                                                ).toTokenString()
-                                                generatedCommandToken = tok
-                                                FamilyOutbox.send(context, tok)
+                                                sendCommand(ParentCommandType.UNLOCK_ALL, 0, "Unlock queued. Delivery status is shown below.")
                                             }
                                         }) { Text("Unlock All") }
                                     }
@@ -2189,27 +2042,11 @@ fun LockoutRoute(
                         }
                         if (effectiveRole == DeviceRole.ADULT_PARENT) {
                             Text("1-Tap Guest YouTube Visit (No Minute Math)", fontWeight = FontWeight.SemiBold)
+                            ChildPicker(familyChildren, commandTarget) { commandTarget = it }
                             val dispatchGuest: (Int) -> Unit = { mins ->
-                                val secretB32 = ParentCommandEngine.getPairedSecretBase32(context)
-                                if (secretB32.isNullOrBlank()) {
-                                    statusMessage = "Pair with the other phone first."
-                                } else {
-                                    val nowUtcCmd = TrustedTimeClock.now().trustedUtcMs
-                                    val seq = ParentCommandEngine.nextParentSequence(context)
-                                    val signed = ParentCommandEngine.signCommand(
-                                        secretBytes = TotpEngine.decodeBase32(secretB32),
-                                        type = ParentCommandType.START_GUEST_VISIT,
-                                        ruleId = GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID,
-                                        valueMinutes = mins,
-                                        sequence = seq,
-                                        issuedAtUtc = nowUtcCmd,
-                                        ttlMs = 60 * 60_000L
-                                    )
-                                    val tok = signed.toTokenString()
-                                    generatedCommandToken = tok
-                                    FamilyOutbox.send(context, tok)
-                                    statusMessage = "Guest Visit (${mins}m) QR & sync queued."
-                                }
+                                sendCommand(
+                                    ParentCommandType.START_GUEST_VISIT, mins, "Guest Visit (${mins}m) QR & sync queued.", ttlMs = 60 * 60_000L
+                                )
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(onClick = {

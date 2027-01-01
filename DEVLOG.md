@@ -1126,3 +1126,13 @@ PENDING DEVICE VERIFY:
 - **B-4.** `am crash` from a computer ends the process quietly, so Android starts the service again. On a Device Owner phone the owner can block USB debugging (off by default, factory reset stays possible).
 - **Weekend-Only Pool.** One switch under the presets: Monday to Friday 0 min, Saturday 45, Sunday 90. `GrantsLedger.allowance` reads the day from the cycle, so the hours before the daily reset belong to the day before. Lock screens name the next day with play time. Nobody can borrow from or for a day without play. A parent's extra time and Holiday Grace still add to it. Database version 4.
 - Not run on a real phone.
+
+### 157. OmniGuard, Rest of the `v0.5.0` Batch
+- **`G-05` Time zone (`GuardZone`).** Limits follow a stored zone, not the one in Android's settings. After a change the Overview asks whether to use the new one; a managed phone keeps its zone until the parent answers. A new zone starts with the next day, and what was used is carried over when that day would begin within 12 hours.
+- **`G-06`, `G-07` Several children (`FamilyCommands`, `OMNI2`).** A command names its phone inside the signature, and every other phone ignores it. Numbers are accepted in any order within a window of 64, and an older command of the same kind is reported as "replaced" instead of undoing a newer one. The parent picks the child, and sees the delivery per phone. Database version 5.
+- **`G-09` Status from the child (`ChildStatusPublisher`, `OMNI_STAT2`).** The phone says when its state changes: locked, paused, no play day, not protected, and until when. Older parent phones still get the old message.
+- **`G-14` One Setup card (`SetupPlan`).** One step at a time, in the order that Android and the maker of the phone need. "Allow restricted settings" comes up only after Android refused a switch. Device admin comes last. The card stays while a step is open, and survives a restart.
+- **`G-20` Less work while nothing changes (`RelayLoop`).** Parent Mode ticks every 10 seconds and exactly at its end. The relay holds one connection while the screen is on, and asks every 5 minutes otherwise and at once when the screen comes on. After HTTP 429 every caller waits, twice as long each time, up to 15 minutes.
+- **`G-22` Advanced Protection on Android 17.** It can forbid the accessibility service. OmniGuard then says so once, does not ask for the switch, and does not try to turn it on again.
+- **Private DNS lock.** It is now also set when Device Owner comes after the web filter was turned on.
+- Not run on a real phone.

@@ -169,6 +169,7 @@ fun ChildMySpaceScreen(
                     askResult = when (outcome) {
                         is QrFamilyOutcome.Paired -> outcome.message
                         is QrFamilyOutcome.CommandApplied -> outcome.message
+                        is QrFamilyOutcome.Superseded -> outcome.message
                         is QrFamilyOutcome.ChildRequestReceived -> "Scanned request."
                         is QrFamilyOutcome.Rejected -> outcome.reason
                     }
@@ -325,9 +326,7 @@ fun ChildMySpaceScreen(
                                             putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
                                         }
                                     } else {
-                                        android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                            data = android.net.Uri.parse("package:${context.packageName}")
-                                        }
+                                        BatteryRequest.intent(context)
                                     }
                                     runCatching { context.startActivity(i) }
                                 }) {

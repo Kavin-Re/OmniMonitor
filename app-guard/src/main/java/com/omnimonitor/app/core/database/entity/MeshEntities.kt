@@ -20,11 +20,13 @@ data class DeviceMeshPeerEntity(
 
 @Entity(
     tableName = "mesh_outbox",
+    primaryKeys = ["tokenId", "targetPeerId"],
     indices = [Index(value = ["kind", "status"])]
 )
 data class MeshOutboxEntity(
-    /** Derived from the token, so queueing the same token twice keeps one row. */
-    @PrimaryKey val tokenId: String,
+    /** Derived from the token, so queueing the same token twice keeps one row for each receiver. */
+    val tokenId: String,
+    /** The pairing, or [ChildPhone.peerId] of the one phone that has to confirm this row. */
     val targetPeerId: String,
     val kind: String,
     val payload: String,
@@ -34,9 +36,13 @@ data class MeshOutboxEntity(
     val relayed: Boolean = false
 ) {
     companion object {
+        /** The parent gave a newer command about the same thing, so this one was not needed any more. */
+        const val SUPERSEDED = "SUPERSEDED"
         const val KIND_COMMAND = "COMMAND"
         const val KIND_REQUEST = "REQUEST"
         const val KIND_STATUS = "STATUS"
+        /** The first version of the status, for a parent phone that does not know the second. */
+        const val KIND_OLD_STATUS = "STATUS1"
         const val KIND_APPS = "APPS"
         const val KIND_ACK = "ACK"
         const val KIND_OTHER = "OTHER"

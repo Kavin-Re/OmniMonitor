@@ -332,7 +332,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private val tickGate = TickGate(serviceScope) {
         // A resting monitor loop also has to return to its fast pace, so wake it instead of ticking beside it.
         val monitorRests = com.omniguard.app.GuardMonitorService.isRunning.value &&
-            GameLockoutCoordinator.nextTickDelayMs(applicationContext, wokenByWindows = true) == GameLockoutCoordinator.SLOW_TICK_MS
+            (ParentModeManager.isActive(applicationContext) ||
+                GameLockoutCoordinator.nextTickDelayMs(applicationContext, wokenByWindows = true) > GameLockoutCoordinator.FAST_TICK_MS)
         if (monitorRests) {
             com.omniguard.app.GuardMonitorService.wake()
         } else {

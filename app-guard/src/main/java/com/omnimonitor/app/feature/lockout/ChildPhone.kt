@@ -22,6 +22,10 @@ data class ChildPhone(val pairId: String, val tag: String) {
 
         fun senderId(pairId: String, tag: String): String = "$pairId$SEPARATOR$tag".takeIf { it.length <= MAX_ID_LENGTH } ?: pairId
 
+        /** What this phone signs its reports and requests with. */
+        fun ownSenderId(context: Context): String =
+            senderId(ParentCommandEngine.getPairId(context), ParentCommandEngine.getDeviceTag(context))
+
         fun of(senderId: String): ChildPhone = SENDER.matchEntire(senderId)?.destructured
             ?.let { (pairId, tag) -> ChildPhone(pairId, tag) } ?: ChildPhone(senderId, "")
     }
@@ -34,10 +38,20 @@ data class ChildReport(
     val budgetMinutes: Int,
     val isLocked: Boolean,
     val issuedAtUtc: Long,
-    val restrictedApps: List<String>
+    val restrictedApps: List<String>,
+    /** From version 2 of the report on. Empty for an older app, which also cannot be given a command of its own. */
+    val code: String = "",
+    val untilUtc: Long = 0L
 ) {
     val label: String get() = ChildPhone.labelOf(tag)
-    val summary: String get() = "${usedMinutes}m / ${budgetMinutes}m used • ${if (isLocked) "Resting" else "Active"}"
+    val understandsTarget: Boolean get() = tag.isNotEmpty() && code.isNotEmpty()
+
+    /** The same words as on the child's own phone. */
+    val summary: String get() {
+        val state = GuardStatusCode.statusOf(code, untilUtc, (budgetMinutes - usedMinutes) * 60_000L)?.headline()
+            ?: if (isLocked) "Resting" else "Active"
+        return "${usedMinutes}m / ${budgetMinutes}m used • $state"
+    }
 
     fun ageMinutes(nowUtcMs: Long): Long = ((nowUtcMs - issuedAtUtc) / 60_000L).coerceAtLeast(0L)
 }
@@ -57,8 +71,13 @@ object ChildReports {
     private fun key(name: String, tag: String) = if (tag.isEmpty()) name else "${name}_$tag"
 
     /** False when this or a newer report of the same phone is known already. */
+    fun acceptStatus(context: Context, status: SignedChildStatus): Boolean = accept(context, status, "", 0L)
+
+    fun acceptStatus(context: Context, status: SignedChildStatus2): Boolean =
+        accept(context, status.withoutReason(), status.code, status.untilUtc)
+
     @Synchronized
-    fun acceptStatus(context: Context, status: SignedChildStatus): Boolean {
+    private fun accept(context: Context, status: SignedChildStatus, code: String, untilUtc: Long): Boolean {
         val tag = ChildPhone.of(status.pairId).tag
         if (status.issuedAtUtc <= prefs(context).getLong(key("last_stat_utc", tag), 0L)) return false
         prefs(context).edit()
@@ -67,6 +86,8 @@ object ChildReports {
             .putInt(key("last_stat_budget", tag), status.budgetMinutes)
             .putBoolean(key("last_stat_locked", tag), status.isLocked)
             .putLong(key("last_stat_utc", tag), status.issuedAtUtc)
+            .putString(key("last_stat_code", tag), code)
+            .putLong(key("last_stat_until", tag), untilUtc)
             .apply()
         return true
     }
@@ -95,7 +116,9 @@ object ChildReports {
                 budgetMinutes = p.getInt(key("last_stat_budget", tag), 60),
                 isLocked = p.getBoolean(key("last_stat_locked", tag), false),
                 issuedAtUtc = statusUtc,
-                restrictedApps = appsOf(context, tag)
+                restrictedApps = appsOf(context, tag),
+                code = p.getString(key("last_stat_code", tag), "").orEmpty(),
+                untilUtc = p.getLong(key("last_stat_until", tag), 0L)
             )
         }.sortedByDescending { it.issuedAtUtc }
         val newest = reports.firstOrNull()?.issuedAtUtc ?: return emptyList()
@@ -124,3 +147,6 @@ object ChildReports {
             status = "${status.usedMinutes}m / ${status.budgetMinutes}m (${if (status.isLocked) "LOCKED" else "OPEN"})"
         )
 }
+
+internal fun SignedChildStatus2.withoutReason() =
+    SignedChildStatus(senderId, usedMinutes, allowedMinutes, GuardStatusCode.isLocked(code), issuedAtUtc, "")

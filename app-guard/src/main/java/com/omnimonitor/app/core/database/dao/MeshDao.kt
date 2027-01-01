@@ -53,11 +53,12 @@ interface MeshDao {
     @Query("DELETE FROM mesh_outbox WHERE kind = :kind")
     suspend fun deleteKind(kind: String)
 
-    @Query("UPDATE mesh_outbox SET status = :status WHERE tokenId = :tokenId")
-    suspend fun setStatus(tokenId: String, status: String)
+    /** Returns how many rows there were for this receiver. */
+    @Query("UPDATE mesh_outbox SET status = :status WHERE tokenId = :tokenId AND targetPeerId = :targetPeerId")
+    suspend fun setStatus(tokenId: String, targetPeerId: String, status: String): Int
 
-    @Query("UPDATE mesh_outbox SET status = :status WHERE tokenId = :tokenId AND status = 'QUEUED'")
-    suspend fun setStatusIfOpen(tokenId: String, status: String)
+    @Query("UPDATE mesh_outbox SET status = :status WHERE tokenId = :tokenId AND targetPeerId = :targetPeerId AND status = 'QUEUED'")
+    suspend fun setStatusIfOpen(tokenId: String, targetPeerId: String, status: String)
 
     @Query("SELECT * FROM mesh_outbox WHERE kind = 'COMMAND' ORDER BY createdAtUtc DESC, rowid DESC LIMIT :limit")
     fun observeRecentCommands(limit: Int): Flow<List<MeshOutboxEntity>>

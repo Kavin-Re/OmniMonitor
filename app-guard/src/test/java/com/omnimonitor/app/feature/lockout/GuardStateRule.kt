@@ -32,6 +32,8 @@ class GuardStateRule : ExternalResource() {
         OwnerWindow.close()
         AccessibilityKeeper.resetForTest()
         SelfProtection.resetForTest()
+        AdvancedProtection.resetForTest()
+        RelayLimits.resetForTest()
         OmniDeviceAdminReceiver.leaveSettings = UrlBarGamingWatcherService::shieldAndGoHome
         AppUpdateManager.setProgress(AppUpdateManager.Progress.IDLE)
         OwnerSetupSecrets.cancelTotpSetup()
@@ -42,6 +44,7 @@ class GuardStateRule : ExternalResource() {
         GameLaunchPromptManager.resetForTest()
         DailyWrapUpNotifier.resetForTest()
         ProtectionHeartbeat.resetForTest()
+        ChildStatusPublisher.resetForTest()
         ScheduleAndBurstEngine.clearBurstHistory()
         BlockerLauncher.onLockScreenVisible(true) // Drops a check that is still waiting.
         BlockerLauncher.onLockScreenVisible(false)

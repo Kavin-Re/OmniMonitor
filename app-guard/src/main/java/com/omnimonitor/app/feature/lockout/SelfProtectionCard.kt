@@ -46,7 +46,8 @@ data class SelfProtectionState(
     val canRestoreWatcher: Boolean = false,
     val hasCredential: Boolean = false,
     val stuckAsChild: Boolean = false,
-    val debuggingBlocked: Boolean = false
+    val debuggingBlocked: Boolean = false,
+    val watcherForbidden: Boolean = false
 ) {
     val summary: Pair<String, StatusTone>
         get() = when {
@@ -63,6 +64,7 @@ data class SelfProtectionState(
             watcherOn = UrlBarGamingWatcher.isWorking(context),
             deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(context),
             hardened = DeviceOwnerEnforcer.isHardened(context),
+            watcherForbidden = AdvancedProtection.blocksWatcher(context),
             debuggingBlocked = DeviceOwnerEnforcer.isDebuggingBlocked(context),
             canRestoreWatcher = AccessibilityKeeper.canRestore(context),
             hasCredential = OwnerAuth.isCredentialConfigured(context, dao),
@@ -137,7 +139,9 @@ fun SelfProtectionCard(
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Turn on device admin") }
         }
-        if (state.enabled && !state.watcherOn) {
+        if (state.enabled && !state.watcherOn && state.watcherForbidden) {
+            Text(AdvancedProtection.WHY_WATCHER_IS_OFF, style = MaterialTheme.typography.bodySmall)
+        } else if (state.enabled && !state.watcherOn) {
             Text(
                 "The accessibility service is off, so its settings pages are not protected.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
@@ -151,10 +155,7 @@ fun SelfProtectionCard(
             OutlinedButton(
                 onClick = {
                     gate.require("Allow restricted settings") {
-                        OwnerWindow.open(endsOnLeave = true)
-                        runCatching {
-                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri(context)))
-                        }
+                        OwnerWindow.openAppInfo(context)
                     }
                 },
                 modifier = Modifier.fillMaxWidth()

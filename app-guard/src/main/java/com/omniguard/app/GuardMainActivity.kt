@@ -67,10 +67,6 @@ class GuardMainActivity : ComponentActivity() {
     private var initialTabIndexState by mutableIntStateOf(0)
     private var openUsageState by mutableStateOf(false)
     private var navigationRequestState by mutableIntStateOf(0)
-    private val deviceAdminRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        OwnerSession.onPickerResult()
-    }
-
     private val vpnRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         OwnerSession.onPickerResult()
         if (it.resultCode == RESULT_OK) WebFilterWatch.start(this)
@@ -81,13 +77,6 @@ class GuardMainActivity : ComponentActivity() {
         val question = WebFilterWatch.turnOnAgain(this) ?: return
         OwnerSession.keepThroughPicker()
         runCatching { vpnRequest.launch(question) }.onFailure { OwnerSession.onPickerResult() }
-    }
-
-    private fun askForDeviceAdminIfProtected() {
-        if (!SelfProtection.isEnabled(this) || SelfProtection.isAdminActive(this)) return
-        OwnerSession.keepThroughPicker()
-        runCatching { deviceAdminRequest.launch(SelfProtection.requestAdminIntent(this)) }
-            .onFailure { OwnerSession.onPickerResult() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -180,10 +169,8 @@ class GuardMainActivity : ComponentActivity() {
                     } else if (showSharedSetup) {
                         FirstRunSetupScreen(
                             ownerUnlocked = ownerUnlocked,
-                            onFinished = {
-                                showSharedSetup = false
-                                askForDeviceAdminIfProtected()
-                            },
+                            // The Setup card on the Overview asks for the permissions, one after the other.
+                            onFinished = { showSharedSetup = false },
                             onOpenConsole = { showSharedSetup = false }
                         )
                     } else {
@@ -266,6 +253,7 @@ class GuardMainActivity : ComponentActivity() {
                 deepLinkStatus = when (outcome) {
                     is QrFamilyOutcome.Paired -> outcome.message
                     is QrFamilyOutcome.CommandApplied -> outcome.message
+                    is QrFamilyOutcome.Superseded -> outcome.message
                     is QrFamilyOutcome.ChildRequestReceived -> "Request received: +${outcome.request.requestedMinutes}m"
                     is QrFamilyOutcome.Rejected -> outcome.reason
                 }

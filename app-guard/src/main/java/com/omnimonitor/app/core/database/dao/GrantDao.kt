@@ -26,6 +26,13 @@ interface GrantDao {
     @Query("UPDATE lock_grants SET active = 0 WHERE ruleId = :ruleId AND type = :type AND active = 1")
     suspend fun endType(ruleId: String, type: String)
 
+    /** Extra time and borrowed minutes belong to a day, so they follow it into another time zone. */
+    @Query(
+        "UPDATE lock_grants SET cycleKey = REPLACE(cycleKey, :oldZone, :newZone), expiresAtUtc = expiresAtUtc + :shiftMs " +
+            "WHERE ruleId = :ruleId AND active = 1 AND cycleKey LIKE '%' || :oldZone"
+    )
+    suspend fun moveDays(ruleId: String, oldZone: String, newZone: String, shiftMs: Long)
+
     @Query("DELETE FROM lock_grants WHERE expiresAtUtc < :beforeUtc")
     suspend fun deleteExpiredBefore(beforeUtc: Long)
 

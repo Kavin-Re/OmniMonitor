@@ -21,11 +21,11 @@ class LivePermissionTest {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun readinessFollowsAPermissionThatChangesWhileTheScreenStaysOpen() {
+    fun theSetupCardFollowsAPermissionThatChangesWhileTheScreenStaysOpen() {
         ShadowSettings.setCanDrawOverlays(false)
         compose.setContent { LockoutRoute(usageAccessGranted = false) }
         compose.waitForIdle()
-        fun ready() = (0..5).single { compose.onAllNodesWithText("Guard Readiness ($it/5)").fetchSemanticsNodes().isNotEmpty() }
+        fun ready() = (1..11).single { compose.onAllNodesWithText("Setup • $it of ", substring = true).fetchSemanticsNodes().isNotEmpty() }
         val before = ready()
         ShadowSettings.setCanDrawOverlays(true)
         compose.mainClock.advanceTimeBy(LiveAccess.RECHECK_MS + 500)

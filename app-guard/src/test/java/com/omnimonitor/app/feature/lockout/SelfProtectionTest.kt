@@ -118,6 +118,17 @@ class SelfProtectionTest {
     }
 
     @Test
+    fun deviceOwnerThatComesAfterTheWebFilter_locksPrivateDnsToo() {
+        WebGameBlocking.setSinkholeEnabled(context, true)
+        makeDeviceOwner()
+        assertFalse(restrictions().getBoolean(UserManager.DISALLOW_CONFIG_PRIVATE_DNS))
+        DeviceOwnerEnforcer.applyChildHardening(context)
+        assertTrue(restrictions().getBoolean(UserManager.DISALLOW_CONFIG_PRIVATE_DNS))
+        WebGameBlocking.setSinkholeEnabled(context, false)
+        assertFalse(restrictions().getBoolean(UserManager.DISALLOW_CONFIG_PRIVATE_DNS))
+    }
+
+    @Test
     fun switchingOn_needsACredential_andLeavesRecoveryCodes() = runBlocking {
         switchProtection(context, dao, on = true)
         assertFalse(SelfProtection.isEnabled(context))

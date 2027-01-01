@@ -170,7 +170,7 @@ class WifiP2pSyncManager(private val context: Context) {
 
         val pairId = ParentCommandEngine.getPairId(context)
         if (ParentCommandEngine.getRole(context) == DeviceRole.CHILD_MANAGED) {
-            enqueueLocalStatusAndApps(pairId)
+            runBlocking { runCatching { ChildStatusPublisher.publishNow(context) } }
         }
         val sslServerCtx = createServerTls13Context()
         if (sslServerCtx == null) {
@@ -446,34 +446,6 @@ class WifiP2pSyncManager(private val context: Context) {
             sb.append(line).append('\n')
         }
         return sb.toString().takeIf { it.isNotBlank() }
-    }
-
-    private fun enqueueLocalStatusAndApps(pairId: String) {
-        runCatching {
-            val sender = ChildPhone.senderId(pairId, ParentCommandEngine.getDeviceTag(context))
-            val b32 = ParentCommandEngine.getPairedSecretBase32(context) ?: return
-            val secretBytes = TotpEngine.decodeBase32(b32)
-            if (secretBytes.isEmpty()) return
-            val nowUtc = TrustedTimeClock.now().trustedUtcMs
-            val dao = AppDatabase.getInstance(context).lockDao()
-            runBlocking {
-                val rule = dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID) ?: return@runBlocking
-                val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
-                val usedMin = ((dao.getPoolUsage(rule.ruleId, cycleKey)?.usedMs ?: 0L) / 60_000L).toInt()
-                val budgetMin = (rule.dailyBudgetMs / 60_000L).toInt()
-                val locked = usedMin >= budgetMin && rule.enabled
-                val statTok = ParentCommandEngine.signChildStatus(secretBytes, sender, usedMin, budgetMin, locked, nowUtc).toTokenString()
-                FamilyOutbox.enqueue(context, statTok, nowUtc)
-
-                val pm = context.packageManager
-                val labels = dao.getMembersForRule(rule.ruleId).map { m ->
-                    runCatching { pm.getApplicationLabel(pm.getApplicationInfo(m.packageName, 0)).toString() }
-                        .getOrDefault(m.packageName)
-                }
-                val appsTok = ParentCommandEngine.signRestrictedApps(secretBytes, sender, labels, nowUtc).toTokenString()
-                FamilyOutbox.enqueue(context, appsTok, nowUtc)
-            }
-        }
     }
 
     private fun processIncomingTokens(tokens: List<String>, onStatusUpdated: (String) -> Unit) = runBlocking {

@@ -31,3 +31,11 @@ data class LiveAccess(
         )
     }
 }
+
+/** Android's own question, in which one tap is enough. */
+object BatteryRequest {
+    @android.annotation.SuppressLint("BatteryLife") // OmniGuard is not in a store, and without it the limits stop.
+    fun intent(context: Context): android.content.Intent = android.content.Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${context.packageName}")
+    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+}

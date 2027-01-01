@@ -29,6 +29,9 @@ interface LockDao {
     @Query("SELECT * FROM lock_rules ORDER BY name ASC")
     fun observeRules(): Flow<List<LockRuleEntity>>
 
+    @Query("SELECT * FROM lock_rules")
+    suspend fun getAllRules(): List<LockRuleEntity>
+
     @Query("SELECT * FROM lock_rules WHERE enabled = 1")
     suspend fun getEnabledRules(): List<LockRuleEntity>
 

@@ -11,6 +11,8 @@ import com.omnimonitor.app.core.qr.OmniQr
 sealed interface QrFamilyOutcome {
     data class Paired(val pairId: String, val secretBase32: String, val message: String) : QrFamilyOutcome
     data class CommandApplied(val message: String) : QrFamilyOutcome
+    /** A newer command decided already, so this late one was not applied. */
+    data class Superseded(val message: String) : QrFamilyOutcome
     data class ChildRequestReceived(val request: SignedChildRequest) : QrFamilyOutcome
     data class Rejected(val reason: String) : QrFamilyOutcome
 }
@@ -68,8 +70,7 @@ object QrPairingAndCommandHandler {
             ParentCommandEngine.setPeerCertFingerprint(context, offer.certFingerprintSha256)
             ParentCommandEngine.setPairedSecretBase32(context, offer.secretBase32)
             ParentCommandEngine.setPeerSecretBase32(context, offer.pairId, offer.secretBase32)
-            ParentCommandEngine.setLastAcceptedChildSequence(context, 0L)
-            ParentCommandEngine.forgetApplied(context)
+            ParentCommandEngine.startNewPairing(context)
             runCatching {
                 val meshDao = com.omnimonitor.app.core.database.AppDatabase.getInstance(context).meshDao()
                 meshDao.upsertPeer(
@@ -116,20 +117,30 @@ object QrPairingAndCommandHandler {
             )
         }
 
-        // 2. Signed Parent Command (OMNI1|...)
-        if (trimmed.startsWith("OMNI1|")) {
+        // 2. Signed Parent Command (OMNI1|... for any phone, OMNI2|... with a target)
+        if (ParentCommandEngine.isCommand(trimmed)) {
             val b32 = ParentCommandEngine.getPairedSecretBase32(context)
                 ?: return QrFamilyOutcome.Rejected("Pair devices first before applying signed commands.")
             val secretBytes = TotpEngine.decodeBase32(b32)
-            val lastSeq = ParentCommandEngine.getLastAcceptedChildSequence(context)
-            return when (val res = ParentCommandEngine.verifyToken(secretBytes, trimmed, nowUtcMs, lastSeq)) {
+            val ownTag = ParentCommandEngine.getDeviceTag(context)
+            return when (val res = ParentCommandEngine.verifyToken(secretBytes, trimmed, nowUtcMs, Long.MIN_VALUE, ownTag)) {
                 is CommandVerifyResult.Rejected -> QrFamilyOutcome.Rejected("Command rejected: ${res.reason}")
                 is CommandVerifyResult.Valid -> {
                     val cmd = res.command
+                    if (!ParentCommandEngine.isNewSequence(context, cmd.sequence)) {
+                        return QrFamilyOutcome.Rejected("Command rejected: REPLAY_REJECTED")
+                    }
                     TrustedTimeClock.confirmAtLeast(context, cmd.issuedAtUtc)
+                    if (cmd.targetTag != null) ParentCommandEngine.setParentCurrent(context)
+                    if (ParentCommandEngine.isSuperseded(context, cmd)) {
+                        ParentCommandEngine.acceptSequence(context, cmd.sequence)
+                        logEvent(dao, nowUtcMs, cmd.ruleId, "PARENT_COMMAND_SUPERSEDED", "${cmd.type.name} seq=${cmd.sequence}")
+                        return QrFamilyOutcome.Superseded("A newer command from the Primary Phone is already in place.")
+                    }
                     val msg = applyVerifiedCommand(context, dao, cmd, nowUtcMs)
                     // Last, so a command is repeated rather than lost when the process ends half way.
-                    ParentCommandEngine.setLastAcceptedChildSequence(context, cmd.sequence)
+                    ParentCommandEngine.rememberNewest(context, cmd)
+                    ParentCommandEngine.acceptSequence(context, cmd.sequence)
                     ParentCommandEngine.rememberApplied(context, cmd.sequence)
                     logEvent(
                         dao, nowUtcMs, cmd.ruleId, "PARENT_COMMAND_APPLIED",
@@ -152,14 +163,17 @@ object QrPairingAndCommandHandler {
             return QrFamilyOutcome.ChildRequestReceived(req)
         }
 
-        // 3b. Signed Status Receipt (OMNI_STAT1|...)
-        if (trimmed.startsWith("OMNI_STAT1|")) {
+        // 3b. Signed Status Receipt (OMNI_STAT1|... or, with the reason, OMNI_STAT2|...)
+        if (trimmed.startsWith("OMNI_STAT1|") || trimmed.startsWith("OMNI_STAT2|")) {
             val peerIdHint = trimmed.split('|').getOrNull(1).orEmpty()
             val b32 = ParentCommandEngine.getPairedSecretForPeer(context, peerIdHint)
                 ?: return QrFamilyOutcome.Rejected("Pair devices first.")
-            val stat = ParentCommandEngine.verifyChildStatus(TotpEngine.decodeBase32(b32), trimmed, nowUtcMs)
+            val secretBytes = TotpEngine.decodeBase32(b32)
+            val current = ParentCommandEngine.verifyChildStatus2(secretBytes, trimmed, nowUtcMs)
+            val stat = current?.withoutReason() ?: ParentCommandEngine.verifyChildStatus(secretBytes, trimmed, nowUtcMs)
                 ?: return QrFamilyOutcome.Rejected("Invalid status receipt.")
-            if (!ChildReports.acceptStatus(context, stat)) {
+            val isNew = if (current != null) ChildReports.acceptStatus(context, current) else ChildReports.acceptStatus(context, stat)
+            if (!isNew) {
                 return QrFamilyOutcome.Rejected("Status receipt already processed (replay rejected).")
             }
             runCatching {
@@ -187,19 +201,21 @@ object QrPairingAndCommandHandler {
                 ?: return QrFamilyOutcome.Rejected("Pair devices first.")
             val gap = ParentCommandEngine.verifyProtectionGap(TotpEngine.decodeBase32(b32), trimmed)
                 ?: return QrFamilyOutcome.Rejected("Invalid protection report.")
-            if (!ParentCommandEngine.acceptProtectionGap(context, gap)) {
+            val sender = ChildPhone.of(trimmed.split('|').getOrNull(1).orEmpty())
+            if (!ParentCommandEngine.acceptProtectionGap(context, gap, sender.tag)) {
                 return QrFamilyOutcome.Rejected("Protection report already processed (replay rejected).")
             }
-            ProtectionHeartbeat.logGap(context, gap, "paired phone")
+            val who = if (sender.tag.isEmpty() || FamilyCommands.children(context).size < 2) "the paired phone" else sender.label
+            ProtectionHeartbeat.logGap(context, gap, who.removePrefix("the "))
             com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
                 context = context,
                 tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
-                dedupKey = "peer_gap_${gap.toUtc}",
-                title = if (gap.webFilterOnly) "The web filter is off on the paired phone" else "The paired phone was not protected",
+                dedupKey = "peer_gap_${sender.tag}_${gap.toUtc}",
+                title = if (gap.webFilterOnly) "The web filter is off on $who" else "${who.replaceFirstChar(Char::uppercase)} was not protected",
                 body = gap.describe() + ".",
                 targetRoute = "lockout"
             )
-            return QrFamilyOutcome.CommandApplied(gap.describe() + " on the paired phone.")
+            return QrFamilyOutcome.CommandApplied(gap.describe() + " on $who.")
         }
 
         // 3c. Signed Restricted Apps Snapshot (OMNI_APPS1|...)
@@ -282,8 +298,16 @@ object QrPairingAndCommandHandler {
                 "Granted +${(pass.expiresAtUtc - pass.startedAtUtc) / 60_000L}m pass by Parent."
             }
             ParentCommandType.SET_BUDGET -> {
-                GrantsLedger.endLockNow(context, rule.ruleId)
-                dao.upsertRule(rule.copy(dailyBudgetMs = cmd.valueMinutes * 60_000L, weekendOnly = false, enabled = true, updatedAtUtc = nowUtcMs))
+                // A late budget is still wanted, but it does not end a lock or a pause that came after it.
+                val stateIsNewer = listOf(ParentCommandType.LOCK_NOW, ParentCommandType.UNLOCK_ALL)
+                    .any { ParentCommandEngine.newestSequence(context, it, cmd.ruleId) > cmd.sequence }
+                if (!stateIsNewer) GrantsLedger.endLockNow(context, rule.ruleId)
+                dao.upsertRule(
+                    rule.copy(
+                        dailyBudgetMs = cmd.valueMinutes * 60_000L, weekendOnly = false,
+                        enabled = if (stateIsNewer) rule.enabled else true, updatedAtUtc = nowUtcMs
+                    )
+                )
                 GameLockoutCoordinator.startEnforcementService(context)
                 "Daily budget updated to ${cmd.valueMinutes}m."
             }
