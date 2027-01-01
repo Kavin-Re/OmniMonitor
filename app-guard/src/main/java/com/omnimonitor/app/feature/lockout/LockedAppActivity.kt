@@ -205,7 +205,14 @@ class LockedAppActivity : ComponentActivity() {
                     return@OmniMonitorTheme
                 }
                 guardSurface(intentState)?.let { surface ->
-                    OwnerPageScreen(surface, onAllowed = ::finish, onLeave = ::goHome)
+                    OwnerPageScreen(
+                        surface,
+                        onAllowed = {
+                            OwnerWindow.returnTo(this@LockedAppActivity, surface)
+                            finish()
+                        },
+                        onLeave = ::goHome
+                    )
                     return@OmniMonitorTheme
                 }
                 if (isParentEntryState) {

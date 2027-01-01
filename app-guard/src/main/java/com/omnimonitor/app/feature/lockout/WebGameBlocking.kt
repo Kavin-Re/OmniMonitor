@@ -55,7 +55,7 @@ object WebGameBlocking {
     internal fun shouldBlock(domain: String): Boolean {
         if (ParentModeManager.isActive()) return false
         if (GamingDomainPack.matchesGamingDomain(domain) != null) return true
-        return SharedAppSessionManager.isSharedTarget("webgame:$domain") &&
+        return SharedAppSessionManager.isSharedTarget("webgame:$domain") && !GameLockoutCoordinator.isYoutubePassOpen() &&
             SharedAppSessionManager.getActiveAdultSession()?.targetKey != SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY
     }
 

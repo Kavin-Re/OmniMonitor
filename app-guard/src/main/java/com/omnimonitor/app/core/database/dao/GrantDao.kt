@@ -36,7 +36,7 @@ interface GrantDao {
     @Query("DELETE FROM lock_grants WHERE expiresAtUtc < :beforeUtc")
     suspend fun deleteExpiredBefore(beforeUtc: Long)
 
-    @Query("UPDATE lock_timers SET active = 0 WHERE ruleId = :ruleId AND timerType IN ('PASS', 'BREAK_GLASS') AND active = 1")
+    @Query("UPDATE lock_timers SET active = 0 WHERE ruleId = :ruleId AND timerType IN ('PASS', 'BREAK_GLASS', 'APP_PASS') AND active = 1")
     suspend fun endPasses(ruleId: String)
 
     @Query("UPDATE lock_timers SET active = 0 WHERE ruleId = :ruleId AND timerType = 'STUDY_SPRINT' AND active = 1")

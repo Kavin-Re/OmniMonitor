@@ -9,7 +9,10 @@ enum class GuardSurface(/** Shown to whoever opened the page, often a child. So 
     SPECIAL_ACCESS("OmniGuard's permissions are protected."),
     SAFE_MODE("Safe mode is for a parent on this phone."),
     DEVELOPER_OPTIONS("Developer options are protected on this phone."),
-    CHILD_SETTINGS("These settings are protected by a parent.")
+    CHILD_SETTINGS("These settings are protected by a parent.");
+
+    /** A single tap there can remove OmniGuard, so the page is left at once instead of only being covered. */
+    val isLeftAtOnce: Boolean get() = this == UNINSTALL || this == DEVICE_ADMIN
 }
 
 /** One window on screen. Windows are judged one by one, so words from two apps are never mixed. */
@@ -37,7 +40,10 @@ data class SystemTerms(
     /** "Use %1$s" with our service's name filled in. */
     val serviceSwitch: Set<String> = emptySet(),
     val developerTitle: Set<String> = emptySet(),
-    val safeModeTitle: Set<String> = emptySet()
+    val safeModeTitle: Set<String> = emptySet(),
+    /** Titles of the cards in "Security & privacy" with a "Remove access" button. */
+    val fullAccessCard: Set<String> = emptySet(),
+    val notificationAccessCard: Set<String> = emptySet()
 )
 
 /** What OmniGuard holds now. A page can only take away what is there, so pages for setting it up stay open. */
@@ -61,6 +67,11 @@ object SelfProtectionPolicy {
     /** One UI keeps the accessibility pages, with the switch of each service, in an app of their own. */
     const val SAMSUNG_ACCESSIBILITY = "com.samsung.accessibility"
 
+    const val PERMISSION_CONTROLLER = "com.android.permissioncontroller"
+
+    /** Permission prompts, and "Security & privacy" since Android 13. */
+    val PERMISSION_APPS = setOf(PERMISSION_CONTROLLER, "com.google.android.permissioncontroller")
+
     val INSTALLERS = setOf(
         "com.android.packageinstaller", "com.google.android.packageinstaller",
         "com.samsung.android.packageinstaller", "com.miui.packageinstaller"
@@ -71,9 +82,8 @@ object SelfProtectionPolicy {
 
     val SETTINGS_APPS = setOf(
         SETTINGS, SAMSUNG_ACCESSIBILITY, "com.miui.securitycenter", "com.oplus.safecenter",
-        "com.coloros.safecenter", "com.samsung.android.lool",
-        "com.android.permissioncontroller", "com.google.android.permissioncontroller"
-    )
+        "com.coloros.safecenter", "com.samsung.android.lool"
+    ) + PERMISSION_APPS
 
     val WATCHED = INSTALLERS + LAUNCHERS_WITH_DIALOG + SETTINGS_APPS + SYSTEM
 
@@ -126,6 +136,10 @@ object SelfProtectionPolicy {
             ("DevelopmentSettings" in page.activityClass || terms.developerTitle.any { page.title.isLabel(it) })
         ) return GuardSurface.DEVELOPER_OPTIONS
         if (!page.shows(own.app)) return null
+        // This card names the app, not the service. The prompts that ask for a permission do not have its title.
+        if (held.listener && page.packageName in PERMISSION_APPS &&
+            (page.shows(terms.notificationAccessCard) || page.shows("Review app with access to your notifications"))
+        ) return GuardSurface.SPECIAL_ACCESS
         return when {
             held.admin && (page.simpleClass == "DeviceAdminAdd" || page.shows(terms.removeAdmin)) -> GuardSurface.DEVICE_ADMIN
             APP_INFO_CLASSES.any { it in page.activityClass } || page.shows(terms.forceStop) || page.shows("force stop") ||
@@ -146,6 +160,7 @@ object SelfProtectionPolicy {
                 "AccessibilityDetailsSettings" in activityClass ||
                 shows("Remove access") ||
                 shows("Review app with full device access") ||
+                shows(terms.fullAccessCard) ||
                 "SafetyCenter" in activityClass
             )
 
@@ -173,6 +188,10 @@ class SystemTermsReader(private val read: (packageName: String, resource: String
                 install = terms("install_confirm_question", "install_confirm_question_update", "installing", "install_done")
             )
             in SelfProtectionPolicy.LAUNCHERS_WITH_DIALOG -> SystemTerms(uninstall = terms("uninstall_drop_target_label", "uninstall"))
+            in SelfProtectionPolicy.PERMISSION_APPS -> SystemTerms(
+                fullAccessCard = terms("accessibility_access_reminder_notification_title"),
+                notificationAccessCard = terms("notification_listener_reminder_notification_title")
+            )
             else -> SystemTerms(
                 forceStop = terms("force_stop"),
                 removeAdmin = terms("remove_device_admin", "remove_and_uninstall_device_admin"),

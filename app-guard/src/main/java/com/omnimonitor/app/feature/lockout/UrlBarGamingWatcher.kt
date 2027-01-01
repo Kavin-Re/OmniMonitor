@@ -288,6 +288,9 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         private val WATCHED_SYSTEM_PACKAGES = SelfProtectionPolicy.WATCHED +
             setOf("com.samsung.android.securefolder", "com.miui.apppredict")
 
+        /** How long the PIN page waits for the home screen at most. The cover stays up for longer. */
+        private const val HOME_WAIT_MS = 800L
+
         /** Their windows open on top of a system page while the owner is still on it. */
         private val PAGE_COMPANIONS = setOf(
             "com.android.systemui", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
@@ -473,6 +476,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     override fun onDestroy() {
         markStopped()
         readHandler.removeCallbacks(trailingRead)
+        ownerPageHandler.removeCallbacksAndMessages(null)
         serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         super.onDestroy()
     }
@@ -496,6 +500,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             if (isAnotherApp(pkg, event.className)) {
                 OwnerWindow.onLeftForAnotherApp()
                 heldOnEntry = null
+                showWaitingOwnerPage()
             }
         }
 
@@ -657,7 +662,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     private fun closePage(surface: GuardSurface, pkg: String) {
         val nowMs = android.os.SystemClock.elapsedRealtime()
-        if (surface == lastSurface && nowMs - lastSurfaceAtMs < 120L) return
+        if (surface == lastSurface && nowMs - lastSurfaceAtMs < 600L) return
         lastSurface = surface
         lastSurfaceAtMs = nowMs
         // Covers the buttons at once. The lock screen needs a moment, and Android refuses it on the device admin page.
@@ -666,9 +671,27 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             performGlobalAction(GLOBAL_ACTION_BACK)
             return
         }
-        // Leave Device Admin / Uninstall / App Info immediately so fast clicking cannot beat Activity launch.
+        val ownerPage = LockedAppActivity.ownerPageIntent(this, surface, pkg)
+        if (!surface.isLeftAtOnce) {
+            BlockerLauncher.launch(this, ownerPage)
+            return
+        }
+        // One tap there is enough to remove OmniGuard, so the page itself has to go. Android handles Home a moment
+        // later, and it would cover a PIN page that is already open. So that page waits for the home screen.
         performGlobalAction(GLOBAL_ACTION_HOME)
-        BlockerLauncher.launch(this, LockedAppActivity.ownerPageIntent(this, surface, pkg))
+        ownerPageHandler.removeCallbacksAndMessages(null)
+        waitingOwnerPage = ownerPage
+        ownerPageHandler.postDelayed(::showWaitingOwnerPage, HOME_WAIT_MS)
+    }
+
+    private val ownerPageHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var waitingOwnerPage: android.content.Intent? = null
+
+    private fun showWaitingOwnerPage() {
+        ownerPageHandler.removeCallbacksAndMessages(null)
+        val page = waitingOwnerPage ?: return
+        waitingOwnerPage = null
+        if (!OwnerWindow.isOpen()) BlockerLauncher.launch(this, page)
     }
 
     /** One entry for each visible window of a watched app. */
@@ -747,7 +770,10 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private fun readString(pkg: String, name: String): String? = runCatching {
         val res = if (pkg == SelfProtectionPolicy.SYSTEM) android.content.res.Resources.getSystem()
         else packageManager.getResourcesForApplication(pkg)
-        res.getIdentifier(name, "string", pkg).takeIf { it != 0 }?.let(res::getString)
+        // Google renames the app of the permission pages, but not the names inside it.
+        listOf(pkg, SelfProtectionPolicy.PERMISSION_CONTROLLER.takeIf { pkg in SelfProtectionPolicy.PERMISSION_APPS })
+            .firstNotNullOfOrNull { owner -> owner?.let { res.getIdentifier(name, "string", it) }?.takeIf { it != 0 } }
+            ?.let(res::getString)
     }.getOrNull()
 
     private fun heldAccess() = HeldAccess(

@@ -666,14 +666,45 @@ object GameLockoutCoordinator {
         return activeTimers.filter { it.timerKey !in expiredKeys }
     }
 
-    private fun isPackageCoveredByAppPass(pkg: String, appPassTargets: Set<String>): Boolean {
-        if (pkg in appPassTargets) return true
-        if (!SharedAppSessionManager.isSharedTarget(pkg)) return false
-        val canonical = SharedAppSessionManager.canonicalTargetKey(pkg)
-        return appPassTargets.any { target ->
-            SharedAppSessionManager.isSharedTarget(target) &&
-                SharedAppSessionManager.canonicalTargetKey(target) == canonical
+    private fun isPackageCoveredByAppPass(pkg: String, appPassTargets: Set<String>): Boolean =
+        appPassTargets.any { appPassKey(it) == appPassKey(pkg) }
+
+    /** One pass for YouTube is for its app and its website. Adult sessions still tell them apart. */
+    internal fun appPassKey(target: String): String =
+        if (target == YOUTUBE_APP) SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY
+        else SharedAppSessionManager.canonicalTargetKey(target)
+
+    private const val YOUTUBE_APP = "com.google.android.youtube"
+
+    /** What a pass for [target] is called. "YouTube (Browser)" would name only half of it. */
+    internal fun appPassLabel(context: Context, target: String): String =
+        if (appPassKey(target) == SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY) "YouTube" else getHumanAppLabel(context, target)
+
+    /** Until when the web filter lets YouTube's website through, in elapsed time. 0 when it does not. */
+    @Volatile
+    private var youtubePassUntilElapsedMs = 0L
+
+    internal fun isYoutubePassOpen(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean = nowElapsedMs < youtubePassUntilElapsedMs
+
+    private fun publishYoutubePass(untilElapsedMs: Long) {
+        val changed = (youtubePassUntilElapsedMs > 0L) != (untilElapsedMs > 0L)
+        youtubePassUntilElapsedMs = untilElapsedMs
+        // Names that were answered before are remembered by the filter, so it starts again.
+        if (changed) com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.notifyPolicyChanged()
+    }
+
+    /** What keeps [target] closed even with a pass for it: a parent's pause or a study sprint of any of its limits. */
+    internal suspend fun whatOutranksAppPass(context: Context, target: String, ruleId: String, nowUtc: Long): String? {
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val timers = dao.getActiveTimers().filter { it.timerType == "STUDY_SPRINT" && it.expiresAtUtc > nowUtc }
+        for (rule in dao.getEnabledRules()) {
+            val limitsTarget = rule.ruleId == ruleId || dao.getMembersForRule(rule.ruleId)
+                .any { !it.excluded && appPassKey(it.packageName) == appPassKey(target) }
+            if (!limitsTarget) continue
+            if (GrantsLedger.allowance(context, rule, nowUtc).lockNow) return "Paused by a parent"
+            if (timers.any { it.ruleId == rule.ruleId }) return "Study time"
         }
+        return null
     }
 
     private suspend fun evaluateActivePassCountdown(
@@ -787,6 +818,7 @@ object GameLockoutCoordinator {
             )
             ParentAuditTracker.flush(context, dao)
             _liveBanner.value = null
+            publishYoutubePass(0L)
             limitedAppVisible = false
             idleLoggedPackages.clear()
             IdlePauseDetector.reset()
@@ -907,7 +939,12 @@ object GameLockoutCoordinator {
         var launchPrompt: LaunchPrompt? = null
         var chooser: SharedChooser? = null
         var sawLimitedApp = activeWebGameTag != null
-        val allTimers = dao.getActiveTimers()
+        val (appPasses, allTimers) = dao.getActiveTimers().partition { it.timerType == "APP_PASS" }
+        // A pass opens its app in every limit that the app is in.
+        val appPassTimers = expireRuleTimers(dao, appPasses, nowUtc, nowElapsed)
+        val appPassTargets = appPassTimers.mapTo(mutableSetOf()) { it.packageName }
+        var appPassAnnounced = false
+        var youtubeHeld = false
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
             val rows = dao.getMembersForRule(rule.ruleId)
@@ -927,14 +964,15 @@ object GameLockoutCoordinator {
             val currentUsage = UsageAccumulator.current(dao, rule.ruleId, cycleKey)
             val validTimers = expireRuleTimers(dao, allTimers.filter { it.ruleId == rule.ruleId }, nowUtc, nowElapsed)
             val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
-            val appPassTimers = validTimers.filter { it.timerType == "APP_PASS" }
-            val appPassTargets = appPassTimers.mapTo(mutableSetOf()) { it.packageName }
             val studySprintActive = validTimers.any { it.timerType == "STUDY_SPRINT" }
             val allowance = GrantsLedger.allowance(context, rule, nowUtc)
             val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
             val isScheduledLock = allowance.lockNow || isSleepNow ||
                 ScheduleAndBurstEngine.isWithinSchedule(studySchedule, nowUtc) ||
                 studySprintActive
+            if ((studySprintActive || allowance.lockNow) &&
+                (rule.ruleId == DEFAULT_GAMES_POOL_ID || YOUTUBE_APP in baseMembers)
+            ) youtubeHeld = true
             if (rule.ruleId == DEFAULT_GAMES_POOL_ID) {
                 val usedMinutes = (currentUsage?.usedMs ?: 0L) / 60_000L
                 val resolved = GuardStatusResolver.resolve(
@@ -1008,7 +1046,8 @@ object GameLockoutCoordinator {
                     val firstApp = appPassActivePkgs.first()
                     val matchingPass = appPassTimers.filter { isPackageCoveredByAppPass(firstApp, setOf(it.packageName)) }
                         .maxByOrNull { it.expiresAtUtc }
-                    if (matchingPass != null && isInteractive && !isKeyguardLocked && !callActive) {
+                    if (matchingPass != null && !appPassAnnounced && isInteractive && !isKeyguardLocked && !callActive) {
+                        appPassAnnounced = true
                         val left = matchingPass.expiresAtUtc - nowUtc
                         if (left in 1L..5 * 60_000L) {
                             dispatchWarningOnce(
@@ -1296,6 +1335,10 @@ object GameLockoutCoordinator {
             }
         }
         limitedAppVisible = sawLimitedApp
+        val youtubePassLeftMs = if (youtubeHeld) 0L else appPassTimers
+            .filter { appPassKey(it.packageName) == SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY }
+            .maxOfOrNull { it.expiresAtUtc - nowUtc } ?: 0L
+        publishYoutubePass(if (youtubePassLeftMs > 0L) nowElapsed + youtubePassLeftMs else 0L)
         handleRingingOrIdleOverlay(
             context = context,
             callActive = callActive,

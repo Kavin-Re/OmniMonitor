@@ -140,7 +140,10 @@ object SelfProtection {
 object OwnerWindow {
     const val TTL_MS = 2 * 60_000L
 
-    private data class State(val openedAtMs: Long, val endsOnLeave: Boolean)
+    /** While a page is opened again after the PIN, the home screen below it may still report itself. */
+    private const val SETTLE_MS = 1_500L
+
+    private data class State(val openedAtMs: Long, val endsOnLeave: Boolean, val staysOpenUntilMs: Long = 0L)
 
     @Volatile
     private var state: State? = null
@@ -157,19 +160,39 @@ object OwnerWindow {
     /** The one way to this app's own page in Android's settings. Without the window, the protection closes that page. */
     fun openAppInfo(context: Context): Boolean {
         open(endsOnLeave = true)
-        return runCatching {
-            context.startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return startAppInfo(context)
+    }
+
+    private fun startAppInfo(context: Context): Boolean = runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.isSuccess
+
+    /** After the PIN. Pages that were left with Home are opened again. The others are still below the PIN page. */
+    fun returnTo(activity: android.app.Activity, surface: GuardSurface, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        if (!surface.isLeftAtOnce) return
+        state = State(nowElapsedMs, endsOnLeave = true, staysOpenUntilMs = nowElapsedMs + SETTLE_MS)
+        // Settings closes this page at once when it gets a task of its own, or an action that asks to add the admin.
+        val opened = surface == GuardSurface.DEVICE_ADMIN && runCatching {
+            activity.startActivity(
+                Intent().setClassName(SelfProtectionPolicy.SETTINGS, DEVICE_ADMIN_PAGE)
+                    .putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, SelfProtection.adminComponent(activity))
             )
         }.isSuccess
+        // Uninstall is a button on that page.
+        if (!opened) startAppInfo(activity)
     }
+
+    private const val DEVICE_ADMIN_PAGE = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd"
 
     fun isOpen(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
         state?.let { nowElapsedMs - it.openedAtMs in 0 until TTL_MS } == true
 
-    fun onLeftForAnotherApp() {
-        if (state?.endsOnLeave == true) close()
+    fun onLeftForAnotherApp(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        val open = state ?: return
+        if (open.endsOnLeave && nowElapsedMs >= open.staysOpenUntilMs) close()
     }
 }
 

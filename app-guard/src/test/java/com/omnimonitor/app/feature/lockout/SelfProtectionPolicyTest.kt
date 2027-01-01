@@ -104,4 +104,29 @@ class SelfProtectionPolicyTest {
         assertNull(surface(settings, "", title = "Opciones para desarrolladores", held = owner))
         assertNull(surface("android", "Reiniciar en modo seguro", held = owner))
     }
+
+    @Test
+    fun securityAndPrivacy_cardsAboutOmniGuardAreClosed_andPermissionPromptsStayOpen() {
+        val own = OwnLabels("OmniGuard", "OmniGuard Browser & Settings Guard", "OmniGuard Notification & Media Guard")
+        val held = HeldAccess(admin = true, usage = true, overlay = true, listener = true, unrestrictedBattery = true)
+        val german = SystemTerms(
+            fullAccessCard = setOf("App mit vollem Gerätezugriff prüfen"),
+            notificationAccessCard = setOf("App mit Zugriff auf Benachrichtigungen prüfen")
+        )
+        fun look(text: String, terms: SystemTerms = SystemTerms(), now: HeldAccess = held) = SelfProtectionPolicy.surfaceOf(
+            SystemPage("com.google.android.permissioncontroller", text), own, terms, now
+        )
+        val card = "Review app with access to your notifications OmniGuard Remove access See more options"
+        assertEquals(GuardSurface.SPECIAL_ACCESS, look(card))
+        assertEquals("nothing to take away", null, look(card, now = held.copy(listener = false)))
+        assertEquals(null, look("Review app with access to your notifications Smartwatch Remove access"))
+        assertEquals(GuardSurface.SPECIAL_ACCESS, look("${german.notificationAccessCard.first()} OmniGuard Zugriff entfernen", german))
+        assertEquals(GuardSurface.ACCESSIBILITY, look("Review app with full device access ${own.accessibilityService} Remove access"))
+        assertEquals(GuardSurface.ACCESSIBILITY, look("${german.fullAccessCard.first()} ${own.accessibilityService}", german))
+        for (prompt in listOf(
+            "Allow OmniGuard to make and manage phone calls? Allow Don't allow",
+            "Allow OmniGuard to send you notifications? Allow Don't allow",
+            "Allow Chess to take pictures and record video? While using the app Only this time Don't allow"
+        )) assertEquals(prompt, null, look(prompt, german))
+    }
 }

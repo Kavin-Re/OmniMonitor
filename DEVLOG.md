@@ -1213,3 +1213,15 @@ PENDING DEVICE VERIFY:
 - Guard 673 tests per flavor, OmniMonitor 128, Sentinel 53, `core-common` 67, green with lint and both debug builds.
 - Known limits: Android does not tell other apps about touches inside many games, so the question can appear when the phone lies still during real play. Calls of other apps are not noticed without notification access.
 - Not run on a real phone.
+
+### 165. Time for One App, Protected Pages and "Security & Privacy" After the Audit of `5b214e4`
+- **The PIN on a protected page opened nothing (`closePage`, `OwnerWindow.returnTo`).** Home was pressed on every protected page, so nothing was left behind the PIN page, and the home screen ended the two minutes of access. Home is now pressed only for device admin and uninstall, where one tap is enough to remove OmniGuard. The PIN page waits for the home screen (800 ms at most, under the cover), and the right PIN opens the device admin page or App info again. Repeated events are ignored for 600 ms again.
+- **Lock Now ends app-only time** for good. It came back when Lock Now was over.
+- **App-only time no longer ends Lock Now or a study sprint**, which also hold the games. It is refused with the reason instead.
+- **One pass opens the app in all its limits.** An app with a separate limit needed the PIN twice, which also raised the PIN alert.
+- **One pass for YouTube covers the app and the website**, also in the web filter. "This App Only" still tells them apart.
+- **Security & privacy.** The card about notification access has its own "Remove access" button and names the app instead of the service. It is closed now. The titles of both cards are read in the phone's language. Permission prompts stay open.
+- New tests run the real tick and the real service (`AppPassTickTest`, `SystemPageWatcherTest`).
+- Guard 687 tests per flavor, OmniMonitor 128, Sentinel 53, `core-common` 67, green with lint and both debug builds.
+- Left open: a second "+15m" does not add up, "extra time left" can appear although the day still has time, the end of a pass is not logged, and the word "pool" on the page for extra time.
+- Not run on a real phone.

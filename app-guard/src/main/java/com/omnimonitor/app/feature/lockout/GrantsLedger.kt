@@ -78,7 +78,22 @@ object GrantsLedger {
         grants(context).startLockNow(
             LockGrantEntity("${rule.ruleId}:$TYPE_LOCK_NOW", rule.ruleId, TYPE_LOCK_NOW, minutes, null, nowUtc, until, source)
         )
+        endAppPasses(context, rule.ruleId)
         return until
+    }
+
+    /** Time for one app opens it in all its limits, so it may have been given from another limit than this one. */
+    private suspend fun endAppPasses(context: Context, ruleId: String) {
+        val dao = AppDatabase.getInstance(context).lockDao()
+        val held = dao.getMembersForRule(ruleId).filter { !it.excluded }
+            .mapTo(mutableSetOf()) { GameLockoutCoordinator.appPassKey(it.packageName) }
+        dao.getActiveTimers().filter { timer ->
+            timer.timerType == "APP_PASS" && (
+                GameLockoutCoordinator.appPassKey(timer.packageName) in held ||
+                    // Websites belong to the daily limit without being in its list.
+                    ruleId == GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID && timer.packageName.startsWith("webgame:")
+                )
+        }.forEach { dao.deactivateTimer(it.timerKey) }
     }
 
     suspend fun endLockNow(context: Context, ruleId: String) = grants(context).endType(ruleId, TYPE_LOCK_NOW)

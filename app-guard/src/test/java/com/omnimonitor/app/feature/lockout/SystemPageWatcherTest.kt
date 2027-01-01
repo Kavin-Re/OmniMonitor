@@ -72,7 +72,68 @@ class SystemPageWatcherTest {
     @Test
     fun uninstallDialog_opensTheOwnerCheck() {
         open("com.google.android.packageinstaller", "$label Do you want to uninstall this app?", "android.app.AlertDialog")
+        assertEquals(listOf(AccessibilityService.GLOBAL_ACTION_HOME), shadowOf(service).globalActionsPerformed)
+        assertEquals("the page waits for the home screen", emptyList<String?>(), shown)
+        // The launcher may say nothing when the dialog was on top of it.
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
         assertEquals(listOf<String?>(GuardSurface.UNINSTALL.name), shown)
+    }
+
+    @Test
+    fun aPageThatIsOnlyCovered_isNotLeft() {
+        open(settings, "$label Force stop Uninstall")
+        assertEquals(emptyList<Int>(), shadowOf(service).globalActionsPerformed)
+    }
+
+    @Test
+    fun fastTapsOnDeviceAdmin_goHomeOnce_andThenAskOnce() {
+        shadowOf(context.getSystemService(DevicePolicyManager::class.java)).setActiveAdmin(SelfProtection.adminComponent(context))
+        val page = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd"
+        open(settings, "$label Deactivate", page)
+        repeat(4) {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(125))
+            service.onAccessibilityEvent(
+                AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply { packageName = settings; className = page }
+            )
+        }
+        assertEquals(listOf(AccessibilityService.GLOBAL_ACTION_HOME), shadowOf(service).globalActionsPerformed)
+        open("com.motorola.launcher3", "Home", "com.android.launcher3.Launcher")
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+        assertEquals(listOf<String?>(GuardSurface.DEVICE_ADMIN.name), shown)
+    }
+
+    @Test
+    fun afterThePin_theDeviceAdminPageOpensAgain_andStaysOpen() {
+        shadowOf(context.getSystemService(DevicePolicyManager::class.java)).setActiveAdmin(SelfProtection.adminComponent(context))
+        val page = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd"
+        open(settings, "$label Deactivate", page)
+        open("com.motorola.launcher3", "Home", "com.android.launcher3.Launcher")
+        shown.clear()
+        val activity = Robolectric.buildActivity(android.app.Activity::class.java).create().get()
+        OwnerWindow.returnTo(activity, GuardSurface.DEVICE_ADMIN)
+        val started = shadowOf(activity).nextStartedActivity
+        assertEquals(page, started.component?.className)
+        assertEquals("Settings refuses a new task", 0, started.flags and Intent.FLAG_ACTIVITY_NEW_TASK)
+        open("com.motorola.launcher3", "Home", "com.android.launcher3.Launcher")
+        open(settings, "$label Deactivate", page)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        assertEquals(emptyList<String?>(), shown)
+        // Really leaving ends it.
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(2))
+        open("com.motorola.launcher3", "Home", "com.android.launcher3.Launcher")
+        open(settings, "$label Deactivate", page)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        assertEquals(listOf<String?>(GuardSurface.DEVICE_ADMIN.name), shown)
+    }
+
+    @Test
+    fun afterThePin_uninstallLeadsToAppInfo_andACoveredPageIsLeftAsItIs() {
+        val activity = Robolectric.buildActivity(android.app.Activity::class.java).create().get()
+        OwnerWindow.returnTo(activity, GuardSurface.APP_INFO)
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        OwnerWindow.returnTo(activity, GuardSurface.UNINSTALL)
+        assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(activity).nextStartedActivity.action)
+        assertTrue(OwnerWindow.isOpen())
     }
 
     @Test
@@ -121,6 +182,7 @@ class SystemPageWatcherTest {
         assertEquals(emptyList<String?>(), shown)
         open("com.motorola.launcher3", "Home", "com.android.launcher3.Launcher")
         open(settings, "$label Deactivate", page)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
         assertEquals(listOf<String?>(GuardSurface.DEVICE_ADMIN.name), shown)
     }
 
@@ -131,6 +193,7 @@ class SystemPageWatcherTest {
         open(installer, "$label Do you want to update this app?", "com.android.packageinstaller.PackageInstallerActivity")
         assertEquals(emptyList<String?>(), shown)
         open(installer, "$label Do you want to uninstall this app?", "com.android.packageinstaller.UninstallerActivity")
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
         assertEquals(listOf<String?>(GuardSurface.UNINSTALL.name), shown)
     }
 }

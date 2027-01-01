@@ -274,6 +274,8 @@ private fun ExtraTimeStep(
     var appOnly by remember(packageName) {
         mutableStateOf(canScopeToApp && SharedAppSessionManager.isSharedTarget(packageName))
     }
+    val isYoutube = GameLockoutCoordinator.appPassKey(packageName) == SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY
+    val scopeLabel = if (isYoutube) "YouTube" else appLabel
     PageTitle("Add Extra Time Today?")
     UsedToday(ruleId)
     if (canScopeToApp) {
@@ -281,7 +283,7 @@ private fun ExtraTimeStep(
             FilterChip(
                 selected = appOnly,
                 onClick = { appOnly = true },
-                label = { Text("Only $appLabel") }
+                label = { Text("Only $scopeLabel") }
             )
             FilterChip(
                 selected = !appOnly,
@@ -292,7 +294,7 @@ private fun ExtraTimeStep(
     }
     Text(
         if (appOnly && canScopeToApp) {
-            "Opens only $appLabel for 15 or 30 minutes. Games in the daily pool stay as they are."
+            "Opens only $scopeLabel${if (isYoutube) ", in the app and the browser," else ""} for 15 or 30 minutes. Games in the daily pool stay as they are."
         } else {
             "Only for today. Tomorrow's limit stays the same."
         },
