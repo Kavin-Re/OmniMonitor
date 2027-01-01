@@ -324,7 +324,7 @@ fun LockoutRoute(
         val accessNow = LiveAccess.read(context)
         access = accessNow
         setupPlan = SetupPlan.load(context, accessNow, GuardMonitorService.isRunning.value)
-        withContext(Dispatchers.IO) {
+        withContext(ScreenWork.dispatcher) {
             val defaultRule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
             discoveredGames = GameLockoutCoordinator.discoverInstalledGames(context, defaultRule.ruleId)
             activeSuspensions = dao.getActiveSuspensions()
@@ -390,7 +390,7 @@ fun LockoutRoute(
 
     // Call only from inside gate.require.
     suspend fun applyQuickPreset(minutes: Int, enable: Boolean, weekends: Boolean = false) {
-        withContext(Dispatchers.IO) {
+        withContext(ScreenWork.dispatcher) {
             // Read the rule again: it may have changed while the PIN dialog was open.
             val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
             dao.upsertRule(
@@ -414,7 +414,7 @@ fun LockoutRoute(
 
     // Call only from inside gate.require. The daily limit stays as it is and is back after the daily reset.
     suspend fun setPausedToday(pause: Boolean) {
-        withContext(Dispatchers.IO) {
+        withContext(ScreenWork.dispatcher) {
             val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
             if (!rule.enabled) dao.upsertRule(rule.copy(enabled = true, updatedAtUtc = System.currentTimeMillis()))
             if (pause) {
@@ -430,7 +430,7 @@ fun LockoutRoute(
 
     /** Ending Parent Mode needs no PIN. Call the start only from inside gate.require. */
     suspend fun switchParentMode(start: Boolean) {
-        withContext(Dispatchers.IO) {
+        withContext(ScreenWork.dispatcher) {
             if (start) ParentModeManager.startForOwner(context, "console") else ParentModeManager.endNow(context)
         }
         statusMessage = if (start) "Parent Mode is on. ${ParentModeManager.HOW_IT_ENDS}" else "Parent Mode is off. Limits work again."
@@ -439,7 +439,7 @@ fun LockoutRoute(
 
     fun addTime(minutes: Int) = gate.require("Add ${minutesLabel(minutes)} for today") {
         scope.launch {
-            val (result, now) = withContext(Dispatchers.IO) {
+            val (result, now) = withContext(ScreenWork.dispatcher) {
                 val result = ExtraTime.add(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, minutes, "console")
                 if (!result.isFull) {
                     GameLockoutCoordinator.releaseAllLocks(context)
@@ -458,7 +458,7 @@ fun LockoutRoute(
 
     fun givePass(minutes: Int) = gate.require("Open everything for ${minutesLabel(minutes)}") {
         scope.launch {
-            withContext(Dispatchers.IO) {
+            withContext(ScreenWork.dispatcher) {
                 startQuickPass(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, minutes, "console")
             }
             statusMessage = "Everything is open for ${minutesLabel(minutes)}."
@@ -469,7 +469,7 @@ fun LockoutRoute(
     // Call only from inside gate.require.
     fun setLimited(packages: List<String>, limited: Boolean, name: String) {
         scope.launch {
-            withContext(Dispatchers.IO) {
+            withContext(ScreenWork.dispatcher) {
                 packages.forEach {
                     GameLockoutCoordinator.setAppPoolMembership(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID, it, limited)
                 }
@@ -553,7 +553,7 @@ fun LockoutRoute(
                 gate.require("Save the limit for ${draft.name}") {
                     editedLimit = null
                     scope.launch {
-                        withContext(Dispatchers.IO) { SeparateLimits.save(context, draft) }
+                        withContext(ScreenWork.dispatcher) { SeparateLimits.save(context, draft) }
                         GameLockoutCoordinator.startEnforcementService(context)
                         statusMessage = "${draft.name}: ${minutesLabel(draft.minutes)} a day, counted from now on."
                         refreshState()
@@ -567,7 +567,7 @@ fun LockoutRoute(
     OwnerGateDialog(gate)
 
     LaunchedEffect(selectedTab) {
-        if (selectedTab == 1 && otherApps.isEmpty()) otherApps = withContext(Dispatchers.IO) { findOtherApps(context) }
+        if (selectedTab == 1 && otherApps.isEmpty()) otherApps = withContext(ScreenWork.dispatcher) { findOtherApps(context) }
     }
 
     if (showQrScanner) {
@@ -577,7 +577,7 @@ fun LockoutRoute(
             onScanned = { raw ->
                 scope.launch {
                     val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                    val outcome = withContext(Dispatchers.IO) {
+                    val outcome = withContext(ScreenWork.dispatcher) {
                         QrPairingAndCommandHandler.handleScannedPayload(
                             context, dao, raw, nowUtc,
                             ownerAuthorized = OwnerAuth.isAuthorized(context, dao)
@@ -589,7 +589,7 @@ fun LockoutRoute(
                             if (autoSetChildAfterScan && ChildModePolicy.canSwitchRole(deviceRole, DeviceRole.CHILD_MANAGED, isOwner, true)) {
                                 deviceRole = DeviceRole.CHILD_MANAGED
                                 ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
-                                withContext(Dispatchers.IO) {
+                                withContext(ScreenWork.dispatcher) {
                                     GameLockoutCoordinator.activateChildProtectionDefaults(context)
                                 }
                                 statusMessage = "${outcome.message} Ready — My Space & Focus Guard active."
@@ -1079,7 +1079,7 @@ fun LockoutRoute(
                                     val mins = if (enabled) 30 else 0
                                     holidayGraceOn = enabled
                                     scope.launch {
-                                        withContext(Dispatchers.IO) {
+                                        withContext(ScreenWork.dispatcher) {
                                             val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
                                             GrantsLedger.setHolidayGrace(
                                                 context, rule, mins, TrustedTimeClock.now(context = context).trustedUtcMs, "owner"
@@ -1099,7 +1099,7 @@ fun LockoutRoute(
                                     OutlinedButton(onClick = {
                                         gate.require("Start a study timer") {
                                             scope.launch {
-                                                val applied = withContext(Dispatchers.IO) { GameLockoutCoordinator.startStudySprint(context, sprintMin) }
+                                                val applied = withContext(ScreenWork.dispatcher) { GameLockoutCoordinator.startStudySprint(context, sprintMin) }
                                                 statusMessage = "Study time for ${applied}m. A Quick Pass ends it earlier."
                                                 refreshState()
                                             }
@@ -1109,7 +1109,7 @@ fun LockoutRoute(
                                 TextButton(onClick = {
                                     gate.require("Stop the study timer") {
                                         scope.launch {
-                                            withContext(Dispatchers.IO) { GameLockoutCoordinator.stopStudySprint(context) }
+                                            withContext(ScreenWork.dispatcher) { GameLockoutCoordinator.stopStudySprint(context) }
                                             statusMessage = "The study timer is off."
                                             refreshState()
                                         }
@@ -1171,7 +1171,7 @@ fun LockoutRoute(
                                 onCheckedChange = { on ->
                                     gate.require(if (on) "Turn on ${rule.name}" else "Turn off ${rule.name}") {
                                         scope.launch {
-                                            withContext(Dispatchers.IO) {
+                                            withContext(ScreenWork.dispatcher) {
                                                 dao.upsertRule(rule.copy(enabled = on, updatedAtUtc = System.currentTimeMillis()))
                                             }
                                             refreshState()
@@ -1196,7 +1196,7 @@ fun LockoutRoute(
                                 TextButton(onClick = {
                                     gate.require("Delete ${rule.name}") {
                                         scope.launch {
-                                            withContext(Dispatchers.IO) { dao.deleteCustomRuleWithMembers(rule.ruleId) }
+                                            withContext(ScreenWork.dispatcher) { dao.deleteCustomRuleWithMembers(rule.ruleId) }
                                             statusMessage = "Deleted ${rule.name}."
                                             refreshState()
                                         }
@@ -1222,7 +1222,7 @@ fun LockoutRoute(
                                 OutlinedButton(onClick = { editsPin = !editsPin }) { Text("Change PIN") }
                                 OutlinedButton(onClick = {
                                     gate.require("Create new recovery codes") {
-                                        scope.launch { withContext(Dispatchers.IO) { OwnerSetupSecrets.createRecoveryCodes(dao) } }
+                                        scope.launch { withContext(ScreenWork.dispatcher) { OwnerSetupSecrets.createRecoveryCodes(dao) } }
                                     }
                                 }) { Text("New Recovery Codes") }
                             }
@@ -1247,7 +1247,7 @@ fun LockoutRoute(
                                             newPin.clear()
                                             // Whoever set the PIN is the owner, so show them the codes without asking again.
                                             OwnerSession.open()
-                                            withContext(Dispatchers.IO) {
+                                            withContext(ScreenWork.dispatcher) {
                                                 OwnerSetupSecrets.ensureRecoveryCodes(dao)
                                                 if (isFirst) {
                                                     GameLockoutCoordinator.activateSharedDeviceDefaults(
@@ -1271,7 +1271,7 @@ fun LockoutRoute(
                                             statusMessage = "The PIN is removed."
                                             scope.launch {
                                                 // Without any code left, nobody could get past the protection.
-                                                withContext(Dispatchers.IO) { SelfProtection.reconcile(context, dao) }
+                                                withContext(ScreenWork.dispatcher) { SelfProtection.reconcile(context, dao) }
                                                 refreshState()
                                             }
                                         }
@@ -1327,7 +1327,7 @@ fun LockoutRoute(
                             SwitchRow(checked = partnerMode, onCheckedChange = { on ->
                                 gate.require("Change screenshot protection") {
                                     scope.launch {
-                                        withContext(Dispatchers.IO) { totpConfig?.let { dao.upsertTotpConfig(it.copy(partnerMode = on)) } }
+                                        withContext(ScreenWork.dispatcher) { totpConfig?.let { dao.upsertTotpConfig(it.copy(partnerMode = on)) } }
                                         refreshState()
                                     }
                                 }
@@ -1370,7 +1370,7 @@ fun LockoutRoute(
                                     onClick = {
                                         val code = totpConfirmInput
                                         scope.launch {
-                                            val ok = withContext(Dispatchers.IO) {
+                                            val ok = withContext(ScreenWork.dispatcher) {
                                                 OwnerAuth.isAuthorized(context, dao) &&
                                                     OwnerSetupSecrets.confirmTotpSetup(
                                                         dao, code, TrustedTimeClock.now().trustedUtcMs
@@ -1413,7 +1413,7 @@ fun LockoutRoute(
                                 OutlinedButton(onClick = {
                                     gate.require("Open all closed apps") {
                                         scope.launch {
-                                            val count = withContext(Dispatchers.IO) {
+                                            val count = withContext(ScreenWork.dispatcher) {
                                                 GrantsLedger.endLockNow(context, GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)
                                                 GameLockoutCoordinator.releaseAllLocks(context)
                                             }
@@ -1426,7 +1426,7 @@ fun LockoutRoute(
                                     gate.require("Export the list of events") {
                                         scope.launch {
                                             val csv = PartnerDigestExporter.exportPrivacyMinimalCsv(rules, ruleUsage.values.mapNotNull { it.today }, events)
-                                            val outFile = withContext(Dispatchers.IO) {
+                                            val outFile = withContext(ScreenWork.dispatcher) {
                                                 ShareLinkUtils.shareCsv(
                                                     context, "OmniGuard events", "omnimonitor_digest_${System.currentTimeMillis()}.csv", csv
                                                 )
@@ -1470,7 +1470,7 @@ fun LockoutRoute(
                                         scope.launch {
                                             deviceRole = DeviceRole.CHILD_MANAGED
                                             ParentCommandEngine.setRole(context, DeviceRole.CHILD_MANAGED)
-                                            withContext(Dispatchers.IO) {
+                                            withContext(ScreenWork.dispatcher) {
                                                 GameLockoutCoordinator.activateChildProtectionDefaults(context)
                                             }
                                             GameLockoutCoordinator.startEnforcementService(context)
@@ -1960,7 +1960,7 @@ fun LockoutRoute(
                                 )
                                 Button(onClick = {
                                     scope.launch {
-                                        statusMessage = withContext(Dispatchers.IO) {
+                                        statusMessage = withContext(ScreenWork.dispatcher) {
                                             GameLockoutCoordinator.applySignedParentCommand(context, commandTokenInput)
                                         }
                                         commandTokenInput = ""
@@ -1975,7 +1975,7 @@ fun LockoutRoute(
                                         Button(onClick = {
                                             gate.require("Turn on Device Owner protection") {
                                                 scope.launch {
-                                                    statusMessage = withContext(Dispatchers.IO) { switchProtection(context, dao, on = true) }
+                                                    statusMessage = withContext(ScreenWork.dispatcher) { switchProtection(context, dao, on = true) }
                                                     refreshState()
                                                 }
                                             }
@@ -1983,7 +1983,7 @@ fun LockoutRoute(
                                         OutlinedButton(onClick = {
                                             gate.require("Release Device Owner protection") {
                                                 scope.launch {
-                                                    statusMessage = withContext(Dispatchers.IO) { switchProtection(context, dao, on = false) }
+                                                    statusMessage = withContext(ScreenWork.dispatcher) { switchProtection(context, dao, on = false) }
                                                     refreshState()
                                                 }
                                             }

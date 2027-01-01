@@ -359,7 +359,7 @@ class GameLaunchPromptTest {
                 .putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, game)
                 .putExtra(LockedAppActivity.EXTRA_REASON, "Time is up")
             scenario.onActivity { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it, lock) }
-            compose.waitUntil(10_000) { shows("Time is up") && shows("Go Home") }
+            compose.waitOnMain(10_000) { shows("Time is up") && shows("Go Home") }
             assertFalse(shows("Play ("))
         }
     }

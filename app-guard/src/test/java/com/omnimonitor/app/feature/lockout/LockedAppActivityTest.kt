@@ -66,7 +66,7 @@ class LockedAppActivityTest {
     private fun shows(text: String) =
         compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
 
-    private fun waitFor(what: () -> Boolean) = compose.waitUntil(30_000) { what() }
+    private fun waitFor(what: () -> Boolean) = compose.waitOnMain(30_000) { what() }
 
     private fun openDoor(pin: String) {
         waitFor { shows(PARENT_DOOR_LABEL) }

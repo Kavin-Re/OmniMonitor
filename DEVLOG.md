@@ -1194,7 +1194,8 @@ PENDING DEVICE VERIFY:
 - **Browsers.** They were already found by asking Android who opens any web address; now with `http` too, and also when only the monitor is running. A browser is never limited as a whole. One that shows only page titles, not addresses, cannot be read; there the web filter is what blocks game websites.
 - **Play Instant** ended in December 2025. Should such an app still open, Android reports it as `android.instant_app`, and that counts as a game now. Shortcuts and notifications had no gap: what is on the screen counts, not how it was opened.
 - "bank" and "upi" in a name no longer exempt an app that Android calls a game ("stupid…").
-- CI of `36c48d1` failed once in `SelfProtectionCardTest` (`CalledFromWrongThreadException`), and the next three screen tests failed after it. The Compose test rule goes on after background work on the worker thread, which a phone does not do. It did not happen in any local run. CI now prints the whole error.
-- Guard 637 tests per flavor, green with lint and all debug and release builds.
+- **CI failed for `36c48d1` and `e836169` in the unlock step of `SelfProtectionCardTest`**, once with `CalledFromWrongThreadException` and once by waiting for ever. After background work the Compose test rule goes on with the worker thread, which a phone does not do. Screens now use `ScreenWork.dispatcher`, which is `Dispatchers.IO` in the app and the main thread in tests. The error never came in a local run, also not in 540 tries under load, so the cause is concluded and not caught in the act. CI prints whole errors now.
+- **Number keys:** two touches before the field is drawn again both count. Before, the first digit could get lost.
+- Guard 639 tests per flavor, green with lint and all debug and release builds, before the idle pause of `863a9dc` was merged in. That commit breaks five tests of its own (time cues, usage and the usage view).
 - Known limit: Play Store apps that are only a website shown by Chrome (Trusted Web Activity) are locked when they open, but the time inside counts as Chrome.
 - Not run on a real phone.

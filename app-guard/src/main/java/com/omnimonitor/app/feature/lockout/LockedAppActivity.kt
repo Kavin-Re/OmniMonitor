@@ -62,7 +62,6 @@ import com.omnimonitor.app.ui.components.StatusTone
 import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
 import com.omnimonitor.app.ui.theme.OmniMonitorTheme
 import com.omnimonitor.app.ui.theme.OmniMotion
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -249,7 +248,7 @@ class LockedAppActivity : ComponentActivity() {
                         // Asked again only when the shown time has come. Another limit may have started meanwhile.
                         if (explanation == null || (explanation?.first?.untilUtc ?: Long.MAX_VALUE) <= nowUtc) {
                             val hadReason = explanation != null
-                            explanation = withContext(Dispatchers.IO) {
+                            explanation = withContext(ScreenWork.dispatcher) {
                                 LockExplanation.load(applicationContext, ruleId, nowUtc)?.let { it to it.opensAgain(nowUtc) }
                             }
                             if (explanation == null) {
@@ -268,14 +267,14 @@ class LockedAppActivity : ComponentActivity() {
                     while (true) {
                         delay(2_000L)
                         val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                        val activePass = withContext(Dispatchers.IO) {
+                        val activePass = withContext(ScreenWork.dispatcher) {
                             val running = dao.getActiveTimers().filter { it.ruleId == ruleId && it.expiresAtUtc > nowUtc }
                             // A pass does not open anything during a study sprint, so closing now would only start a loop.
                             running.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" } &&
                                 running.none { it.timerType == "STUDY_SPRINT" }
                         }
                         if (activePass) {
-                            withContext(Dispatchers.IO) {
+                            withContext(ScreenWork.dispatcher) {
                                 GameLockoutCoordinator.currentlyLockedPackages = emptySet()
                                 GameLockoutCoordinator.tickEnforcement(applicationContext)
                             }
@@ -484,13 +483,13 @@ class LockedAppActivity : ComponentActivity() {
                         onScanned = { raw ->
                             scope.launch {
                                 val dao = AppDatabase.getInstance(applicationContext).lockDao()
-                                val outcome = withContext(Dispatchers.IO) {
+                                val outcome = withContext(ScreenWork.dispatcher) {
                                     QrPairingAndCommandHandler.handleScannedPayload(
                                         applicationContext, dao, raw, TrustedTimeClock.now().trustedUtcMs, ownerAuthorized = false
                                     )
                                 }
                                 if (outcome is QrFamilyOutcome.CommandApplied) {
-                                    withContext(Dispatchers.IO) {
+                                    withContext(ScreenWork.dispatcher) {
                                         GameLockoutCoordinator.currentlyLockedPackages = emptySet()
                                         GameLockoutCoordinator.tickEnforcement(applicationContext)
                                     }

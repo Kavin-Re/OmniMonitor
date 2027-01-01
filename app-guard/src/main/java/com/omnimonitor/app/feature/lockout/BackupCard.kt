@@ -88,7 +88,7 @@ class BackupActions internal constructor(private val context: Context, private v
         }
         val secret = passphrase.toCharArray()
         work {
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(ScreenWork.dispatcher) {
                 runCatching {
                     val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("The chosen file cannot be written.")
                     out.use { GuardBackup.export(context, it, secret) }
@@ -115,7 +115,7 @@ class BackupActions internal constructor(private val context: Context, private v
         }
         val secret = passphrase.toCharArray()
         work {
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(ScreenWork.dispatcher) {
                 runCatching {
                     // The picker can stay open longer than the owner session lasts.
                     check(OwnerAuth.isAuthorized(context, AppDatabase.getInstance(context).lockDao())) {

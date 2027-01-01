@@ -34,7 +34,6 @@ import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -92,7 +91,7 @@ fun SelfProtectionCard(
     var changes by remember { mutableIntStateOf(0) }
     var confirmRemoval by remember { mutableStateOf(false) }
     var showComputerSetup by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(refreshKey, changes) { state = withContext(Dispatchers.IO) { SelfProtectionState.read(context, dao) } }
+    LaunchedEffect(refreshKey, changes) { state = withContext(ScreenWork.dispatcher) { SelfProtectionState.read(context, dao) } }
 
     fun changed(message: String) {
         changes++
@@ -130,7 +129,7 @@ fun SelfProtectionCard(
         SwitchRow(checked = state.enabled, onCheckedChange = { on ->
             gate.require(if (on) "Protect OmniGuard from being removed" else "Stop protecting OmniGuard") {
                 scope.launch {
-                    changed(withContext(Dispatchers.IO) { switchProtection(context, dao, on) })
+                    changed(withContext(ScreenWork.dispatcher) { switchProtection(context, dao, on) })
                 }
             }
         }) {
@@ -249,7 +248,7 @@ fun SelfProtectionCard(
                     gate.require("Give up protection and uninstall") {
                         confirmRemoval = false
                         scope.launch {
-                            val released = withContext(Dispatchers.IO) { SelfProtection.release(context, giveUpAdmin = true) }
+                            val released = withContext(ScreenWork.dispatcher) { SelfProtection.release(context, giveUpAdmin = true) }
                             if (released) {
                                 OwnerWindow.open(endsOnLeave = false)
                                 runCatching { context.startActivity(Intent(Intent.ACTION_DELETE, packageUri(context))) }

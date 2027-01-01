@@ -12,7 +12,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.database.entity.LockEventEntity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -37,7 +39,7 @@ class OwnerGateActionTest {
         val fake = FakeLockDao()
         val slow = object : LockDao by fake {
             override suspend fun insertLockEvent(event: LockEventEntity): Long {
-                if (event.eventType == "OWNER_CHANGE") delay(300)
+                if (event.eventType == "OWNER_CHANGE") withContext(Dispatchers.IO) { delay(300) }
                 return fake.insertLockEvent(event)
             }
         }
@@ -48,12 +50,12 @@ class OwnerGateActionTest {
         }
         var runs = 0
         compose.runOnUiThread { gate.require("Pause the game limit") { runs++ } }
-        compose.waitUntil(30_000) { gate.pending != null }
+        compose.waitOnMain(30_000) { gate.pending != null }
         compose.typeCode(OWNER_GATE_INPUT_TAG, "482913")
         compose.onNodeWithText("Unlock").performClick()
-        compose.waitUntil(30_000) { gate.pending == null }
+        compose.waitOnMain(30_000) { gate.pending == null }
         compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).assertCountEquals(0)
-        compose.waitUntil(10_000) { runs == 1 }
+        compose.waitOnMain(10_000) { runs == 1 }
         assertTrue(fake.events.any { it.eventType == "OWNER_CHANGE" && it.detail == "Pause the game limit" })
     }
 }

@@ -65,7 +65,7 @@ class BackupAndPinScreenTest {
     private fun shows(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
 
     /** Runs the main thread too, also when [condition] does not look at the screen. */
-    private fun until(condition: () -> Boolean) = compose.waitUntil(30_000) {
+    private fun until(condition: () -> Boolean) = compose.waitOnMain(30_000) {
         compose.waitForIdle()
         condition()
     }

@@ -1,5 +1,6 @@
 package com.omniguard.app
 
+import com.omnimonitor.app.feature.lockout.waitOnMain
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -41,7 +42,7 @@ class SharedPhoneScreensTest {
 
     private fun shows(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 
-    private fun waitFor(what: () -> Boolean) = compose.waitUntil(30_000) { what() }
+    private fun waitFor(what: () -> Boolean) = compose.waitOnMain(30_000) { what() }
 
     @Before
     fun setUp() {

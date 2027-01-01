@@ -7,9 +7,13 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isToggleable
@@ -65,17 +69,17 @@ class OwnerPageScreenTest {
         launch().use { scenario ->
             lateinit var activity: LockedAppActivity
             scenario.onActivity { activity = it }
-            compose.waitUntil(30_000) { shows(GuardSurface.APP_INFO.explanation) }
+            compose.waitOnMain(30_000) { shows(GuardSurface.APP_INFO.explanation) }
             assertFalse(shows("Fingerprint"))
             compose.onAllNodesWithTag(keyTag(OWNER_PAGE_INPUT_TAG, 4)).assertCountEquals(0)
             compose.onNodeWithText(PARENT_DOOR_LABEL).performScrollTo().performClick()
             compose.typeCode(OWNER_PAGE_INPUT_TAG, "1111")
             compose.onNodeWithText("Open Page").performScrollTo().performClick()
-            compose.waitUntil(30_000) { shows("That PIN did not match") }
+            compose.waitOnMain(30_000) { shows("That PIN did not match") }
             assertFalse(OwnerWindow.isOpen())
             compose.typeCode(OWNER_PAGE_INPUT_TAG, "4829")
             compose.onNodeWithText("Open Page").performScrollTo().performClick()
-            compose.waitUntil(30_000) { activity.isFinishing }
+            compose.waitOnMain(30_000) { activity.isFinishing }
             assertTrue(OwnerWindow.isOpen())
             assertTrue(runBlocking { dao.getActiveTimers() }.isEmpty())
         }
@@ -90,7 +94,7 @@ class OwnerPageScreenTest {
             )
         }
         launch().use { scenario ->
-            compose.waitUntil(30_000) { shows("This page is for a parent") }
+            compose.waitOnMain(30_000) { shows("This page is for a parent") }
             compose.mainClock.advanceTimeBy(5_000)
             compose.waitForIdle()
             scenario.onActivity { assertFalse(it.isFinishing) }
@@ -111,7 +115,7 @@ class SelfProtectionCardTest {
 
     private fun shows(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
 
-    private fun waitFor(text: String) = compose.waitUntil(30_000) { shows(text) }
+    private fun waitFor(text: String) = compose.waitOnMain(30_000) { shows(text) }
 
     private fun showCard() {
         val dao = AppDatabase.getInstance(context).lockDao()
@@ -127,10 +131,38 @@ class SelfProtectionCardTest {
     private fun unlock() {
         waitFor("Unlock to see and change this.")
         compose.onNodeWithText("Unlock").performClick()
-        compose.waitUntil(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitOnMain(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
         compose.typeCode(OWNER_GATE_INPUT_TAG, "4829")
         compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
-        compose.waitUntil(30_000) { shows("Stronger Protection") }
+        compose.waitOnMain(30_000) { shows("Stronger Protection") }
+    }
+
+    @Test
+    fun anUnlockedAction_runsOnTheMainThread() {
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        var ranOn: Thread? = null
+        val dao = AppDatabase.getInstance(context).lockDao()
+        compose.setContent {
+            val gate = rememberOwnerGate(dao)
+            OwnerGateDialog(gate)
+            LaunchedEffect(Unit) { gate.require("Test") { ranOn = Thread.currentThread() } }
+        }
+        compose.waitOnMain(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.typeCode(OWNER_GATE_INPUT_TAG, "4829")
+        compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
+        compose.waitOnMain(30_000) { ranOn != null }
+        assertEquals(android.os.Looper.getMainLooper().thread, ranOn)
+    }
+
+    @Test
+    fun twoQuickTouchesOnTheNumberKeys_bothCount() {
+        var code by androidx.compose.runtime.mutableStateOf("")
+        compose.setContent { OwnerCodeField(code, { code = it }, "pin", onDone = {}) }
+        compose.mainClock.autoAdvance = false
+        val keys = listOf(4, 8).map { compose.onNode(hasTestTag(keyTag("pin", it))).fetchSemanticsNode() }
+        // Both touches arrive before the next frame.
+        compose.runOnUiThread { keys.forEach { it.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!() } }
+        assertEquals("48", code)
     }
 
     @Test
@@ -138,7 +170,7 @@ class SelfProtectionCardTest {
         showCard()
         waitFor("Set a parent PIN or codes from a second phone first.")
         compose.onNode(isToggleable()).performClick()
-        compose.waitUntil(30_000) { message.isNotEmpty() }
+        compose.waitOnMain(30_000) { message.isNotEmpty() }
         assertFalse(SelfProtection.isEnabled(context))
     }
 
@@ -183,7 +215,7 @@ class SelfProtectionCardTest {
         compose.onNodeWithText("Remove OmniGuard…").performScrollTo().performClick()
         waitFor("Remove OmniGuard?")
         compose.onNode(hasText("Remove") and hasAnyAncestor(isDialog())).performClick()
-        compose.waitUntil(30_000) { "Protection is off" in message }
+        compose.waitOnMain(30_000) { "Protection is off" in message }
         assertFalse(DeviceOwnerEnforcer.isHardened(context))
         assertEquals(Intent.ACTION_DELETE, shadowOf(compose.activity).nextStartedActivity.action)
     }
@@ -202,6 +234,6 @@ class SelfProtectionCardTest {
         }
         waitFor("Use as a Shared Phone")
         compose.onNodeWithText("Use as a Shared Phone").performScrollTo().performClick()
-        compose.waitUntil(30_000) { ParentCommandEngine.getRole(context) == DeviceRole.STANDALONE }
+        compose.waitOnMain(30_000) { ParentCommandEngine.getRole(context) == DeviceRole.STANDALONE }
     }
 }

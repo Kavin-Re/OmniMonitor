@@ -29,9 +29,9 @@ class LivePermissionTest {
         val before = ready()
         ShadowSettings.setCanDrawOverlays(true)
         compose.mainClock.advanceTimeBy(LiveAccess.RECHECK_MS + 500)
-        compose.waitUntil(5_000) { ready() == before + 1 }
+        compose.waitOnMain(5_000) { ready() == before + 1 }
         ShadowSettings.setCanDrawOverlays(false)
         compose.mainClock.advanceTimeBy(LiveAccess.RECHECK_MS + 500)
-        compose.waitUntil(5_000) { ready() == before }
+        compose.waitOnMain(5_000) { ready() == before }
     }
 }

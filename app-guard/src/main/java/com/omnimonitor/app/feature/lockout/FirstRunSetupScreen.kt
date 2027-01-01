@@ -41,7 +41,6 @@ import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.notifications.NotificationAccess
 import com.omnimonitor.app.core.resilience.ProcessRestarter
 import com.omnimonitor.app.ui.components.GroupedSection
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -120,7 +119,7 @@ private fun NewPinAfterRestore(notice: GuardBackup.RestoreNotice, onFinished: ()
                 message = newPin.problem
                 if (message == null) scope.launch {
                     val dao = AppDatabase.getInstance(context).lockDao()
-                    withContext(Dispatchers.IO) { GuardBackup.finishWithNewPin(context, dao, newPin.pin) }
+                    withContext(ScreenWork.dispatcher) { GuardBackup.finishWithNewPin(context, dao, newPin.pin) }
                     if (OwnerSetupSecrets.recoveryCodes.value.isEmpty()) onFinished()
                 }
             },
@@ -148,7 +147,7 @@ private fun NewSetup(onFinished: () -> Unit, onOpenConsole: () -> Unit, onRestor
     val hasRoot = remember { RootShellExecutor.hasSuBinary() }
 
     /** This screen also opens when an authenticator lock exists but no PIN does. */
-    suspend fun isAllowed() = withContext(Dispatchers.IO) {
+    suspend fun isAllowed() = withContext(ScreenWork.dispatcher) {
         OwnerAuth.isAuthorized(context, AppDatabase.getInstance(context).lockDao())
     }
 
@@ -193,7 +192,7 @@ private fun NewSetup(onFinished: () -> Unit, onOpenConsole: () -> Unit, onRestor
                         setupMsg = "This phone already has a lock. Tap \"Skip for Now\" and unlock it there first."
                         return@launch
                     }
-                    val report = withContext(Dispatchers.IO) {
+                    val report = withContext(ScreenWork.dispatcher) {
                         setUpSharedPhone(context, newPin.pin, includeYoutube, includeSpotify, limitMins, protectItself, hasRoot)
                     }
                     report?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }

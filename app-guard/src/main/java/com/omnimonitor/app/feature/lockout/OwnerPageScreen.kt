@@ -34,7 +34,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -57,7 +56,7 @@ fun OwnerPageScreen(surface: GuardSurface, onAllowed: () -> Unit, onLeave: () ->
         if (checking) return
         checking = true
         scope.launch {
-            val outcome = withContext(Dispatchers.IO) { allowPage(context, surface, code) }
+            val outcome = withContext(ScreenWork.dispatcher) { allowPage(context, surface, code) }
             checking = false
             if (outcome.authorized) {
                 onAllowed()

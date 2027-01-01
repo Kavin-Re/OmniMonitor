@@ -63,7 +63,6 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -96,7 +95,7 @@ private fun rememberUsageDays(): List<UsageDay>? {
     LaunchedEffect(context, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                days = withContext(Dispatchers.IO) {
+                days = withContext(ScreenWork.dispatcher) {
                     runCatching {
                         val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
                         val now = TrustedTimeClock.now(context = context).trustedUtcMs

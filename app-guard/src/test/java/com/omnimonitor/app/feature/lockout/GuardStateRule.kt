@@ -1,12 +1,15 @@
 package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import com.omniguard.app.PrivilegedShellExecutor
 import com.omnimonitor.app.core.database.AppDatabase
 import java.lang.reflect.Modifier
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.rules.ExternalResource
@@ -26,6 +29,7 @@ class GuardStateRule : ExternalResource() {
     }
 
     private fun reset() {
+        ScreenWork.dispatcher = Handler(Looper.getMainLooper()).asCoroutineDispatcher()
         AppDatabase.replaceWhileClosed { }
         PrivilegedShellExecutor.testExecutor = null
         OwnerSession.clear()

@@ -31,6 +31,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import com.omnimonitor.app.core.security.AppLockGuard
 import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
 import java.util.WeakHashMap
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -179,11 +179,18 @@ internal fun OwnerCodeField(
             LaunchedEffect(Unit) { if (keyboard) focus.requestFocus() }
         }
         if (!keyboard) {
+            // Two quick touches can come before the field is drawn again. Both have to count.
+            var latest by remember { mutableStateOf(code) }
+            SideEffect { latest = code }
+            fun typed(next: String) {
+                latest = next
+                onChange(next)
+            }
             NumberKeypad(
                 fieldTag = tag,
-                onDigit = { onChange((code + it).take(MAX_CODE_LENGTH)) },
-                onDelete = { onChange(code.dropLast(1)) },
-                onClear = { onChange("") }
+                onDigit = { typed((latest + it).take(MAX_CODE_LENGTH)) },
+                onDelete = { typed(latest.dropLast(1)) },
+                onClear = { typed("") }
             )
         }
         TextButton(onClick = {
@@ -236,7 +243,7 @@ fun ColumnScope.RecoveryCodesPanel(codes: List<String>, doneLabel: String, onDon
         OwnerSession.onPickerResult()
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val saved = withContext(Dispatchers.IO) {
+            val saved = withContext(ScreenWork.dispatcher) {
                 runCatching {
                     context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(recoveryCodesText(codes).toByteArray()) }
                 }.isSuccess

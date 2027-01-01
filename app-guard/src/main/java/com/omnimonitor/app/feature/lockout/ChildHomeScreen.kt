@@ -32,7 +32,6 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.omnimonitor.app.core.database.AppDatabase
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -70,7 +69,7 @@ fun ChildHomeScreen(openUsage: Boolean = false, navigationRequest: Int = 0, modi
                     OutlinedButton(
                         onClick = {
                             scope.launch {
-                                withContext(Dispatchers.IO) { ParentModeManager.endNow(context) }
+                                withContext(ScreenWork.dispatcher) { ParentModeManager.endNow(context) }
                                 changes++
                             }
                         },
@@ -102,7 +101,7 @@ private fun ParentDoorDialog(onDismiss: () -> Unit) {
         checking = true
         scope.launch {
             val entered = code
-            val outcome = withContext(Dispatchers.IO) { OwnerAuth.unlock(context, AppDatabase.getInstance(context).lockDao(), entered) }
+            val outcome = withContext(ScreenWork.dispatcher) { OwnerAuth.unlock(context, AppDatabase.getInstance(context).lockDao(), entered) }
             checking = false
             code = ""
             if (outcome.authorized) onDismiss() else error = outcome.message

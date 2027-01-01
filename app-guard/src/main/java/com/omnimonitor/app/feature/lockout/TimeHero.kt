@@ -35,7 +35,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
 import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
@@ -120,7 +119,7 @@ internal fun rememberTimeToday(refreshKey: Any?): TimeToday? {
     LaunchedEffect(context, lifecycle, refreshKey) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                withContext(Dispatchers.IO) { runCatching { TimeToday.load(context) }.getOrNull() }?.let { today = it }
+                withContext(ScreenWork.dispatcher) { runCatching { TimeToday.load(context) }.getOrNull() }?.let { today = it }
                 delay(REFRESH_MS)
             }
         }

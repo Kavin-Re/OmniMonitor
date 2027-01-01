@@ -48,7 +48,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -129,7 +128,7 @@ internal fun ParentDoorPage(
         val entered = code
         if (entered.isBlank()) return
         work { ctx ->
-            val outcome = withContext(Dispatchers.IO) {
+            val outcome = withContext(ScreenWork.dispatcher) {
                 TotpVerificationService.verifyWithPinOrTotp(
                     ctx, AppDatabase.getInstance(ctx).lockDao(), entered, TrustedTimeClock.now().trustedUtcMs, SystemClock.elapsedRealtime()
                 )
@@ -141,7 +140,7 @@ internal fun ParentDoorPage(
     fun give(grant: ParentGrant, session: AdultSessionDuration = AdultSessionDuration.UNTIL_CLOSE) {
         val source = openedBy ?: return
         work { ctx ->
-            val problem = withContext(Dispatchers.IO) { applyGrant(ctx, target.ruleId, target.packageName, grant, source, session) }
+            val problem = withContext(ScreenWork.dispatcher) { applyGrant(ctx, target.ruleId, target.packageName, grant, source, session) }
             error = problem
             if (problem != null) return@work
             if (grant == ParentGrant.PARENT_MODE) confirmParentMode(ctx)

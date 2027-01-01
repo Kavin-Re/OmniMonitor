@@ -29,7 +29,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.omnimonitor.app.core.database.dao.LockDao
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,7 +47,7 @@ class OwnerGateState internal constructor(
     /** [label] names the change for the PIN dialog and the lock history, for example "Turn off Night Quiet". */
     fun require(label: String, action: () -> Unit) {
         scope.launch {
-            if (withContext(Dispatchers.IO) { OwnerAuth.isAuthorized(context, dao) }) {
+            if (withContext(ScreenWork.dispatcher) { OwnerAuth.isAuthorized(context, dao) }) {
                 perform(label, action)
             } else {
                 pending = PendingAction(label, action)
@@ -57,7 +56,7 @@ class OwnerGateState internal constructor(
     }
 
     internal suspend fun submit(candidate: String): TotpChallengeOutcome {
-        val outcome = withContext(Dispatchers.IO) { OwnerAuth.unlock(context, dao, candidate) }
+        val outcome = withContext(ScreenWork.dispatcher) { OwnerAuth.unlock(context, dao, candidate) }
         if (outcome.authorized) {
             val next = pending
             pending = null
@@ -67,7 +66,7 @@ class OwnerGateState internal constructor(
     }
 
     private suspend fun perform(label: String, action: () -> Unit) {
-        withContext(Dispatchers.IO) { runCatching { OwnerAuth.recordEvent(dao, "OWNER_CHANGE", label) } }
+        withContext(ScreenWork.dispatcher) { runCatching { OwnerAuth.recordEvent(dao, "OWNER_CHANGE", label) } }
         action()
     }
 }

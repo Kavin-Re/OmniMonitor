@@ -42,7 +42,6 @@ import androidx.compose.ui.window.DialogProperties
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 import com.omnimonitor.app.ui.components.AppIconCache
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** What the parent chose in [SeparateLimitDialog]. [ruleId] is null for a new limit. */
@@ -176,7 +175,7 @@ private fun PickRow(app: OtherApp, checked: Boolean, onChange: (Boolean) -> Unit
 }
 
 /** Every app that may get a limit of its own: games first, then the others, each by name. */
-internal suspend fun limitableApps(context: Context): List<OtherApp> = withContext(Dispatchers.IO) {
+internal suspend fun limitableApps(context: Context): List<OtherApp> = withContext(ScreenWork.dispatcher) {
     val games = GameLockoutCoordinator.discoverInstalledGames(context).map { OtherApp(it.packageName, it.label) }.sortedBy { it.label.lowercase() }
     (games + findOtherApps(context)).distinctBy { it.packageName }
 }

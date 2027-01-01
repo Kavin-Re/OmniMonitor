@@ -49,7 +49,7 @@ class AppUpdateCardTest {
 
     private fun shows(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
 
-    private fun waitFor(text: String) = compose.waitUntil(30_000) { shows(text) }
+    private fun waitFor(text: String) = compose.waitOnMain(30_000) { shows(text) }
 
     @Before
     fun setUp() {
@@ -65,7 +65,7 @@ class AppUpdateCardTest {
     }
 
     private fun enterPin() {
-        compose.waitUntil(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitOnMain(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
         compose.typeCode(OWNER_GATE_INPUT_TAG, "4829")
         compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
     }
@@ -85,11 +85,11 @@ class AppUpdateCardTest {
         assertTrue(shows("${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"))
         assertFalse(shows("Download & Install"))
         compose.onNode(isToggleable()).performScrollTo().performClick()
-        compose.waitUntil(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitOnMain(30_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(AppUpdateManager.isAutoUpdateEnabled(context))
         enterPin()
-        compose.waitUntil(30_000) { !AppUpdateManager.isAutoUpdateEnabled(context) }
-        compose.waitUntil(30_000) { !active() }
+        compose.waitOnMain(30_000) { !AppUpdateManager.isAutoUpdateEnabled(context) }
+        compose.waitOnMain(30_000) { !active() }
     }
 
     @Test
@@ -112,7 +112,7 @@ class AppUpdateCardTest {
         assertFalse(shows("Download & Install"))
         compose.onNodeWithText("Allow \"Install unknown apps\"").performScrollTo().performClick()
         enterPin()
-        compose.waitUntil(30_000) { shadowOf(compose.activity).peekNextStartedActivity() != null }
+        compose.waitOnMain(30_000) { shadowOf(compose.activity).peekNextStartedActivity() != null }
         val started = shadowOf(compose.activity).nextStartedActivity
         assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, started.action)
         assertEquals("package:${context.packageName}", started.dataString)

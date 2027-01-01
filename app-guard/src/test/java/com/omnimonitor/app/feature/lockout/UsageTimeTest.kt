@@ -164,11 +164,11 @@ class UsageTimeTest {
         compose.onNodeWithText("How Time Was Spent").assertIsDisplayed()
         assertTrue(isOpen())
         compose.onNodeWithContentDescription("Back").performClick()
-        compose.waitUntil(5_000) { !isOpen() }
+        compose.waitOnMain(5_000) { !isOpen() }
         request.intValue = 2
-        compose.waitUntil(5_000) { isOpen() }
+        compose.waitOnMain(5_000) { isOpen() }
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.waitUntil(5_000) { !isOpen() }
+        compose.waitOnMain(5_000) { !isOpen() }
     }
 
     // --- The evening summary ---
@@ -280,7 +280,7 @@ class UsageTimeTest {
             compose.onNodeWithText(text).performClick()
         }
         // Without a PIN nothing asks for an unlock.
-        compose.waitUntil(5_000) { !GameLaunchPromptManager.isEnabled(context) && !DailyWrapUpNotifier.isEnabled(context) }
+        compose.waitOnMain(5_000) { !GameLaunchPromptManager.isEnabled(context) && !DailyWrapUpNotifier.isEnabled(context) }
         list.performScrollToNode(hasText("Add Home Screen Widget"))
         compose.onNodeWithText("Add Home Screen Widget").performClick()
         list.performScrollToNode(hasText("does not let apps add widgets", substring = true))

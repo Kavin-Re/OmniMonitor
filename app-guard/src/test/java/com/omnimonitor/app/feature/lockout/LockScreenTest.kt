@@ -95,7 +95,7 @@ class LockScreenTest {
             .putExtra(LockedAppActivity.EXTRA_PACKAGE_NAME, "game.a")
             .putExtra(LockedAppActivity.EXTRA_RULE_ID, "games")
         ActivityScenario.launch<LockedAppActivity>(intent).use {
-            compose.waitUntil(10_000L) {
+            compose.waitOnMain(10_000L) {
                 compose.onAllNodesWithText("Rule: Evening games", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithText("Today's 60 minutes are used up. Opens again", substring = true).assertExists()

@@ -50,7 +50,7 @@ class ExtraTimeTest {
 
     private fun shows(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
 
-    private fun waitFor(what: () -> Boolean) = compose.waitUntil(30_000) { what() }
+    private fun waitFor(what: () -> Boolean) = compose.waitOnMain(30_000) { what() }
 
     private fun played(pkg: String, minutes: Int, source: String = "TICK") = runBlocking {
         val key = LockPolicyEngine.computeCycleKey(now(), rule().zoneId, rule().resetHour)

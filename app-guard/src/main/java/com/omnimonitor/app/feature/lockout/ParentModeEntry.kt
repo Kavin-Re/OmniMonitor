@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -54,7 +53,7 @@ private fun ParentModeEntry(onStarted: () -> Unit) {
         if (checking) return
         checking = true
         scope.launch {
-            val outcome = withContext(Dispatchers.IO) { ParentModeManager.unlock(context, code) }
+            val outcome = withContext(ScreenWork.dispatcher) { ParentModeManager.unlock(context, code) }
             checking = false
             code = ""
             if (outcome.authorized) {
@@ -123,7 +122,7 @@ internal fun ParentEntryScreen(onDone: () -> Unit, onOpenApp: () -> Unit) {
                 Button(
                     onClick = {
                         scope.launch {
-                            withContext(Dispatchers.IO) { ParentModeManager.endNow(context) }
+                            withContext(ScreenWork.dispatcher) { ParentModeManager.endNow(context) }
                             isOn = false
                             onDone()
                         }

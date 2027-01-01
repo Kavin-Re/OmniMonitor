@@ -73,7 +73,6 @@ import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
 import com.omnimonitor.app.ui.theme.LocalOmniSemanticColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -114,7 +113,7 @@ fun ChildMySpaceScreen(
     var showAllSessions by remember { mutableStateOf(false) }
     LaunchedEffect(mainRule) {
         while (true) {
-            withContext(Dispatchers.IO) {
+            withContext(ScreenWork.dispatcher) {
                 val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
                 val cKey = LockPolicyEngine.computeCycleKey(nowUtc, r.zoneId, r.resetHour)
@@ -164,7 +163,7 @@ fun ChildMySpaceScreen(
     fun unlockParent() {
         val entered = parentTotpInput
         scope.launch {
-            val outcome = withContext(Dispatchers.IO) { OwnerAuth.unlock(context, dao, entered) }
+            val outcome = withContext(ScreenWork.dispatcher) { OwnerAuth.unlock(context, dao, entered) }
             parentTotpInput = ""
             parentDoorError = outcome.message.takeIf { !outcome.authorized }
             if (outcome.authorized) {
@@ -180,7 +179,7 @@ fun ChildMySpaceScreen(
             hint = "Scan the code on the parent's phone to connect, or to get extra time.",
             onScanned = { raw ->
                 scope.launch {
-                    val outcome = withContext(Dispatchers.IO) {
+                    val outcome = withContext(ScreenWork.dispatcher) {
                         QrPairingAndCommandHandler.handleScannedPayload(
                             context, dao, raw, TrustedTimeClock.now().trustedUtcMs,
                             ownerAuthorized = OwnerAuth.isAuthorized(context, dao)
@@ -219,7 +218,7 @@ fun ChildMySpaceScreen(
                     }
                     var canResetFreely by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) {
-                        canResetFreely = withContext(Dispatchers.IO) { OwnerAuth.needsNoUnlock(context, dao) }
+                        canResetFreely = withContext(ScreenWork.dispatcher) { OwnerAuth.needsNoUnlock(context, dao) }
                     }
                     if (canResetFreely && !DeviceOwnerEnforcer.isDeviceOwner(context)) {
                         Spacer(Modifier.height(6.dp))
@@ -381,7 +380,7 @@ fun ChildMySpaceScreen(
                                     LaunchedEffect(leftMin, mainRule) {
                                         // A break or Night Quiet can end while this page is open.
                                         while (true) {
-                                            resting = withContext(Dispatchers.IO) {
+                                            resting = withContext(ScreenWork.dispatcher) {
                                                 val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
                                                 mainRule?.takeIf { it.enabled }?.let { LockExplanation.load(context, it.ruleId, nowUtc) }
                                                     ?.let { "${it.cause}. ${it.opensAgain(nowUtc)}" }
@@ -731,7 +730,7 @@ fun ChildMySpaceScreen(
                         var restrictedLabels by remember { mutableStateOf<List<String>>(emptyList()) }
                         var statusQrToken by remember { mutableStateOf<String?>(null) }
                         LaunchedEffect(mainRule) {
-                            withContext(Dispatchers.IO) {
+                            withContext(ScreenWork.dispatcher) {
                                 val r = mainRule ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
                                 val pm = context.packageManager
                                 restrictedLabels = dao.getMembersForRule(r.ruleId).filter { !it.excluded }.map { m ->
@@ -838,7 +837,7 @@ fun ChildMySpaceScreen(
                                         enabled = !borrowedToday,
                                         onClick = {
                                             scope.launch {
-                                                val ok = withContext(Dispatchers.IO) {
+                                                val ok = withContext(ScreenWork.dispatcher) {
                                                     val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
                                                     GrantsLedger.borrowFromTomorrow(
                                                         context, rule, 15, TrustedTimeClock.now(context = context).trustedUtcMs

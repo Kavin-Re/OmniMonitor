@@ -56,7 +56,7 @@ class ConsoleGateTest {
 
     private fun openDialog(gate: OwnerGateState) {
         compose.runOnUiThread { gate.require("Pause the game limit") { runs++ } }
-        compose.waitUntil(5_000) { gate.pending != null }
+        compose.waitOnMain(5_000) { gate.pending != null }
     }
 
     @Test
@@ -69,17 +69,17 @@ class ConsoleGateTest {
         compose.waitForIdle()
         assertEquals(0, runs)
 
-        compose.waitUntil(5_000) {
+        compose.waitOnMain(5_000) {
             compose.onNodeWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNode()
                 .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.isEmpty()
         }
         compose.typeCode(OWNER_GATE_INPUT_TAG, "482913")
         compose.onNodeWithText("Unlock").performClick()
-        compose.waitUntil(5_000) { runs == 1 }
+        compose.waitOnMain(5_000) { runs == 1 }
 
         // The session is open now, so the next change needs no PIN.
         compose.runOnUiThread { gate.require("Another change") { runs++ } }
-        compose.waitUntil(5_000) { runs == 2 }
+        compose.waitOnMain(5_000) { runs == 2 }
         compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).assertCountEquals(0)
     }
 
@@ -105,12 +105,12 @@ class ConsoleGateTest {
         compose.setContent { LockoutRoute(usageAccessGranted = true, initialTabIndex = 2) }
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("30m"))
         compose.onNodeWithText("30m").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitOnMain(5_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(45L, budgetMin())
 
         compose.typeCode(OWNER_GATE_INPUT_TAG, "482913")
         compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
-        compose.waitUntil(5_000) { budgetMin() == 30L }
+        compose.waitOnMain(5_000) { budgetMin() == 30L }
     }
 
     @Test

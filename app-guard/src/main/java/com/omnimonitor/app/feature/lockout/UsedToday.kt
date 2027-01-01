@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.omnimonitor.app.core.database.AppDatabase
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal const val SEE_WHEN_AND_WHERE = "See When & Where"
@@ -60,7 +59,7 @@ internal fun rememberUsedToday(ruleId: String, refreshKey: Any? = null): UsageBr
     val context = LocalContext.current.applicationContext
     var report by remember(ruleId) { mutableStateOf<UsageBreakdownReport?>(null) }
     LaunchedEffect(ruleId, refreshKey) {
-        report = withContext(Dispatchers.IO) {
+        report = withContext(ScreenWork.dispatcher) {
             runCatching {
                 val dao = AppDatabase.getInstance(context).lockDao()
                 val rule = dao.getRule(ruleId) ?: GameLockoutCoordinator.ensureDefaultGamesPool(context)
