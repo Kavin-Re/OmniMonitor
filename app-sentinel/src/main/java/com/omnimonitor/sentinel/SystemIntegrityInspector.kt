@@ -35,7 +35,7 @@ data class HardeningGuideItem(
  * Inspects accessible OS indicators and links safely to Android/Samsung Settings without silently altering anything.
  */
 object SystemIntegrityInspector {
-    fun inspect(context: Context): SystemIntegritySnapshot {
+    fun inspect(context: Context, tamperSignals: List<String> = detectRuntimeTamperSignals()): SystemIntegritySnapshot {
         val devOpts = runCatching {
             Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
         }.getOrDefault(false)
@@ -73,7 +73,7 @@ object SystemIntegrityInspector {
             activeAdminsCount = adminsCount,
             enabledA11yCount = a11yCount,
             isSamsungDevice = mfg.equals("samsung", ignoreCase = true),
-            tamperSignals = detectRuntimeTamperSignals()
+            tamperSignals = tamperSignals
         )
     }
 

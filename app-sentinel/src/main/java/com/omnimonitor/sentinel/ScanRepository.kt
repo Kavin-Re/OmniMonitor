@@ -12,7 +12,9 @@ data class ScanReport(
     val audit: PersistenceAuditReport?,
     val radio: List<RfIntegrityResult>,
     val apps: List<AppIdentityRecord>,
-    val failedSteps: List<String>
+    val failedSteps: List<String>,
+    val boot: KeyAttestationStatus? = null,
+    val tamperSignals: List<String>? = null
 )
 
 /** The one scan, for the open app and for the hourly check. What it finds is stored before anyone sees it. */
@@ -25,6 +27,8 @@ class ScanRepository(
     private val reportCalls: suspend (CallScanResult) -> Unit,
     private val checkRadio: suspend (onResult: suspend (List<RfIntegrityResult>) -> Unit) -> List<RfIntegrityResult>,
     private val checkSilentSms: suspend (onNew: suspend (Int) -> Unit) -> Unit,
+    private val checkBoot: () -> KeyAttestationStatus,
+    private val checkTamper: () -> List<String>,
     private val now: () -> Long = System::currentTimeMillis
 ) {
     private val lock = Mutex()
@@ -89,13 +93,51 @@ class ScanRepository(
             }
         }
         val radio = step("mobile network") { checkRadio { sink.report(RadioWatch.findings(it)) } }.orEmpty()
+        val boot = step("boot") { checkBoot().also { saveBoot(it) } }
+        val tamper = step("tamper") { checkTamper().also { saveTamper(it) } }
         val calls = step("calls") { scanCalls().also { reportCalls(it) } }
+        step("alerts") { sink.alertHeldBack() }
         step("clean-up") {
             val cutoff = now() - KEEP_DAYS * FindingSink.DAY_MS
             db.atisEventDao().pruneOlderThan(cutoff)
             db.findingDao().pruneResolved(cutoff)
         }
-        return ScanReport(now(), calls, report, radio, apps.orEmpty(), failed.distinct())
+        return ScanReport(now(), calls, report, radio, apps.orEmpty(), failed.distinct(), boot, tamper)
+    }
+
+    /** "Could not verify" proves nothing in either direction, so it neither opens nor closes a finding. */
+    private suspend fun saveBoot(status: KeyAttestationStatus) {
+        val found = if (status.trust != BootTrust.FAILED) emptyList() else listOf(
+            Finding(
+                category = BOOT,
+                subject = "Phone system",
+                fingerprint = if (status.revoked) "revoked" else status.verifiedBootFromTee ?: "forged",
+                title = "The phone's system may have been changed",
+                detail = status.detail,
+                severity = SurveillanceSeverity.CRITICAL,
+                evidenceSource = "Hardware key attestation",
+                limitations = "An unlocked bootloader is normal only if you unlocked it yourself."
+            )
+        )
+        sink.report(found)
+        if (status.trust != BootTrust.UNKNOWN) sink.resolveMissing(setOf(BOOT), found)
+    }
+
+    private suspend fun saveTamper(signals: List<String>) {
+        val found = signals.map {
+            Finding(
+                category = TAMPER,
+                subject = "Phone system",
+                fingerprint = it,
+                title = "Signs of root or hooking tools",
+                detail = it,
+                severity = SurveillanceSeverity.CRITICAL,
+                evidenceSource = "System check",
+                limitations = "Normal only if you rooted this phone or installed another system yourself."
+            )
+        }
+        sink.report(found)
+        sink.resolveMissing(setOf(TAMPER), found)
     }
 
     /** The baseline and what changed are saved together, so a change can never be learned without being recorded. */
@@ -133,6 +175,8 @@ class ScanRepository(
     }
 
     companion object {
+        const val BOOT = "BOOT"
+        const val TAMPER = "TAMPER"
         private const val MIN_GAP_MS = 30_000L
         private const val KEEP_DAYS = 30L
 
@@ -147,6 +191,8 @@ class ScanRepository(
             val db = SentinelDatabase.getInstance(app)
             val sink = FindingSink.create(app)
             val recorder = SensorEventRecorder(app, db, sink)
+            val bootCheck = BootCheck.create(app)
+            val statusList = AttestationStatusList.create(app)
             return ScanRepository(
                 db = db,
                 sink = sink,
@@ -155,7 +201,9 @@ class ScanRepository(
                 scanCalls = { CallTappingDetector.scan(app) },
                 reportCalls = recorder::reportCalls,
                 checkRadio = { onResult -> RadioWatch.check(app, SentinelMonitorService.isRunning.value, onResult = onResult) },
-                checkSilentSms = { onNew -> SilentSmsLog.of(app)?.check(onNew) }
+                checkSilentSms = { onNew -> SilentSmsLog.of(app)?.check(onNew) },
+                checkBoot = { statusList.check(bootCheck.status()) },
+                checkTamper = SystemIntegrityInspector::detectRuntimeTamperSignals
             )
         }
     }

@@ -174,6 +174,8 @@ fun SentinelHomeScreen() {
     var isolatedAppsCount by remember { mutableIntStateOf(0) }
     var capStatus by remember { mutableStateOf(PermissionChecker.inspect(context)) }
 
+    var resumes by remember { mutableIntStateOf(0) }
+
     var historyQuery by remember { mutableStateOf("") }
     var activityFilter by remember { mutableStateOf("All") }
     var appQuery by remember { mutableStateOf("") }
@@ -209,6 +211,11 @@ fun SentinelHomeScreen() {
             withContext(Dispatchers.IO) { recorder.record(event, sensorMonitor.attribution.value.shizukuAvailable) }
         }
     }
+    LaunchedEffect(sensorMonitor) {
+        sensorMonitor.ended.collect { use ->
+            if (!SentinelMonitorService.isRunning.value) withContext(Dispatchers.IO) { recorder.ended(use) }
+        }
+    }
 
     suspend fun runFullScan(force: Boolean = false) {
         isScanning = true
@@ -217,8 +224,7 @@ fun SentinelHomeScreen() {
                 val caps = PermissionChecker.inspect(context)
                 sensorMonitor.refreshShizukuAttribution()
                 val report = ScanRepository.get(context).runScan(sensorMonitor.events.value, force)
-                val ka = BootAttestation.check(context)
-                val sysInt = SystemIntegrityInspector.inspect(context)
+                val sysInt = SystemIntegrityInspector.inspect(context, report.tamperSignals.orEmpty())
                 val guide = SystemIntegrityInspector.buildHardeningChecklist(sysInt)
                 val isoCount = PrivacyAuditor(context).auditInstalledApps().count { it.isolatedServiceCount > 0 }
                 val ds = ForensicsTools.computeDeepSleep()
@@ -231,7 +237,7 @@ fun SentinelHomeScreen() {
                     callContext = report.calls?.call ?: CallContext(isActive = false)
                     auditReport = report.audit
                     rfResult = report.radio.maxByOrNull { it.severity }
-                    keyAttest = ka
+                    keyAttest = report.boot
                     integritySnap = sysInt
                     hardeningItems = guide
                     appIdentities = report.apps
@@ -255,6 +261,7 @@ fun SentinelHomeScreen() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 capStatus = PermissionChecker.inspect(context)
+                resumes++
                 SentinelMonitorService.onAppVisible(context)
                 if (!isScanning) scope.launch { runFullScan() }
             }
@@ -267,6 +274,28 @@ fun SentinelHomeScreen() {
         capStatus = PermissionChecker.inspect(context)
         SentinelMonitorService.onAppVisible(context)
         scope.launch { runFullScan(force = true) }
+    }
+
+    val setupSteps = remember(capStatus, monitorServiceRunning, resumes) { SetupStep.missing(context, monitorServiceRunning) }
+    val alertsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        resumes++
+        // Android asks only twice. After that, only its settings page helps.
+        if (SentinelAlerts.canShow(context)) scope.launch { runFullScan(force = true) } else SetupStep.openAlertSettings(context)
+    }
+
+    fun runSetupStep(step: SetupStep) {
+        when (step) {
+            SetupStep.SENSORS -> permLauncher.launch(SENSOR_PERMISSIONS)
+            SetupStep.ALERTS ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) alertsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                else SetupStep.openAlertSettings(context)
+            SetupStep.USAGE -> SystemIntegrityInspector.openSettingsSafely(context, Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            SetupStep.WATCHDOG -> SentinelMonitorService.setEnabled(context, true)
+            SetupStep.BATTERY -> runCatching { context.startActivity(SetupStep.batteryRequest(context)) }
+            SetupStep.AUTOSTART -> SetupStep.openAutostart(context)
+            SetupStep.BACKGROUND_LOCATION ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) permLauncher.launch(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+        }
     }
 
     val classifiedLive = remember(sensorEvents, callContext, shizukuAttr) {
@@ -379,39 +408,18 @@ fun SentinelHomeScreen() {
                                     pillTone = postureTone
                                 )
                             }
-                            if (!capStatus.hasPhoneState || !capStatus.hasLocation || !capStatus.hasUsageStats || !monitorServiceRunning) {
+                            val heldBack = findings.count { it.alertDue }
+                            if (heldBack > 0) {
                                 item {
-                                    GroupedSection(title = "Quick Setup (Unlock Full Checks)") {
-                                        if (!capStatus.hasPhoneState || !capStatus.hasLocation) {
-                                            Text("1. Phone & Location: lets ATIS detect 2G tower downgrades, GPS spoofing, and active calls.", style = MaterialTheme.typography.bodySmall)
-                                            OutlinedButton(onClick = {
-                                                val reqs = mutableListOf(
-                                                    Manifest.permission.READ_PHONE_STATE,
-                                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                                )
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                    reqs += Manifest.permission.POST_NOTIFICATIONS
-                                                }
-                                                permLauncher.launch(reqs.toTypedArray())
-                                            }) { Text("Grant Phone, Location & Alerts") }
-                                            Spacer(Modifier.height(4.dp))
-                                        }
-                                        if (!capStatus.hasUsageStats) {
-                                            Text("2. Usage Access: lets ATIS know which app you had open when the mic or camera turned on.", style = MaterialTheme.typography.bodySmall)
-                                            OutlinedButton(onClick = {
-                                                SystemIntegrityInspector.openSettingsSafely(context, Settings.ACTION_USAGE_ACCESS_SETTINGS)
-                                            }) { Text("Grant Usage Access") }
-                                            Spacer(Modifier.height(4.dp))
-                                        }
-                                        if (!monitorServiceRunning) {
-                                            Text("3. 24/7 Watchdog: catches screen-off mic/camera opens and sends instant alerts.", style = MaterialTheme.typography.bodySmall)
-                                            Button(onClick = { SentinelMonitorService.setEnabled(context, true) }) {
-                                                Text("Turn On 24/7 Watchdog")
-                                            }
-                                        }
-                                    }
+                                    Text(
+                                        "$heldBack ${if (heldBack == 1) "finding" else "findings"} could not be shown as an alert. See the list below.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
                                 }
+                            }
+                            if (setupSteps.isNotEmpty()) {
+                                item { SetupSection(setupSteps, onStep = ::runSetupStep) }
                             }
                             if (failedChecks.isNotEmpty()) {
                                 item {
@@ -446,6 +454,24 @@ fun SentinelHomeScreen() {
                                         pillText = if (screenOffAlerts > 0) "Check" else "Clear",
                                         tone = if (screenOffAlerts > 0) StatusTone.CRITICAL else StatusTone.GOOD,
                                         icon = if (screenOffAlerts > 0) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                        onClick = { selectedTab = 1 }
+                                    )
+                                    val capturing = shizukuAttr.screenCapturePackage
+                                    CheckupRow(
+                                        title = "Screen capture",
+                                        subtitle = when {
+                                            capturing != null -> "$capturing captures your screen now"
+                                            !shizukuAttr.shizukuAvailable -> "Screen capture is not watched. It needs Shizuku."
+                                            !monitorServiceRunning -> "Checked only while ATIS is open"
+                                            else -> "No app captures the screen. Checked each minute."
+                                        },
+                                        pillText = if (capturing != null) "Check" else if (shizukuAttr.shizukuAvailable) "Clear" else "Off",
+                                        tone = if (capturing != null) StatusTone.WARNING else if (shizukuAttr.shizukuAvailable) StatusTone.GOOD else StatusTone.MUTED,
+                                        icon = when {
+                                            capturing != null -> Icons.Rounded.Warning
+                                            shizukuAttr.shizukuAvailable -> Icons.Rounded.CheckCircle
+                                            else -> Icons.AutoMirrored.Rounded.HelpOutline
+                                        },
                                         onClick = { selectedTab = 1 }
                                     )
                                     CheckupRow(
@@ -508,6 +534,21 @@ fun SentinelHomeScreen() {
                                         },
                                         onClick = { selectedTab = 3 }
                                     )
+                                    var checkRevoked by remember { mutableStateOf(AttestationStatusList.isEnabled(context)) }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().toggleable(value = checkRevoked, role = Role.Switch) {
+                                            checkRevoked = it
+                                            AttestationStatusList.setEnabled(context, it)
+                                        },
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text("Check for leaked keys", fontWeight = FontWeight.SemiBold)
+                                            Text("Downloads Google's public list about once a day. Nothing about this phone is sent.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Switch(checked = checkRevoked, onCheckedChange = null)
+                                    }
                                 }
                             }
                             item {
@@ -881,17 +922,7 @@ fun SentinelHomeScreen() {
                                 }
                                 if (!capStatus.hasPhoneState || !capStatus.hasLocation) {
                                     Spacer(Modifier.height(6.dp))
-                                    OutlinedButton(onClick = {
-                                        val reqs = mutableListOf(
-                                            Manifest.permission.READ_PHONE_STATE,
-                                            Manifest.permission.ACCESS_FINE_LOCATION,
-                                            Manifest.permission.ACCESS_COARSE_LOCATION
-                                        )
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                            reqs += Manifest.permission.POST_NOTIFICATIONS
-                                        }
-                                        permLauncher.launch(reqs.toTypedArray())
-                                    }) { Text("Grant Phone & Location") }
+                                    OutlinedButton(onClick = { permLauncher.launch(SENSOR_PERMISSIONS) }) { Text("Grant Phone & Location") }
                                 }
                                 liveGnss?.let { g ->
                                     Spacer(Modifier.height(6.dp))
@@ -1036,10 +1067,15 @@ fun SentinelHomeScreen() {
                         item {
                             val allRisks = auditReport?.risks.orEmpty()
                             val highPriority = allRisks.filter { it.severity != SurveillanceSeverity.INFO }
-                            val infoItems = allRisks.filter { it.severity == SurveillanceSeverity.INFO }
+                            val infoItems = allRisks.filter { it.severity == SurveillanceSeverity.INFO && it.category != CausalityAndPersistenceAuditor.FAMILY_PROTECTION }
                             var showInfoItems by remember { mutableStateOf(false) }
 
                             GroupedSection(title = "Apps That Can Run Deeply (${highPriority.size} priority)") {
+                                allRisks.filter { it.category == CausalityAndPersistenceAuditor.FAMILY_PROTECTION }.forEach { guard ->
+                                    Text(guard.appLabel ?: guard.subject, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(guard.detail, style = MaterialTheme.typography.bodySmall)
+                                    Spacer(Modifier.height(6.dp))
+                                }
                                 if (highPriority.isEmpty()) {
                                     Text("No high-priority Device Admin, debuggable, keyboard, proxy, or custom-certificate risks found.")
                                 } else {
@@ -1170,6 +1206,23 @@ fun SentinelHomeScreen() {
         }
     }
 }
+}
+
+private val SENSOR_PERMISSIONS = arrayOf(
+    Manifest.permission.READ_PHONE_STATE,
+    Manifest.permission.ACCESS_FINE_LOCATION,
+    Manifest.permission.ACCESS_COARSE_LOCATION
+)
+
+@Composable
+internal fun SetupSection(steps: List<SetupStep>, onStep: (SetupStep) -> Unit) {
+    GroupedSection(title = "Setup (${steps.count { !it.optional }} open)") {
+        steps.forEach { step ->
+            Text(if (step.optional) "Optional. ${step.text}" else step.text, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = { onStep(step) }) { Text(step.button) }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

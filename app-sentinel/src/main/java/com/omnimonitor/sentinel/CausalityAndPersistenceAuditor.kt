@@ -15,6 +15,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import com.omnimonitor.app.core.FamilyApps
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import java.security.KeyStore
@@ -58,6 +59,7 @@ object CausalityAndPersistenceAuditor {
         "NETWORK_IME" to "Keyboard with internet access",
         "HTTP_PROXY" to "Traffic goes through a proxy"
     )
+    const val FAMILY_PROTECTION = "FAMILY_PROTECTION"
     val CATEGORIES: Set<String> = TITLES.keys
 
     fun title(category: String): String = TITLES[category] ?: category
@@ -143,6 +145,9 @@ object CausalityAndPersistenceAuditor {
             }
         }
 
+        /** What OmniGuard may do here. It is always shown, because a stalker could have installed it too. */
+        val familyRights = mutableMapOf<String, MutableList<String>>()
+
         // 1b. Non-system AccessibilityServices capable of performing UI gestures (auto-click risk)
         val a11yMgr = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager
         runCatching {
@@ -150,7 +155,9 @@ object CausalityAndPersistenceAuditor {
         }.getOrDefault(emptyList()).forEach { info ->
             val svcApp = info.resolveInfo?.serviceInfo?.applicationInfo ?: return@forEach
             val isSys = (svcApp.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-            if (!isSys && svcApp.packageName != context.packageName &&
+            if (FamilyApps.isOurs(context, svcApp.packageName)) {
+                familyRights.getOrPut(svcApp.packageName) { mutableListOf() } += "Accessibility (sees which app is open)"
+            } else if (!isSys && svcApp.packageName != context.packageName &&
                 (info.capabilities and android.accessibilityservice.AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0
             ) {
                 val label = runCatching { pm.getApplicationLabel(svcApp).toString() }.getOrDefault(svcApp.packageName)
@@ -179,11 +186,26 @@ object CausalityAndPersistenceAuditor {
         // 2. Active Device Admins
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
         runCatching { dpm?.activeAdmins.orEmpty() }.getOrDefault(emptyList()).forEach { admin: ComponentName ->
+            if (FamilyApps.isOurs(context, admin.packageName)) {
+                val owner = runCatching { dpm?.isDeviceOwnerApp(admin.packageName) }.getOrNull() == true
+                familyRights.getOrPut(admin.packageName) { mutableListOf() } += if (owner) "Device Owner (manages this phone)" else "Device admin"
+                return@forEach
+            }
             risks += PersistenceRiskItem(
                 category = "DEVICE_ADMIN",
                 subject = admin.packageName,
                 detail = "Active DeviceAdmin component: ${admin.className}",
                 severity = SurveillanceSeverity.WARNING
+            )
+        }
+
+        familyRights.forEach { (pkg, rights) ->
+            risks += PersistenceRiskItem(
+                category = FAMILY_PROTECTION,
+                subject = pkg,
+                detail = "OmniGuard has these rights: ${rights.distinct().joinToString()}. If nobody in your family set it up, remove it.",
+                severity = SurveillanceSeverity.INFO,
+                appLabel = "Your family protection"
             )
         }
 

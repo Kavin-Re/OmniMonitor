@@ -1144,3 +1144,11 @@ PENDING DEVICE VERIFY:
 - **`M-05` Battery estimate (`BatterySegments`).** Only the time since plugging in or unplugging counts, with a line through all samples. Before 4 samples and 20 minutes it says "Still measuring", and above 80% it promises no time to full.
 - **`M-06` Honest numbers.** The data forecast is the median day times the days left, with the range from a quiet to a busy day, from the third day on. The made-up battery share per app is gone, the battery page shows the share of screen time. The health score counts only access that the user can give, and low storage once (`#119` is now part of `#106`).
 - Not run on a real phone.
+
+### 159. OmniSentinel, Batch `S-01` to `S-05` of `v0.5.0`
+- **`S-01` Boot and tamper checks run in the hourly scan.** A failed boot check becomes one finding and one alert. "Could not verify" neither opens nor closes one. The chip's answer is kept for a day per restart, build and security patch (`BootCheck`), so opening the app no longer makes a new key each time.
+- **`S-02` Revoked keys (`AttestationStatusList`).** Every certificate of the chain is looked up in Google's public list, which is downloaded whole and kept as long as Google says. Without a list the result says "Revocation not checked". The list writes its older numbers as decimal (997 of 1,827 entries on 2027-01-01), so both forms are compared. A switch on the Checkup tab turns the download off.
+- **`S-03` OmniGuard is not a threat.** With the same signing key it is listed as "Your family protection" with its rights, and is never hidden. With another key it stays a risk (`FamilyApps.isOurs`).
+- **`S-04` A watchdog that says when it is silent (`SetupStep`).** Refused alerts keep their own setup row, the dashboard counts findings that could not be shown, and each scan tries those alerts again. New steps: battery, autostart, and the optional "Allow all the time" location, which lets GPS checks go on after a restart. Database version 5 (`alertDue`).
+- **`S-05` Screen capture.** With Shizuku it is read each minute while the screen is on, and when a display comes or goes. Each capture is one finding with its app and its end. Without Shizuku the page says that it is not watched.
+- Not run on a real phone.

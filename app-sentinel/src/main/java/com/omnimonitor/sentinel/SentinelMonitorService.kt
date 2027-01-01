@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyDisplayInfo
 import android.telephony.TelephonyManager
@@ -30,9 +31,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 enum class GpsWatchState { OFF, NO_PERMISSION, PAUSED, ACTIVE }
@@ -50,12 +53,18 @@ class SentinelMonitorService : Service() {
     private var watchingGps = false
     private var lastGnssSampleMs = 0L
 
-    private val screenOffReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) = sensorMonitor.onScreenOff()
+    private val screenOn = MutableStateFlow(true)
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            screenOn.value = intent?.action == Intent.ACTION_SCREEN_ON
+            if (!screenOn.value) sensorMonitor.onScreenOff()
+        }
     }
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {
+            sensorMonitor.checkScreenCapture()
             val display = displayManager?.getDisplay(displayId) ?: return
             val mirrors = display.flags and Display.FLAG_PRESENTATION != 0 ||
                 listOf("virtual", "cast", "record").any { display.name.contains(it, ignoreCase = true) }
@@ -74,7 +83,7 @@ class SentinelMonitorService : Service() {
                 )
             )
         }
-        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) = sensorMonitor.checkScreenCapture()
         override fun onDisplayChanged(displayId: Int) {}
     }
 
@@ -139,7 +148,20 @@ class SentinelMonitorService : Service() {
         scope.launch { sensorMonitor.ended.collect { runCatching { recorder.ended(it) } } }
         sensorMonitor.start()
 
-        ContextCompat.registerReceiver(this, screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(
+            this, screenReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON) },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        screenOn.value = getSystemService(PowerManager::class.java).isInteractive
+        scope.launch {
+            screenOn.collectLatest { on ->
+                while (on) {
+                    sensorMonitor.checkScreenCapture()
+                    delay(CAPTURE_CHECK_MS)
+                }
+            }
+        }
         displayManager = getSystemService(DisplayManager::class.java)?.also { it.registerDisplayListener(displayListener, mainHandler) }
     }
 
@@ -155,11 +177,11 @@ class SentinelMonitorService : Service() {
         return START_STICKY
     }
 
-    /** Android gives a service the location only when it was started while the app was on screen. */
+    /** Android gives a service the location only when it was started from the screen, or with "Allow all the time". */
     private fun goForeground(startedFromScreen: Boolean) {
         val permitted = granted(Manifest.permission.ACCESS_FINE_LOCATION)
         val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        val wanted = permitted && (startedFromScreen || _gpsState.value == GpsWatchState.ACTIVE)
+        val wanted = permitted && (startedFromScreen || SetupStep.hasBackgroundLocation(this) || _gpsState.value == GpsWatchState.ACTIVE)
         val active = wanted && runCatching {
             startForegroundAs(GpsWatchState.ACTIVE, base or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         }.isSuccess
@@ -206,7 +228,7 @@ class SentinelMonitorService : Service() {
         _isRunning.value = false
         _gpsState.value = GpsWatchState.OFF
         _latestGnssResult.value = null
-        runCatching { unregisterReceiver(screenOffReceiver) }
+        runCatching { unregisterReceiver(screenReceiver) }
         displayManager?.unregisterDisplayListener(displayListener)
         sensorMonitor.stop()
         getSystemService(LocationManager::class.java)?.let { manager ->
@@ -247,6 +269,7 @@ class SentinelMonitorService : Service() {
     companion object {
         const val ACTION_STOP = "com.omnimonitor.sentinel.ACTION_STOP"
         private const val EXTRA_FROM_SCREEN = "from_screen"
+        private const val CAPTURE_CHECK_MS = 60_000L
         private const val NOTIF_ID = 5201
         private const val PREFS = "omnisentinel_watch"
         private const val KEY_ENABLED = "watchdog_enabled"

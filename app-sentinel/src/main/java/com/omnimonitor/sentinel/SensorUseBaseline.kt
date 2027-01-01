@@ -68,7 +68,7 @@ class SensorEventRecorder(
         val calls = scanCalls()
         val pkg = event.attributedPackage
         val foreground = event.foregroundPackage ?: AtisContextCorrelator.resolveForegroundPackage(context, event.timestampMs)
-        val counts = pkg != null && !event.isClientSilenced && event.sensorType != "SCREEN_CAPTURE"
+        val counts = pkg != null && !event.isClientSilenced && event.sensorType != SCREEN_CAPTURE
         var assessment: SensorUseBaseline.Assessment? = null
         if (counts) {
             val hour = SensorUseBaseline.hourOf(event.timestampMs, zone)
@@ -88,6 +88,22 @@ class SensorEventRecorder(
         )
         db.atisEventDao().insert(item.toEntity())
 
+        if (event.sensorType == SCREEN_CAPTURE && pkg != null) {
+            sink.report(
+                Finding(
+                    category = SCREEN_CAPTURE,
+                    subject = pkg,
+                    title = "An app captures your screen",
+                    detail = "$pkg can see what is on your screen.",
+                    severity = SurveillanceSeverity.WARNING,
+                    signerSha256 = signerOf(pkg),
+                    alert = true,
+                    recurs = true,
+                    limitations = CAPTURE_LIMIT
+                )
+            )
+            return item
+        }
         val unexplained = item.classification == AtisClassification.UNEXPLAINED
         if (unexplained || (item.classification == AtisClassification.UNUSUAL && assessment?.shouldAlert == true)) {
             sink.report(
@@ -129,6 +145,22 @@ class SensorEventRecorder(
     }
 
     suspend fun ended(use: SensorUseEnded) {
+        if (use.sensorType == SCREEN_CAPTURE) {
+            val detail = "${use.packageName} captured your screen for about ${maxOf(1L, use.durationMs / 60_000L)} min and has stopped."
+            sink.addDetail(SCREEN_CAPTURE, use.packageName, "", detail)
+            db.atisEventDao().insert(
+                AtisEventEntity(
+                    timestampMs = System.currentTimeMillis(),
+                    eventType = SCREEN_CAPTURE,
+                    packageName = use.packageName,
+                    classification = AtisClassification.UNUSUAL.label,
+                    evidenceSource = "Shizuku dumpsys",
+                    detail = detail,
+                    limitations = CAPTURE_LIMIT
+                )
+            )
+            return
+        }
         val known = db.sensorUseDao().get(use.packageName, use.sensorType) ?: return
         db.sensorUseDao().upsert(known.copy(timedUses = known.timedUses + 1, totalDurationMs = known.totalDurationMs + use.durationMs))
     }
@@ -173,6 +205,8 @@ class SensorEventRecorder(
     private suspend fun signerOf(pkg: String?): String? = pkg?.let { db.baselineDao().getBaseline(it)?.signerSha256 }
 
     companion object {
+        const val SCREEN_CAPTURE = "SCREEN_CAPTURE"
+        private const val CAPTURE_LIMIT = "Calls, casting and recorders do this too. A capture shorter than a minute can be missed."
         const val UNKNOWN_APP = "unknown"
         const val UPLOAD_WINDOW_MS = 10 * 60_000L
     }

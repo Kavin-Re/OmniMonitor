@@ -11,6 +11,7 @@ import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import android.view.accessibility.AccessibilityManager
 import androidx.core.content.ContextCompat
+import com.omnimonitor.app.core.FamilyApps
 import com.omnimonitor.app.core.shizuku.ShizukuShellExecutor
 
 data class CallTappingFinding(
@@ -48,7 +49,6 @@ object CallTappingDetector {
         MediaRecorder.AudioSource.VOICE_PERFORMANCE
     )
     private val PHONE_PACKAGES = setOf("com.android.phone", "com.android.server.telecom", "com.android.incallui", "com.samsung.android.incallui")
-    private const val GUARD_PACKAGE_PREFIX = "com.omniguard."
 
     fun scan(context: Context): CallScanResult {
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
@@ -85,12 +85,8 @@ object CallTappingDetector {
             .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
             .map { it.packageName }
             .distinct()
-            .filterNot { isOurGuard(context, it) }
+            .filterNot { FamilyApps.isOurs(context, it) }
     }.getOrDefault(emptyList())
-
-    /** The name alone proves nothing, so the app must also be signed with our key. */
-    private fun isOurGuard(context: Context, pkg: String): Boolean = pkg.startsWith(GUARD_PACKAGE_PREFIX) &&
-        context.packageManager.checkSignatures(context.packageName, pkg) == PackageManager.SIGNATURE_MATCH
 
     fun evaluate(
         isCallActive: Boolean,

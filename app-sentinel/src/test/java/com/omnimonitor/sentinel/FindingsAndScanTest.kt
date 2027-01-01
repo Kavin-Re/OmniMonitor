@@ -152,11 +152,13 @@ class FindingsAndScanTest {
     private var risks = listOf(PersistenceRiskItem("USER_CA_CERT", "store", "cert", SurveillanceSeverity.CRITICAL))
     private var silentSms = 0
     private var auditRuns = 0
+    private var boot = KeyAttestationStatus(BootTrust.VERIFIED, "ok")
+    private var tamper = emptyList<String>()
 
     private fun scans(audit: (List<SensorActivationEvent>) -> PersistenceAuditReport = { auditRuns++; PersistenceAuditReport(nowMs, risks, emptyList()) }) =
         ScanRepository(
             db, sink, { apps }, audit, { CallScanResult(CallContext(false), emptyList()) }, {}, { it(emptyList()); emptyList() },
-            { onNew -> if (silentSms > 0) onNew(silentSms) }, { nowMs }
+            { onNew -> if (silentSms > 0) onNew(silentSms) }, { boot }, { tamper }, { nowMs }
         )
 
     @Test
@@ -171,6 +173,46 @@ class FindingsAndScanTest {
         assertEquals(listOf("SIGNER_CHANGED", "USER_CA_CERT"), db.findingDao().all().map { it.category }.sorted())
         assertEquals(1, db.atisEventDao().getRecent().count { it.eventType == "SIGNER_CHANGED" })
         assertEquals(listOf("USER_CA_CERT", "SIGNER_CHANGED"), alerts)
+    }
+
+    @Test
+    fun anUnlockedBootloaderAlertsOnceAndAnUnknownAnswerChangesNothing() = runBlocking {
+        risks = emptyList()
+        val scans = scans()
+        suspend fun scan(status: KeyAttestationStatus) { boot = status; nowMs += 3_600_000L; scans.runScan() }
+        scan(KeyAttestationStatus(BootTrust.VERIFIED, "ok"))
+        scan(KeyAttestationStatus(BootTrust.UNKNOWN, "?"))
+        assertTrue(db.findingDao().all().isEmpty())
+        val unlocked = KeyAttestationStatus(BootTrust.FAILED, "unlocked", verifiedBootFromTee = "Orange")
+        repeat(3) { scan(unlocked) }
+        scan(KeyAttestationStatus(BootTrust.UNKNOWN, "?"))
+        assertEquals("OPEN", status())
+        assertEquals(listOf("BOOT"), alerts)
+        scan(KeyAttestationStatus(BootTrust.VERIFIED, "ok"))
+        assertEquals("RESOLVED", status())
+        tamper = listOf("Frida port", "su found")
+        repeat(2) { nowMs += 3_600_000L; scans.runScan() }
+        assertEquals(listOf("BOOT", "TAMPER"), alerts)
+        tamper = emptyList()
+        nowMs += 3_600_000L
+        scans.runScan()
+        assertTrue(db.findingDao().all().all { it.status == "RESOLVED" })
+    }
+
+    @Test
+    fun theBannerCountsExactlyTheAlertsThatAreDue() = runBlocking {
+        alertsAllowed = false
+        sink.report(risk)
+        sink.report(risk.copy(subject = "second"))
+        sink.report(risk.copy(subject = "only listed", severity = SurveillanceSeverity.WARNING, alert = false))
+        suspend fun banner() = db.findingDao().all().count { it.alertDue }
+        assertEquals(2, banner())
+        sink.acknowledge(db.findingDao().all().first().id)
+        assertEquals(1, banner())
+        alertsAllowed = true
+        sink.alertHeldBack() // The next hourly scan, although the problem is not seen again.
+        assertEquals(0, banner())
+        assertEquals(1, alerts.size)
     }
 
     @Test

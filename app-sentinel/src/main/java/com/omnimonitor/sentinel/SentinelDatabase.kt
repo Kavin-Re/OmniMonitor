@@ -1,6 +1,7 @@
 package com.omnimonitor.sentinel
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -88,7 +89,9 @@ data class FindingEntity(
     val occurrences: Int,
     val status: String,
     val lastAlertMs: Long?,
-    val expectedUntilMs: Long?
+    val expectedUntilMs: Long?,
+    /** An alert that the user has not been shown yet. */
+    @ColumnInfo(defaultValue = "0") val alertDue: Boolean = false
 )
 
 @Dao
@@ -105,7 +108,7 @@ interface FindingDao {
     @Update
     suspend fun update(finding: FindingEntity)
 
-    @Query("UPDATE findings SET lastAlertMs = :nowMs WHERE id IN (:ids)")
+    @Query("UPDATE findings SET lastAlertMs = :nowMs, alertDue = 0 WHERE id IN (:ids)")
     suspend fun markAlerted(ids: List<Long>, nowMs: Long)
 
     @Query("SELECT * FROM findings WHERE status IN ('OPEN', 'ACKNOWLEDGED') AND category IN (:categories)")
@@ -113,6 +116,9 @@ interface FindingDao {
 
     @Query("SELECT * FROM findings WHERE status != 'RESOLVED' ORDER BY status = 'OPEN' DESC, lastSeenMs DESC")
     fun observeUnresolved(): Flow<List<FindingEntity>>
+
+    @Query("SELECT * FROM findings WHERE alertDue = 1 ORDER BY id")
+    suspend fun alertsDue(): List<FindingEntity>
 
     @Query("SELECT * FROM findings ORDER BY id")
     suspend fun all(): List<FindingEntity>
@@ -190,7 +196,7 @@ interface AtisBaselineDao {
         SensorUseEntity::class,
         FindingEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class SentinelDatabase : RoomDatabase() {
@@ -241,6 +247,13 @@ abstract class SentinelDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `findings` ADD COLUMN `alertDue` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `findings` SET `alertDue` = 1 WHERE `status` = 'OPEN' AND `severity` = 'CRITICAL' AND `lastAlertMs` IS NULL")
+            }
+        }
+
         const val DB_NAME = "omnisentinel_atis.db"
 
         @Volatile
@@ -251,7 +264,7 @@ abstract class SentinelDatabase : RoomDatabase() {
 
         internal fun build(context: Context, name: String): SentinelDatabase =
             Room.databaseBuilder(context.applicationContext, SentinelDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
 
         /** Closes the database and runs [block] before anyone can open it again. The next caller gets a new instance. */

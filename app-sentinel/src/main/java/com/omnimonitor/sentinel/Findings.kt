@@ -58,6 +58,19 @@ class FindingSink(
         }
     }
 
+    /** Tries the alerts again that could not be shown earlier, for example because notifications were off. */
+    suspend fun alertHeldBack() = alert(dao.alertsDue())
+
+    /** Adds what happened next to a known finding. It is not a new problem, so it never alerts. */
+    suspend fun addDetail(category: String, subject: String, fingerprint: String, detail: String) = db.withTransaction {
+        val old = dao.find(category, subject, fingerprint) ?: return@withTransaction
+        val nowMs = now()
+        dao.update(old.copy(detail = detail, lastSeenMs = nowMs, evidence = evidence(old, nowMs, detail)))
+    }
+
+    private fun evidence(old: FindingEntity?, nowMs: Long, detail: String): String =
+        (listOf("$nowMs $detail") + old?.evidence.orEmpty().lines().filter { it.isNotBlank() }).take(MAX_EVIDENCE).joinToString("\n")
+
     private suspend fun record(finding: Finding): FindingEntity? {
         val nowMs = now()
         val old = dao.find(finding.category, finding.subject, finding.fingerprint)
@@ -76,7 +89,7 @@ class FindingSink(
             severity = finding.severity.name,
             title = finding.title,
             detail = finding.detail,
-            evidence = (listOf("$nowMs ${finding.detail}") + old?.evidence.orEmpty().lines().filter { it.isNotBlank() }).take(MAX_EVIDENCE).joinToString("\n"),
+            evidence = evidence(old, nowMs, finding.detail),
             signerSha256 = finding.signerSha256,
             firstSeenMs = old?.firstSeenMs ?: nowMs,
             lastSeenMs = nowMs,
@@ -84,7 +97,7 @@ class FindingSink(
             status = if (opens) FindingStatus.OPEN.name else old!!.status,
             lastAlertMs = if (alertAgain) null else old!!.lastAlertMs,
             expectedUntilMs = if (opens) null else old!!.expectedUntilMs
-        )
+        ).let { it.copy(alertDue = finding.alert && it.status == FindingStatus.OPEN.name && it.lastAlertMs == null) }
         val saved = if (old == null) entity.copy(id = dao.insert(entity)) else entity.also { dao.update(it) }
         if (opens && finding.evidenceSource != null) {
             db.atisEventDao().insert(
@@ -99,7 +112,7 @@ class FindingSink(
                 )
             )
         }
-        return saved.takeIf { finding.alert && it.status == FindingStatus.OPEN.name && it.lastAlertMs == null }
+        return saved.takeIf { it.alertDue }
     }
 
     /** After a complete check of [categories]: what was not found this time is over. */
@@ -107,14 +120,14 @@ class FindingSink(
         val present = found.map { Triple(it.category, it.subject, it.fingerprint) }.toSet()
         dao.active(categories.toList())
             .filter { Triple(it.category, it.subject, it.fingerprint) !in present }
-            .forEach { dao.update(it.copy(status = FindingStatus.RESOLVED.name)) }
+            .forEach { dao.update(it.copy(status = FindingStatus.RESOLVED.name, alertDue = false)) }
     }
 
-    suspend fun acknowledge(id: Long) = setStatus(id) { it.copy(status = FindingStatus.ACKNOWLEDGED.name) }
+    suspend fun acknowledge(id: Long) = setStatus(id) { it.copy(status = FindingStatus.ACKNOWLEDGED.name, alertDue = false) }
 
     /** Holds for this app as signed today, and for 90 days. */
     suspend fun markExpected(id: Long) =
-        setStatus(id) { it.copy(status = FindingStatus.EXPECTED.name, expectedUntilMs = now() + EXPECTED_DAYS * DAY_MS) }
+        setStatus(id) { it.copy(status = FindingStatus.EXPECTED.name, alertDue = false, expectedUntilMs = now() + EXPECTED_DAYS * DAY_MS) }
 
     private suspend fun setStatus(id: Long, change: (FindingEntity) -> FindingEntity) = db.withTransaction {
         dao.byId(id)?.let { dao.update(change(it)) }
@@ -160,13 +173,19 @@ object SentinelAlerts {
 
     internal fun isQuiet(nowMs: Long, zone: ZoneId): Boolean = Instant.ofEpochMilli(nowMs).atZone(zone).hour in QUIET_HOURS
 
-    /** Returns whether the user could see it. */
-    fun post(context: Context, category: String, title: String, body: String): Boolean {
+    /** False when alerts are refused, switched off for the whole app, or switched off for this kind. */
+    fun canShow(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return false
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
-        if (!manager.areNotificationsEnabled()) return false
+        return manager.areNotificationsEnabled() && manager.getNotificationChannel(ALERT_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /** Returns whether the user could see it. */
+    fun post(context: Context, category: String, title: String, body: String): Boolean {
+        if (!canShow(context)) return false
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         val nowMs = System.currentTimeMillis()
         if (!allow(category, nowMs)) return false
         ensureChannels(context)

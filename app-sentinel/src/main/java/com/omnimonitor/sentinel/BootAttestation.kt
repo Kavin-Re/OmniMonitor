@@ -18,7 +18,12 @@ data class KeyAttestationStatus(
     val detail: String,
     val insideSecureHardware: Boolean = false,
     val verifiedBootFromTee: String? = null,
-    val deviceLockedFromTee: Boolean? = null
+    val deviceLockedFromTee: Boolean? = null,
+    /** Certificate numbers of the whole chain, in each way of writing. Empty when it does not lead to Google. */
+    val chainSerials: List<String> = emptyList(),
+    val revoked: Boolean = false,
+    /** True when the key store failed, which may be over at the next try. */
+    val noAnswer: Boolean = false
 )
 
 /** Asks the phone's security chip for a signed statement about the boot state, and checks who signed it. */
@@ -42,7 +47,7 @@ object BootAttestation {
             val chain = keyStore().getCertificateChain(alias).orEmpty().map { it as X509Certificate }
             evaluate(chain, challenge, googleRoots(context))
         } catch (e: Exception) {
-            KeyAttestationStatus(BootTrust.UNKNOWN, "Could not verify: this phone gave no hardware statement (${e.javaClass.simpleName}).")
+            KeyAttestationStatus(BootTrust.UNKNOWN, "Could not verify: this phone gave no hardware statement (${e.javaClass.simpleName}).", noAnswer = true)
         } finally {
             runCatching { keyStore().deleteEntry(alias) }
         }
@@ -57,6 +62,12 @@ object BootAttestation {
         }
 
     fun evaluate(chain: List<X509Certificate>, challenge: ByteArray, trustedRoots: List<PublicKey>): KeyAttestationStatus {
+        val status = judge(chain, challenge, trustedRoots)
+        val fromGoogle = chain.size >= 2 && trustedRoots.any { it.encoded.contentEquals(chain.last().publicKey.encoded) }
+        return if (fromGoogle) status.copy(chainSerials = chain.flatMap(AttestationStatusList::serials)) else status
+    }
+
+    private fun judge(chain: List<X509Certificate>, challenge: ByteArray, trustedRoots: List<PublicKey>): KeyAttestationStatus {
         fun unknown(why: String) = KeyAttestationStatus(BootTrust.UNKNOWN, "Could not verify: $why")
         fun failed(why: String) = KeyAttestationStatus(BootTrust.FAILED, why)
 

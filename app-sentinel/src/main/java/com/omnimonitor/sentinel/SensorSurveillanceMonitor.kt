@@ -66,6 +66,7 @@ class SensorSurveillanceMonitor(private val context: Context) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val openCameras = ConcurrentHashMap<String, Long>()
     private val openMics = OpenMicrophones()
+    private val captureWatch = ScreenCaptureWatch()
 
     /** The app behind each open camera or audio session, for the length of its use. */
     private val owners = ConcurrentHashMap<String, String>()
@@ -164,27 +165,47 @@ class SensorSurveillanceMonitor(private val context: Context) {
         openCameras.clear()
         openMics.clear()
         owners.clear()
+        captureWatch.clear()
     }
 
     fun refreshShizukuAttribution(): ShizukuAttributionSnapshot {
-        val before = _attribution.value.screenCapturePackage
         val now = if (ShizukuShellExecutor.isShizukuAvailable()) SensorAttribution.read(ShizukuShellExecutor::run) else ShizukuAttributionSnapshot()
         _attribution.value = now
-        val capturing = now.screenCapturePackage
-        if (capturing != null && capturing != before) {
+        captureSeen(now.screenCapturePackage, now.shizukuAvailable)
+        return now
+    }
+
+    /** Call each minute while the screen is on, and when a display comes or goes. */
+    fun checkScreenCapture() {
+        ioScope.launch {
+            val available = ShizukuShellExecutor.isShizukuAvailable()
+            val result = if (available) ShizukuShellExecutor.run(SensorAttribution.PROJECTION_COMMAND) else null
+            val readable = result?.first == 0
+            val capturing = result?.takeIf { readable }?.let { SensorAttribution.parseScreenCapture(it.second) }
+            _attribution.update { it.copy(screenCapturePackage = capturing, shizukuAvailable = available) }
+            captureSeen(capturing, readable)
+        }
+    }
+
+    private fun captureSeen(packageName: String?, readable: Boolean) {
+        for (change in captureWatch.update(packageName, readable, System.currentTimeMillis())) {
+            if (change is ScreenCaptureWatch.Change.Ended) {
+                _ended.tryEmit(SensorUseEnded(SensorEventRecorder.SCREEN_CAPTURE, change.packageName, change.durationMs))
+                continue
+            }
+            val capturing = (change as ScreenCaptureWatch.Change.Started).packageName
             val interactive = isInteractive()
             recordEvent(
                 SensorActivationEvent(
                     timestampMs = System.currentTimeMillis(),
-                    sensorType = "SCREEN_CAPTURE",
-                    detail = "Active screen-capture / MediaProjection session detected",
+                    sensorType = SensorEventRecorder.SCREEN_CAPTURE,
+                    detail = "$capturing captures the screen",
                     screenInteractive = interactive,
                     attributedPackage = capturing,
                     severity = if (interactive) SurveillanceSeverity.WARNING else SurveillanceSeverity.CRITICAL
                 )
             )
         }
-        return now
     }
 
     private fun recordEvent(event: SensorActivationEvent) {

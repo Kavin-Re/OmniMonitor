@@ -54,6 +54,8 @@ object AtisContextCorrelator {
             AtisClassification.EXPECTED_CONSISTENT -> "Microphone used during call/app"
             AtisClassification.INSUFFICIENT_EVIDENCE -> "Microphone active (app hidden by Android)"
         }
+        "BOOT" -> "Phone system may have been changed"
+        "TAMPER" -> "Signs of root or hooking tools"
         "SCREEN_CAPTURE" -> "Screen recording / casting active"
         "CALL_CONTEXT" -> when (classification) {
             AtisClassification.UNEXPLAINED -> "Unusual mic or helper active during call"
