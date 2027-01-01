@@ -5,7 +5,9 @@ import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 
 /** What a parent can give on the lock screen. */
-internal enum class ParentGrant(val addsMinutes: Int = 0) { PARENT_MODE, THIS_APP, ADD_15(15), ADD_30(30), PASS_15 }
+internal enum class ParentGrant(val addsMinutes: Int = 0, val appOnly: Boolean = false) {
+    PARENT_MODE, THIS_APP, ADD_15(15), ADD_30(30), APP_15(15, appOnly = true), APP_30(30, appOnly = true), PASS_15
+}
 
 /** Extra minutes for today, added to the daily limit. The saved limit and tomorrow stay as they are. */
 internal object ExtraTime {
@@ -66,6 +68,26 @@ internal suspend fun startQuickPass(context: Context, ruleId: String, minutes: I
 
 internal const val ALL_DAY_MINUTES = 24 * 60
 
+internal suspend fun grantAppOnlyMinutes(
+    context: Context,
+    ruleId: String,
+    packageName: String,
+    minutes: Int,
+    source: String,
+    unlock: ParentUnlock? = null
+) {
+    val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
+    val timer = TimedPassAndFriction.createAppScopedPass(ruleId, packageName, minutes, nowUtc, source)
+    GrantsLedger.startPass(context, timer)
+    val label = GameLockoutCoordinator.getHumanAppLabel(context, packageName)
+    ParentAuditTracker.onGranted(
+        context, AppDatabase.getInstance(context).lockDao(), ParentAuditTracker.EXTRA_TIME,
+        "+${minutes}m ($label only)", "App-only extra time given", unlock, nowUtc, packageName
+    )
+    GameLockoutCoordinator.releaseAllLocks(context)
+    GameLockoutCoordinator.tickEnforcement(context)
+}
+
 /** Gives what the parent chose. Call only after the code was right, or inside an owner session. */
 internal suspend fun applyGrant(
     context: Context, ruleId: String, packageName: String, grant: ParentGrant, source: String,
@@ -77,6 +99,7 @@ internal suspend fun applyGrant(
             GameLockoutCoordinator.releaseAllLocks(context)
             GameLockoutCoordinator.tickEnforcement(context)
         }
+        ParentGrant.APP_15, ParentGrant.APP_30 -> grantAppOnlyMinutes(context, ruleId, packageName, grant.addsMinutes, source, unlock)
         ParentGrant.PASS_15 -> startQuickPass(context, ruleId, 15, source, unlock)
         ParentGrant.PARENT_MODE -> ParentModeManager.startForOwner(context, unlock)
         ParentGrant.THIS_APP -> {

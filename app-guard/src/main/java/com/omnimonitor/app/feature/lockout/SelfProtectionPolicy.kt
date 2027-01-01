@@ -70,7 +70,9 @@ object SelfProtectionPolicy {
     val LAUNCHERS_WITH_DIALOG = setOf("com.sec.android.app.launcher", "com.miui.home")
 
     val SETTINGS_APPS = setOf(
-        SETTINGS, SAMSUNG_ACCESSIBILITY, "com.miui.securitycenter", "com.oplus.safecenter", "com.coloros.safecenter", "com.samsung.android.lool"
+        SETTINGS, SAMSUNG_ACCESSIBILITY, "com.miui.securitycenter", "com.oplus.safecenter",
+        "com.coloros.safecenter", "com.samsung.android.lool",
+        "com.android.permissioncontroller", "com.google.android.permissioncontroller"
     )
 
     val WATCHED = INSTALLERS + LAUNCHERS_WITH_DIALOG + SETTINGS_APPS + SYSTEM
@@ -138,8 +140,14 @@ object SelfProtectionPolicy {
 
     /** The page of the service itself, not the list of all services, which other people need for TalkBack. */
     private fun SystemPage.showsOwnService(own: OwnLabels, terms: SystemTerms): Boolean =
-        shows(own.accessibilityService) &&
-            (title.isLabel(own.accessibilityService) || shows(terms.serviceSwitch) || "AccessibilityDetailsSettings" in activityClass)
+        shows(own.accessibilityService) && (
+            title.isLabel(own.accessibilityService) ||
+                shows(terms.serviceSwitch) ||
+                "AccessibilityDetailsSettings" in activityClass ||
+                shows("Remove access") ||
+                shows("Review app with full device access") ||
+                "SafetyCenter" in activityClass
+            )
 
     private val SystemPage.simpleClass: String get() = activityClass.substringAfterLast('.').substringAfterLast('$')
 

@@ -657,7 +657,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     private fun closePage(surface: GuardSurface, pkg: String) {
         val nowMs = android.os.SystemClock.elapsedRealtime()
-        if (surface == lastSurface && nowMs - lastSurfaceAtMs < 600L) return
+        if (surface == lastSurface && nowMs - lastSurfaceAtMs < 120L) return
         lastSurface = surface
         lastSurfaceAtMs = nowMs
         // Covers the buttons at once. The lock screen needs a moment, and Android refuses it on the device admin page.
@@ -666,6 +666,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             performGlobalAction(GLOBAL_ACTION_BACK)
             return
         }
+        // Leave Device Admin / Uninstall / App Info immediately so fast clicking cannot beat Activity launch.
+        performGlobalAction(GLOBAL_ACTION_HOME)
         BlockerLauncher.launch(this, LockedAppActivity.ownerPageIntent(this, surface, pkg))
     }
 

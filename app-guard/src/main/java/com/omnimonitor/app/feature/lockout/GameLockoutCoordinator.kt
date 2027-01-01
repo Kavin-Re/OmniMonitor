@@ -649,6 +649,129 @@ object GameLockoutCoordinator {
     /** Runs [block] while no tick can suspend an app again. */
     internal suspend fun <T> withoutEnforcement(block: () -> T): T = tickMutex.withLock { block() }
 
+    private suspend fun expireRuleTimers(
+        dao: LockDao,
+        activeTimers: List<com.omnimonitor.app.core.database.entity.LockTimerEntity>,
+        nowUtc: Long,
+        nowElapsed: Long
+    ): List<com.omnimonitor.app.core.database.entity.LockTimerEntity> {
+        val expiredTimers = activeTimers.filter { t ->
+            val wallExpired = t.expiresAtUtc <= nowUtc
+            val elapsedExpired = t.lastActiveElapsedMs > 0L && nowElapsed >= t.lastActiveElapsedMs &&
+                (t.timerType == "PASS" || t.timerType == "BREAK_GLASS" || t.timerType == "APP_PASS")
+            wallExpired || elapsedExpired
+        }
+        expiredTimers.forEach { dao.deactivateTimer(it.timerKey) }
+        val expiredKeys = expiredTimers.map { it.timerKey }.toSet()
+        return activeTimers.filter { it.timerKey !in expiredKeys }
+    }
+
+    private fun isPackageCoveredByAppPass(pkg: String, appPassTargets: Set<String>): Boolean {
+        if (pkg in appPassTargets) return true
+        if (!SharedAppSessionManager.isSharedTarget(pkg)) return false
+        val canonical = SharedAppSessionManager.canonicalTargetKey(pkg)
+        return appPassTargets.any { target ->
+            SharedAppSessionManager.isSharedTarget(target) &&
+                SharedAppSessionManager.canonicalTargetKey(target) == canonical
+        }
+    }
+
+    private suspend fun evaluateActivePassCountdown(
+        context: Context,
+        dao: LockDao,
+        nm: NotificationManager?,
+        rule: LockRuleEntity,
+        cycleKey: String,
+        members: Set<String>,
+        onScreen: Set<String>,
+        validTimers: List<com.omnimonitor.app.core.database.entity.LockTimerEntity>,
+        allowance: RuleAllowance,
+        currentUsage: com.omnimonitor.app.core.database.entity.LockPoolUsageEntity?,
+        isScheduledLock: Boolean,
+        isInteractive: Boolean,
+        isKeyguardLocked: Boolean,
+        adultSessionTarget: String?,
+        foregroundPkg: String?,
+        interruptionFilter: Int,
+        nowUtc: Long,
+        nowElapsed: Long,
+        currentCountdown: LiveCountdown?
+    ): LiveCountdown? {
+        val inUse = onScreen.firstOrNull { it in members && !isCountOnlyTarget(context, it) }
+        val pass = validTimers.filter { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }.maxBy { it.expiresAtUtc }
+        val left = pass.expiresAtUtc - nowUtc
+        val closesAfter = isScheduledLock || allowance.remainingMs(currentUsage?.usedMs ?: 0L) <= 0L
+        if (inUse != null && closesAfter && isInteractive && !isKeyguardLocked && adultSessionTarget == null &&
+            !isCallActive(context, foregroundPkg)
+        ) {
+            if (left <= 5 * 60_000L) {
+                dispatchWarningOnce(
+                    context, dao, nm, rule.ruleId, cycleKey, inUse, if (left <= 60_000L) 1 else 5,
+                    suppressedByDnd = SessionEnforcementEngine.isDndActive(interruptionFilter),
+                    nowUtc = nowUtc, nowElapsed = nowElapsed,
+                    kind = TimeCue.EXTRA_TIME, period = pass.expiresAtUtc.toString(), remainingMs = left
+                )
+            }
+            if (left < (currentCountdown?.remainingMs ?: Long.MAX_VALUE)) {
+                return LiveCountdown(inUse, left, inSaveGrace = false, endsWith = "Extra time left")
+            }
+        }
+        return currentCountdown
+    }
+
+    private fun handleRingingOrIdleOverlay(
+        context: Context,
+        callActive: Boolean,
+        callRinging: Boolean,
+        isInteractive: Boolean,
+        isKeyguardLocked: Boolean,
+        isSplitScreen: Boolean,
+        hasLiveAccessibility: Boolean,
+        foregroundPkg: String?,
+        activeWebGameTag: String?,
+        urlMatchBrowserPkg: String?,
+        policyInputs: List<RuleLockInput>,
+        enforcedThisTick: Map<String, String>,
+        activeNonExcludedLimitedPkg: String?,
+        nowUtc: Long,
+        nowElapsed: Long
+    ) {
+        IdlePauseDetector.setForegroundGame(
+            context = context,
+            activePackage = if (isInteractive && !isKeyguardLocked && !callActive) activeNonExcludedLimitedPkg else null,
+            nowElapsedMs = nowElapsed
+        )
+        val defaultDialer = runCatching {
+            context.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
+        }.getOrNull()
+        val playedWhileRinging = setOfNotNull(foregroundPkg, activeWebGameTag?.takeIf { foregroundPkg == urlMatchBrowserPkg })
+            .firstOrNull { pkg -> policyInputs.any { pkg in it.members && pkg !in it.exemptMembers } }
+        val ringingOverGame = callRinging &&
+            isInteractive &&
+            !isKeyguardLocked &&
+            !isSplitScreen &&
+            playedWhileRinging != null &&
+            foregroundPkg != context.packageName &&
+            !ProtectedPackageGuard.isCallApp(foregroundPkg, defaultDialer)
+        if (ringingOverGame && playedWhileRinging != null) {
+            val now = queryVisiblePackages(context, nowUtc).first
+            if (isCallRinging(context) && !ProtectedPackageGuard.isCallApp(now, defaultDialer)) {
+                BlockerLauncher.launchOptional(context, LockedAppActivity.callPauseIntent(context, playedWhileRinging))
+            }
+        } else if (!callActive &&
+            !callRinging &&
+            isInteractive &&
+            !isKeyguardLocked &&
+            enforcedThisTick.isEmpty() &&
+            activeNonExcludedLimitedPkg != null &&
+            !isSplitScreen &&
+            !IdlePauseDetector.isPhoneLeftIdle(context, activeNonExcludedLimitedPkg) &&
+            IdlePauseDetector.isIdlePromptDue(context, nowElapsed, activeNonExcludedLimitedPkg, hasLiveAccessibility)
+        ) {
+            BlockerLauncher.launchOptional(context, LockedAppActivity.idleCheckIntent(context, activeNonExcludedLimitedPkg))
+        }
+    }
+
     private suspend fun tickEnforcementLocked(context: Context) {
         loadPersistedState(context)
         val db = AppDatabase.getInstance(context)
@@ -802,17 +925,10 @@ object GameLockoutCoordinator {
             if (visiblePackages.any { it in members }) sawLimitedApp = true
 
             val currentUsage = UsageAccumulator.current(dao, rule.ruleId, cycleKey)
-            val activeTimers = allTimers.filter { it.ruleId == rule.ruleId }
-            val expiredTimers = activeTimers.filter { t ->
-                val wallExpired = t.expiresAtUtc <= nowUtc
-                val elapsedExpired = t.lastActiveElapsedMs > 0L && nowElapsed >= t.lastActiveElapsedMs &&
-                    (t.timerType == "PASS" || t.timerType == "BREAK_GLASS")
-                wallExpired || elapsedExpired
-            }
-            expiredTimers.forEach { dao.deactivateTimer(it.timerKey) }
-            val expiredKeys = expiredTimers.map { it.timerKey }.toSet()
-            val validTimers = activeTimers.filter { it.timerKey !in expiredKeys }
+            val validTimers = expireRuleTimers(dao, allTimers.filter { it.ruleId == rule.ruleId }, nowUtc, nowElapsed)
             val hasActivePass = validTimers.any { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }
+            val appPassTimers = validTimers.filter { it.timerType == "APP_PASS" }
+            val appPassTargets = appPassTimers.mapTo(mutableSetOf()) { it.packageName }
             val studySprintActive = validTimers.any { it.timerType == "STUDY_SPRINT" }
             val allowance = GrantsLedger.allowance(context, rule, nowUtc)
             val isSleepNow = ScheduleAndBurstEngine.isWithinSchedule(sleepSchedule, nowUtc)
@@ -839,26 +955,15 @@ object GameLockoutCoordinator {
                 )
             }
             if (hasActivePass && !studySprintActive && !allowance.lockNow) {
-                // Not locked: left out of policyInputs. The end is announced when the app closes with it.
-                val inUse = onScreen.firstOrNull { it in members && !isCountOnlyTarget(context, it) }
-                val pass = validTimers.filter { it.timerType == "PASS" || it.timerType == "BREAK_GLASS" }.maxBy { it.expiresAtUtc }
-                val left = pass.expiresAtUtc - nowUtc
-                val closesAfter = isScheduledLock || allowance.remainingMs(currentUsage?.usedMs ?: 0L) <= 0L
-                if (inUse != null && closesAfter && isInteractive && !isKeyguardLocked && adultSessionTarget == null &&
-                    !isCallActive(context, foregroundPkg)
-                ) {
-                    if (left <= 5 * 60_000L) {
-                        dispatchWarningOnce(
-                            context, dao, nm, rule.ruleId, cycleKey, inUse, if (left <= 60_000L) 1 else 5,
-                            suppressedByDnd = SessionEnforcementEngine.isDndActive(interruptionFilter),
-                            nowUtc = nowUtc, nowElapsed = nowElapsed,
-                            kind = TimeCue.EXTRA_TIME, period = pass.expiresAtUtc.toString(), remainingMs = left
-                        )
-                    }
-                    if (left < (countdown?.remainingMs ?: Long.MAX_VALUE)) {
-                        countdown = LiveCountdown(inUse, left, inSaveGrace = false, endsWith = "Extra time left")
-                    }
-                }
+                countdown = evaluateActivePassCountdown(
+                    context = context, dao = dao, nm = nm, rule = rule, cycleKey = cycleKey,
+                    members = members, onScreen = onScreen, validTimers = validTimers,
+                    allowance = allowance, currentUsage = currentUsage, isScheduledLock = isScheduledLock,
+                    isInteractive = isInteractive, isKeyguardLocked = isKeyguardLocked,
+                    adultSessionTarget = adultSessionTarget, foregroundPkg = foregroundPkg,
+                    interruptionFilter = interruptionFilter, nowUtc = nowUtc, nowElapsed = nowElapsed,
+                    currentCountdown = countdown
+                )
                 continue
             }
 
@@ -876,6 +981,7 @@ object GameLockoutCoordinator {
                 members = members,
                 exemptMembers = members.filterTo(mutableSetOf()) { pkg ->
                     isCountOnlyTarget(context, pkg) ||
+                        (!studySprintActive && !allowance.lockNow && isPackageCoveredByAppPass(pkg, appPassTargets)) ||
                         // Shared apps are handled by the chooser, which offers an Adult Session even at 0m.
                         (sharedModeActive && SharedAppSessionManager.isSharedTarget(pkg) &&
                             (SharedAppSessionManager.canonicalTargetKey(pkg) == adultSessionTarget ||
@@ -893,6 +999,31 @@ object GameLockoutCoordinator {
             )
             // Nobody plays while the launch dialog covers the game, even if its window is still listed.
             var effectiveVisiblePackages = visiblePackages - setOfNotNull(GameLaunchPromptManager.packageBehindPrompt(nowElapsed))
+            if (!studySprintActive && !allowance.lockNow && appPassTargets.isNotEmpty()) {
+                val appPassActivePkgs = effectiveVisiblePackages.filter { pkg ->
+                    pkg in members && isPackageCoveredByAppPass(pkg, appPassTargets)
+                }
+                if (appPassActivePkgs.isNotEmpty()) {
+                    effectiveVisiblePackages = effectiveVisiblePackages - appPassActivePkgs.toSet()
+                    val firstApp = appPassActivePkgs.first()
+                    val matchingPass = appPassTimers.filter { isPackageCoveredByAppPass(firstApp, setOf(it.packageName)) }
+                        .maxByOrNull { it.expiresAtUtc }
+                    if (matchingPass != null && isInteractive && !isKeyguardLocked && !callActive) {
+                        val left = matchingPass.expiresAtUtc - nowUtc
+                        if (left in 1L..5 * 60_000L) {
+                            dispatchWarningOnce(
+                                context, dao, nm, rule.ruleId, cycleKey, firstApp, if (left <= 60_000L) 1 else 5,
+                                suppressedByDnd = SessionEnforcementEngine.isDndActive(interruptionFilter),
+                                nowUtc = nowUtc, nowElapsed = nowElapsed,
+                                kind = TimeCue.EXTRA_TIME, period = matchingPass.expiresAtUtc.toString(), remainingMs = left
+                            )
+                        }
+                        if (left > 0L && left < (countdown?.remainingMs ?: Long.MAX_VALUE)) {
+                            countdown = LiveCountdown(firstApp, left, inSaveGrace = false, endsWith = "Extra time left")
+                        }
+                    }
+                }
+            }
             // Handle per-device Count-Only targets (e.g. YouTube tracked in SessionTimeline without closing/locking).
             val countOnlyActive = effectiveVisiblePackages.filter { pkg ->
                 pkg in members && isCountOnlyTarget(context, pkg)
@@ -1165,43 +1296,23 @@ object GameLockoutCoordinator {
             }
         }
         limitedAppVisible = sawLimitedApp
-        IdlePauseDetector.setForegroundGame(
+        handleRingingOrIdleOverlay(
             context = context,
-            activePackage = if (isInteractive && !isKeyguardLocked && !callActive) activeNonExcludedLimitedPkg else null,
-            nowElapsedMs = nowElapsed
+            callActive = callActive,
+            callRinging = callRinging,
+            isInteractive = isInteractive,
+            isKeyguardLocked = isKeyguardLocked,
+            isSplitScreen = isSplitScreen,
+            hasLiveAccessibility = hasLiveAccessibility,
+            foregroundPkg = foregroundPkg,
+            activeWebGameTag = activeWebGameTag,
+            urlMatchBrowserPkg = urlMatch?.browserPackage,
+            policyInputs = policyInputs,
+            enforcedThisTick = enforcedThisTick,
+            activeNonExcludedLimitedPkg = activeNonExcludedLimitedPkg,
+            nowUtc = nowUtc,
+            nowElapsed = nowElapsed
         )
-        val defaultDialer = runCatching {
-            context.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
-        }.getOrNull()
-        // A game website belongs to the browser in front.
-        val playedWhileRinging = setOfNotNull(foregroundPkg, activeWebGameTag?.takeIf { foregroundPkg == urlMatch?.browserPackage })
-            .firstOrNull { pkg -> policyInputs.any { pkg in it.members && pkg !in it.exemptMembers } }
-        val ringingOverGame = callRinging &&
-            isInteractive &&
-            !isKeyguardLocked &&
-            !isSplitScreen &&
-            playedWhileRinging != null &&
-            foregroundPkg != context.packageName &&
-            !ProtectedPackageGuard.isCallApp(foregroundPkg, defaultDialer)
-        // Locks give way while the phone rings, so a locked game is covered here as well.
-        if (ringingOverGame && playedWhileRinging != null) {
-            // The page of the phone app may have opened since this look began. Ours must not land on top of it.
-            val now = queryVisiblePackages(context, nowUtc).first
-            if (isCallRinging(context) && !ProtectedPackageGuard.isCallApp(now, defaultDialer)) {
-                BlockerLauncher.launchOptional(context, LockedAppActivity.callPauseIntent(context, playedWhileRinging))
-            }
-        } else if (!callActive &&
-            !callRinging &&
-            isInteractive &&
-            !isKeyguardLocked &&
-            enforcedThisTick.isEmpty() &&
-            activeNonExcludedLimitedPkg != null &&
-            !isSplitScreen &&
-            !IdlePauseDetector.isPhoneLeftIdle(context, activeNonExcludedLimitedPkg) &&
-            IdlePauseDetector.isIdlePromptDue(context, nowElapsed, activeNonExcludedLimitedPkg, hasLiveAccessibility)
-        ) {
-            BlockerLauncher.launchOptional(context, LockedAppActivity.idleCheckIntent(context, activeNonExcludedLimitedPkg))
-        }
         // Our own dialogs, the keyboard and a locked screen lie on top of a game without closing it.
         if (foregroundPkg != null && !SharedAppSessionManager.isTransientSystemOrIme(foregroundPkg, context.packageName)) {
             lastObservedForegroundPkg = foregroundPkg

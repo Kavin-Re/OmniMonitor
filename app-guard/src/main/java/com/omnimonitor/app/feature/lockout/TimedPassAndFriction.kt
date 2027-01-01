@@ -33,6 +33,29 @@ object TimedPassAndFriction {
         )
     }
 
+    fun createAppScopedPass(
+        ruleId: String,
+        packageName: String,
+        durationMinutes: Int,
+        nowUtcMs: Long,
+        bootId: String,
+        nowElapsedMs: Long = safeElapsed()
+    ): LockTimerEntity {
+        val boundedMs = durationMinutes.coerceIn(PASS_MINUTES) * 60_000L
+        return LockTimerEntity(
+            timerKey = "$ruleId:APP_PASS:$packageName:$nowUtcMs",
+            ruleId = ruleId,
+            packageName = packageName,
+            userSerial = LockPolicyEngine.UNION_USER_SERIAL,
+            timerType = "APP_PASS",
+            startedAtUtc = nowUtcMs,
+            expiresAtUtc = nowUtcMs + boundedMs,
+            lastActiveElapsedMs = if (nowElapsedMs > 0L) nowElapsedMs + boundedMs else 0L,
+            bootId = bootId,
+            active = true
+        )
+    }
+
     fun createBreakGlassTimer(
         ruleId: String,
         nowUtcMs: Long,

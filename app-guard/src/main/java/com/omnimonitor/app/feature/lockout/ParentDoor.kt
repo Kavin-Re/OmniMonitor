@@ -177,7 +177,7 @@ internal fun ParentDoorPage(
                         }
                     }
                     picked == ParentGrant.THIS_APP -> ThisAppStep(target.appLabel, !working) { give(ParentGrant.THIS_APP, it) }
-                    picked != null -> ExtraTimeStep(target.ruleId, !working, ::give)
+                    picked != null -> ExtraTimeStep(target.ruleId, target.packageName, target.appLabel, !working, ::give)
                     else -> ParentChoices(
                         // A finger gives time, as before. Everything without limits needs the code.
                         if (openedBy == BY_FINGER) target.copy(grants = target.grants - ParentGrant.PARENT_MODE) else target, !working
@@ -261,16 +261,53 @@ private fun ChoiceCard(title: String, note: String, enabled: Boolean, onClick: (
 }
 
 /** Where today's time went comes before the buttons that add more of it. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ExtraTimeStep(ruleId: String, enabled: Boolean, onGive: (ParentGrant) -> Unit) {
+private fun ExtraTimeStep(
+    ruleId: String,
+    packageName: String,
+    appLabel: String,
+    enabled: Boolean,
+    onGive: (ParentGrant) -> Unit
+) {
+    val canScopeToApp = packageName.isNotBlank() && packageName != "unknown"
+    var appOnly by remember(packageName) {
+        mutableStateOf(canScopeToApp && SharedAppSessionManager.isSharedTarget(packageName))
+    }
     PageTitle("Add Extra Time Today?")
     UsedToday(ruleId)
+    if (canScopeToApp) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = appOnly,
+                onClick = { appOnly = true },
+                label = { Text("Only $appLabel") }
+            )
+            FilterChip(
+                selected = !appOnly,
+                onClick = { appOnly = false },
+                label = { Text("Whole daily pool") }
+            )
+        }
+    }
     Text(
-        "Only for today. Tomorrow's limit stays the same.", style = MaterialTheme.typography.bodyMedium,
+        if (appOnly && canScopeToApp) {
+            "Opens only $appLabel for 15 or 30 minutes. Games in the daily pool stay as they are."
+        } else {
+            "Only for today. Tomorrow's limit stays the same."
+        },
+        style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
-    for (grant in listOf(ParentGrant.ADD_15, ParentGrant.ADD_30)) {
-        Button(enabled = enabled, onClick = { onGive(grant) }, modifier = Modifier.fillMaxWidth()) { Text("Add ${grant.addsMinutes} Minutes") }
+    val grants = if (appOnly && canScopeToApp) {
+        listOf(ParentGrant.APP_15, ParentGrant.APP_30)
+    } else {
+        listOf(ParentGrant.ADD_15, ParentGrant.ADD_30)
+    }
+    for (grant in grants) {
+        Button(enabled = enabled, onClick = { onGive(grant) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Add ${grant.addsMinutes} Minutes")
+        }
     }
 }
 
