@@ -80,9 +80,14 @@ object GameLockoutCoordinator {
     @Volatile
     private var screenOffAtElapsedMs: Long = 0L
 
+    @Volatile
+    private var lastIdleLoggedPackage: String? = null
+
     /** The phone may sleep before the next tick, so the end of use is remembered here. */
     fun onScreenOff(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         screenOffAtElapsedMs = nowElapsedMs
+        lastIdleLoggedPackage = null
+        IdlePauseDetector.reset()
     }
 
     /**
@@ -645,6 +650,8 @@ object GameLockoutCoordinator {
             )
             _liveBanner.value = null
             limitedAppVisible = false
+            lastIdleLoggedPackage = null
+            IdlePauseDetector.reset()
             refreshWidgetOnChange(context, "off")
             cancelLiveCountdownNotification(context)
             saveUsage(context, dao)
@@ -699,6 +706,8 @@ object GameLockoutCoordinator {
         if (!isInteractive || isKeyguardLocked) {
             SharedAppSessionManager.onScreenOff(context)
             GameLaunchPromptManager.onScreenOff()
+            lastIdleLoggedPackage = null
+            IdlePauseDetector.reset()
         }
         if (ParentModeManager.evaluateAndTick(
                 context = context,
@@ -711,6 +720,8 @@ object GameLockoutCoordinator {
             cancelTimeCue(context)
             _liveBanner.value = null
             limitedAppVisible = false
+            lastIdleLoggedPackage = null
+            IdlePauseDetector.reset()
             saveUsage(context, dao)
             cancelLiveCountdownNotification(context)
             refreshWidgetOnChange(context, "PARENT_MODE")
@@ -733,6 +744,8 @@ object GameLockoutCoordinator {
         val rulesLockedThisTick = mutableSetOf<String>()
         var burstThisTick: Boolean? = null // One opening counts once, also for an app in several rules.
         val enforcedThisTick = mutableMapOf<String, String>()
+        var activeNonExcludedLimitedPkg: String? = null
+        var anyIdlePausedThisTick = false
         val canShowChooser = Settings.canDrawOverlays(context) || UrlBarGamingWatcher.isWorking(context)
         val adultSessionTarget = SharedAppSessionManager.getActiveAdultSession(context, nowElapsed)
             ?.let { SharedAppSessionManager.canonicalTargetKey(it.targetKey) }
@@ -942,6 +955,35 @@ object GameLockoutCoordinator {
                 }
             }
 
+            val visibleIdleCandidate = effectiveVisiblePackages.firstOrNull {
+                it in members && !IdlePauseDetector.isExcludedPackage(it)
+            }
+            if (!isScheduledLock && visibleIdleCandidate != null && activeNonExcludedLimitedPkg == null) {
+                activeNonExcludedLimitedPkg = visibleIdleCandidate
+            }
+            val phoneLeftIdle = isInteractive && !isKeyguardLocked &&
+                visibleIdleCandidate != null &&
+                IdlePauseDetector.isPhoneLeftIdle(context, nowElapsed, visibleIdleCandidate)
+            if (phoneLeftIdle) {
+                anyIdlePausedThisTick = true
+                if (lastIdleLoggedPackage != visibleIdleCandidate) {
+                    lastIdleLoggedPackage = visibleIdleCandidate
+                    dao.insertLockEvent(
+                        LockEventEntity(
+                            timestampUtc = nowUtc,
+                            elapsedRealtimeMs = nowElapsed,
+                            bootId = "runtime",
+                            ruleId = rule.ruleId,
+                            packageName = visibleIdleCandidate,
+                            userSerial = ReinstallGuard.currentUserSerial(context),
+                            eventType = "GAME_PAUSED_IDLE",
+                            detail = "Paused counting after 2m with no touch or motion",
+                            metadataJson = null
+                        )
+                    )
+                }
+            }
+
             val tickResult = SessionEnforcementEngine.evaluateTick(
                 SessionTickInput(
                     rule = effectiveRule,
@@ -954,7 +996,8 @@ object GameLockoutCoordinator {
                     continuousSessionMs = runtime.sessionMs,
                     gapSinceLastActiveMs = runtime.gapMs(nowElapsed),
                     cooldownActive = cooldownActive,
-                    deltaMs = deltaMs
+                    deltaMs = deltaMs,
+                    phoneLeftIdle = phoneLeftIdle
                 )
             )
 
@@ -1096,6 +1139,14 @@ object GameLockoutCoordinator {
             }
         }
         limitedAppVisible = sawLimitedApp
+        IdlePauseDetector.setForegroundGame(
+            context = context,
+            activePackage = if (isInteractive && !isKeyguardLocked) activeNonExcludedLimitedPkg else null,
+            nowElapsedMs = nowElapsed
+        )
+        if (!anyIdlePausedThisTick) {
+            lastIdleLoggedPackage = null
+        }
         // Our own dialogs, the keyboard and a locked screen lie on top of a game without closing it.
         if (foregroundPkg != null && !SharedAppSessionManager.isTransientSystemOrIme(foregroundPkg, context.packageName)) {
             lastObservedForegroundPkg = foregroundPkg

@@ -26,7 +26,8 @@ data class SessionTickInput(
     val continuousSessionMs: Long,
     val gapSinceLastActiveMs: Long,
     val cooldownActive: Boolean,
-    val deltaMs: Long
+    val deltaMs: Long,
+    val phoneLeftIdle: Boolean = false
 )
 
 data class SessionTickResult(
@@ -78,7 +79,10 @@ object SessionEnforcementEngine {
 
     fun evaluateTick(input: SessionTickInput): SessionTickResult {
         val visibleLocked = input.visiblePackages.firstOrNull { it in input.lockedMembers }
-        val pauseCounting = !input.isInteractive || input.isKeyguardLocked || visibleLocked == null
+        val pauseCounting = !input.isInteractive ||
+            input.isKeyguardLocked ||
+            visibleLocked == null ||
+            input.phoneLeftIdle
 
         val usedMs = input.poolUsage?.usedMs ?: 0L
         val effectiveUsed = if (pauseCounting) usedMs else usedMs + input.deltaMs.coerceAtLeast(0L)

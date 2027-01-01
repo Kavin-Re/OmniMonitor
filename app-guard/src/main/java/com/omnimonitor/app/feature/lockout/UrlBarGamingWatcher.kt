@@ -484,6 +484,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             heldOnEntry = null
             return
         }
+        IdlePauseDetector.recordUiInteraction()
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             tickGate.request()
             if (isAnotherApp(pkg, event.className)) {

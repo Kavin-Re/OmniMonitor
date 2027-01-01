@@ -216,6 +216,7 @@ fun LockoutRoute(
     var pinConfigured by remember { mutableStateOf(ParentCommandEngine.hasLocalParentPin(context)) }
     var editsPin by remember { mutableStateOf(false) }
     var launchPromptEnabled by remember { mutableStateOf(GameLaunchPromptManager.isEnabled(context)) }
+    var idlePauseEnabled by remember { mutableStateOf(IdlePauseDetector.isEnabled(context)) }
     var wrapUpEnabled by remember { mutableStateOf(DailyWrapUpNotifier.isEnabled(context)) }
     var childSharesFingerprint by remember { mutableStateOf(ParentModeManager.isChildSharesFingerprint(context)) }
     var widgetFeedback by remember { mutableStateOf<String?>(null) }
@@ -1011,6 +1012,17 @@ fun LockoutRoute(
                                 GameLockoutCoordinator.setMindfulPauseEnabled(context, on)
                             }
                         }) { SwitchLabel("10-second pause before a game", "A breath to decide whether to play") }
+                        SwitchRow(checked = idlePauseEnabled, onCheckedChange = { on ->
+                            gate.require("Change idle pause for untouched games") {
+                                idlePauseEnabled = on
+                                IdlePauseDetector.setEnabled(context, on)
+                            }
+                        }) {
+                            SwitchLabel(
+                                "Pause timer if a game is left untouched (2m)",
+                                "Pauses counting when the phone sits still with no touches (excludes YouTube, music, and browsers)"
+                            )
+                        }
                         SwitchRow(checked = wrapUpEnabled, onCheckedChange = { on ->
                             gate.require("Change the daily wrap-up") {
                                 wrapUpEnabled = on
