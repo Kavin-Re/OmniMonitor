@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omnimonitor.app.core.usage.UsageTransition
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -100,10 +101,10 @@ class Batch5GuardTest {
     @Test
     fun resolveActivePackages_keepsPackageActiveWhenOlderActivityPausesAndIncludesSplitScreen() {
         val transitions = listOf(
-            GameLockoutCoordinator.UsageTransition("com.google.android.youtube", "HomeActivity", android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, 1_000L),
-            GameLockoutCoordinator.UsageTransition("com.google.android.youtube", "PlayerActivity", android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, 2_000L),
-            GameLockoutCoordinator.UsageTransition("com.google.android.youtube", "HomeActivity", android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED, 2_100L),
-            GameLockoutCoordinator.UsageTransition("com.android.calculator2", "CalcActivity", android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, 3_000L)
+            UsageTransition("com.google.android.youtube", "HomeActivity", android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, 1_000L),
+            UsageTransition("com.google.android.youtube", "PlayerActivity", android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, 2_000L),
+            UsageTransition("com.google.android.youtube", "HomeActivity", android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED, 2_100L),
+            UsageTransition("com.android.calculator2", "CalcActivity", android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, 3_000L)
         )
         val (latest, active) = GameLockoutCoordinator.resolveActivePackagesFromTransitions(
             transitions = transitions,

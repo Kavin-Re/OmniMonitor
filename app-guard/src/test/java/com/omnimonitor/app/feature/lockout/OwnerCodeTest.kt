@@ -5,7 +5,7 @@ import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -78,8 +78,8 @@ class OwnerCodeTest {
 
     @Test
     fun aClockSetBackDoesNotSilenceAlerts() {
-        assertTrue(OmniNotificationRouter.shouldNotify("clock_test", 60_000L, now))
-        assertFalse(OmniNotificationRouter.shouldNotify("clock_test", 60_000L, now + 1_000L))
-        assertTrue(OmniNotificationRouter.shouldNotify("clock_test", 60_000L, now - 3_600_000L))
+        assertTrue(OmniAlerts.shouldNotify(context, "clock_test", 60_000L, now))
+        assertFalse(OmniAlerts.shouldNotify(context, "clock_test", 60_000L, now + 1_000L))
+        assertTrue(OmniAlerts.shouldNotify(context, "clock_test", 60_000L, now - 3_600_000L))
     }
 }

@@ -7,7 +7,7 @@ import android.net.VpnService
 import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import com.omnimonitor.app.telemetry.firewall.FirewallNotice
 import com.omnimonitor.app.telemetry.firewall.FirewallProblem
 import com.omnimonitor.app.telemetry.firewall.FirewallState
@@ -64,7 +64,7 @@ object WebFilterWatch {
             AppDatabase.getInstance(context).lockDao(),
             if (problem == FirewallProblem.REVOKED) "VPN_REVOKED" else "WEB_FILTER_BYPASSED", body, nowUtc
         )
-        OmniNotificationRouter.post(
+        OmniAlerts.post(
             context = context,
             tier = NotificationTier.P1_ACTION_REQUIRED,
             dedupKey = "web_filter_${problem.name}",

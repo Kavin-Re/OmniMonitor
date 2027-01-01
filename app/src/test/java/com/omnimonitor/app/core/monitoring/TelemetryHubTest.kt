@@ -7,7 +7,7 @@ import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.datastore.DataPlanSettings
 import com.omnimonitor.app.core.intelligence.IntelligenceEngine
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import com.omnimonitor.app.core.rules.AutomationRulesEngine
 import com.omnimonitor.app.core.timeline.TimelineRepository
 import com.omnimonitor.app.feature.dataplan.DataPlanBurnRate
@@ -51,9 +51,6 @@ class TelemetryHubTest {
     @Before
     fun setUp() {
         shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-        // Cooldowns last as long as the process, so another test's battery alert would keep this one's quiet.
-        val cooldowns = OmniNotificationRouter::class.java.getDeclaredField("lastPostedByKey").apply { isAccessible = true }
-        (cooldowns.get(OmniNotificationRouter) as MutableMap<*, *>).clear()
         AutomationRulesEngine.builtInRecipes.forEach { AutomationRulesEngine.setRecipeEnabled(context, it.id, false) }
     }
 
@@ -280,6 +277,13 @@ class TelemetryHubTest {
             coordinator.checkBatteryHealthAlert(81, isPlugged = true)
         }
         assertEquals(listOf("Battery at 81%", "Mobile data at 85%"), notifications().sorted())
+        // The worker often runs in a new process. The same charge is not news again, the next one is.
+        context.getSystemService(android.app.NotificationManager::class.java).cancelAll()
+        MonitoringCoordinator(context, prefs, db).checkBatteryHealthAlert(90, isPlugged = true)
+        assertTrue(notifications().isEmpty())
+        coordinator.checkBatteryHealthAlert(70, isPlugged = false)
+        coordinator.checkBatteryHealthAlert(80, isPlugged = true)
+        assertEquals(listOf("Battery at 80%"), notifications())
     }
 
     @Test

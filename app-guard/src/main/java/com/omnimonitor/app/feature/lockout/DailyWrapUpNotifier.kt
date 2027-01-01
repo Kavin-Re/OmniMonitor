@@ -1,7 +1,7 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omniguard.app.R
 import com.omnimonitor.app.core.notifications.NotificationAccess
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -21,7 +21,6 @@ object DailyWrapUpNotifier {
     private const val PREFS = "omni_daily_wrapup"
     private const val KEY_ENABLED = "daily_wrapup_enabled"
     private const val KEY_LAST_SENT_CYCLE = "daily_wrapup_last_cycle"
-    const val CHANNEL_ID = "omniguard_daily_wrapup"
     const val NOTIF_ID = 4309
     const val FIRST_HOUR = 20
     private const val RECHECK_MS = 5 * 60_000L
@@ -62,11 +61,8 @@ object DailyWrapUpNotifier {
         if (prefs.getString(KEY_LAST_SENT_CYCLE, null) == cycleKey) return false
 
         val nm = context.getSystemService(NotificationManager::class.java) ?: return false
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Daily Focus Wrap-Up", NotificationManager.IMPORTANCE_LOW)
-        )
         // Android drops a notification without the permission silently. The day must not count as sent then.
-        if (!NotificationAccess.isChannelOn(context, CHANNEL_ID)) return false
+        if (!GuardChannels.WRAP_UP.canShow(context)) return false
 
         val report = UsageSessionAggregator.today(dao, rule, nowUtcMs, zoneId)
         if (report.totalMs < 60_000L) return false
@@ -76,8 +72,8 @@ object DailyWrapUpNotifier {
         return posted
     }
 
-    private fun build(context: Context, report: UsageBreakdownReport) = NotificationCompat.Builder(context, CHANNEL_ID)
-        .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+    private fun build(context: Context, report: UsageBreakdownReport) = NotificationCompat.Builder(context, GuardChannels.WRAP_UP.id)
+        .setSmallIcon(R.drawable.ic_stat_app)
         .setContentTitle("Today's Focus Wrap-Up • ${formatUsageDuration(report.totalMs)}")
         .setContentText("Top: ${topApp(context, report)}")
         .setStyle(NotificationCompat.BigTextStyle().bigText("Top: ${topApp(context, report)}\nTap to see when and where."))
@@ -86,8 +82,8 @@ object DailyWrapUpNotifier {
         // The names of the apps stay off the lock screen.
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         .setPublicVersion(
-            NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+            NotificationCompat.Builder(context, GuardChannels.WRAP_UP.id)
+                .setSmallIcon(R.drawable.ic_stat_app)
                 .setContentTitle("Today's Focus Wrap-Up")
                 .build()
         )

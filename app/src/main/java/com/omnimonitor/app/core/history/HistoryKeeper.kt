@@ -5,7 +5,7 @@ import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import com.omnimonitor.app.core.notifications.PostResult
 
 /**
@@ -37,7 +37,7 @@ class HistoryKeeper(private val context: Context, private val db: AppDatabase) {
     }
 
     private fun announce(): Boolean {
-        val result = OmniNotificationRouter.post(
+        val result = OmniAlerts.post(
             context = context,
             tier = NotificationTier.P2_HEADS_UP,
             dedupKey = "history_cleanup",

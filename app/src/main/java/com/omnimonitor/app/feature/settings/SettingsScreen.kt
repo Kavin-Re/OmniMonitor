@@ -62,7 +62,10 @@ import com.omnimonitor.app.core.resilience.SelfCrashGuard
 import com.omnimonitor.app.core.shizuku.ShizukuBridge
 import com.omnimonitor.app.core.shizuku.ShizukuStatus
 import com.omnimonitor.app.core.web.WebCompanionState
+import com.omnimonitor.app.core.update.AppUpdateWorker
+import com.omnimonitor.app.core.update.AppUpdater
 import com.omnimonitor.app.ui.components.KeyValueRow
+import com.omnimonitor.app.ui.components.ReleaseUpdateCard
 import com.omnimonitor.app.ui.components.rememberDocumentSaver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -114,6 +117,9 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+        item {
+            ReleaseUpdateCard(updater = AppUpdater, schedule = AppUpdateWorker, onMessage = { backupStatus = it })
         }
         item {
             Card(modifier = Modifier.fillMaxWidth()) {

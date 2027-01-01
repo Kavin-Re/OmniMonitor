@@ -1,9 +1,9 @@
 package com.omnimonitor.app.core.timeline
 
 import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
+import com.omnimonitor.app.core.usage.UsageEventStream
 import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.BatterySampleEntity
@@ -194,21 +194,24 @@ class TimelineRepository(
             now - 24L * 60 * 60 * 1000L
         }
 
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val pm = context.packageManager
-        val events = usm.queryEvents(start, now) ?: return 0
+        val events = UsageEventStream.read(
+            context, start, now,
+            setOf(
+                UsageEvents.Event.ACTIVITY_RESUMED, UsageEvents.Event.KEYGUARD_HIDDEN,
+                UsageEvents.Event.SCREEN_INTERACTIVE, UsageEvents.Event.SCREEN_NON_INTERACTIVE
+            )
+        ) ?: return 0
 
         val usageList = mutableListOf<UsageEventEntity>()
         val screenList = mutableListOf<ScreenEventEntity>()
         val timelineList = mutableListOf<DeviceEventEntity>()
         val boot = TimeUtils.bootId()
         val elapsed = TimeUtils.elapsedMs()
-        val event = UsageEvents.Event()
 
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            val ts = event.timeStamp
-            val pkg = event.packageName ?: "android"
+        for (event in events) {
+            val ts = event.timestampMs
+            val pkg = event.packageName.ifEmpty { "android" }
             val dedup = "${event.eventType}_${pkg}_${ts}"
 
             when (event.eventType) {

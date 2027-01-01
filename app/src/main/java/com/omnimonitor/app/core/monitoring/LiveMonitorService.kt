@@ -1,6 +1,6 @@
 package com.omnimonitor.app.core.monitoring
 
-import android.app.NotificationChannel
+import com.omnimonitor.app.R
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -53,10 +53,6 @@ class LiveMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun startForegroundNotification(): Boolean {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Live Telemetry Monitor", NotificationManager.IMPORTANCE_LOW)
-        )
         return LiveMonitorControl.enterForeground(this, NOTIF_ID, buildNotification("Starting live telemetry..."))
     }
 
@@ -85,8 +81,8 @@ class LiveMonitorService : Service() {
     )
 
     private fun buildNotification(content: String) =
-        NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+        NotificationCompat.Builder(this, MonitorChannels.LIVE.ensure(this))
+            .setSmallIcon(R.drawable.ic_stat_app)
             .setContentTitle("OmniMonitor Live")
             .setContentText(content)
             .setOngoing(true)
@@ -113,7 +109,6 @@ class LiveMonitorService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.omnimonitor.app.LIVE_STOP"
-        private const val CHANNEL_ID = "omnimonitor_live"
         private const val NOTIF_ID = 4201
 
         private val _isRunning = MutableStateFlow(false)

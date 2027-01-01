@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omnimonitor.app.ui.components.SwitchRow
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context

@@ -12,7 +12,7 @@ import com.omnimonitor.app.core.database.entity.HotspotSessionEntity
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.timeline.TimeUtils
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import com.omnimonitor.app.core.notifications.PostResult
 import com.omnimonitor.app.core.rules.AutomationRulesEngine
 import java.time.ZonedDateTime
@@ -36,7 +36,6 @@ class MonitoringCoordinator(
     private var activeHotspotSessionId: Long? = null
     private val hotspotStart = context.getSharedPreferences("hotspot_session", Context.MODE_PRIVATE)
     private var lastHotspotState: Boolean? = null
-    private var notified80PercentCharge: Boolean = false
 
     fun hotspotSnapshot(tetheringBytes24h: Long?): HotspotSnapshot {
         val apEnabled = readWifiApEnabled()
@@ -130,20 +129,21 @@ class MonitoringCoordinator(
     fun checkBatteryHealthAlert(levelPercent: Int, isPlugged: Boolean) {
         // Battery protection switches charging on and off near 80%, which is not a new charge.
         if (!isPlugged || levelPercent < 75) {
-            notified80PercentCharge = false
+            OmniAlerts.forget(context, BATTERY_80)
             return
         }
-        if (levelPercent >= 80 && !notified80PercentCharge) {
-            val result = OmniNotificationRouter.post(
+        if (levelPercent >= 80) {
+            OmniAlerts.post(
                 context = context,
                 tier = NotificationTier.P2_HEADS_UP,
                 notificationId = 9001,
-                dedupKey = "battery_80",
+                dedupKey = BATTERY_80,
+                // One message for one charge, also when each check starts a new process.
+                cooldownMs = 12 * 60 * 60_000L,
                 title = "Battery at $levelPercent%",
                 body = "Unplugging at 80% reduces long-term battery wear.",
                 targetRoute = "battery"
             )
-            notified80PercentCharge = result != PostResult.BLOCKED
         }
     }
 
@@ -154,7 +154,7 @@ class MonitoringCoordinator(
         val dataSaver = "data_saver" in AutomationRulesEngine.getEnabledRecipeIds(context) && !AutomationRulesEngine.globalKillSwitch
         val threshold = DataPlan.warningDue(percent, plan, usage.cycleStart, plan.warnAt80Percent || dataSaver) ?: return
         val used = "You have used $percent% of your ${plan.mobileQuotaMb} MB for this billing cycle."
-        val result = OmniNotificationRouter.post(
+        val result = OmniAlerts.post(
             context = context,
             tier = NotificationTier.P2_HEADS_UP,
             notificationId = 9002,
@@ -214,6 +214,7 @@ class MonitoringCoordinator(
         runCatching { tetheringSince(System.currentTimeMillis() - 24L * 60 * 60 * 1000L) }.getOrNull()
 
     companion object {
+        private const val BATTERY_80 = "battery_80"
         /** Null when this phone reports no hotspot traffic. Throws without usage access. */
         private fun tetheringBytesSince(context: Context, startMs: Long): Long? {
             check(PermissionChecker.hasUsageStatsPermission(context)) { "No usage access" }

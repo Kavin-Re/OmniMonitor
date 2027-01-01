@@ -4,7 +4,7 @@ import android.app.usage.UsageEvents.Event
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.UsageTransition
+import com.omnimonitor.app.core.usage.UsageTransition
 import com.omnimonitor.app.telemetry.firewall.FirewallState
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking

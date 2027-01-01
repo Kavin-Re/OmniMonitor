@@ -96,6 +96,7 @@ import com.omnimonitor.app.ui.components.VpnSlotDialog
 import com.omnimonitor.app.ui.components.GroupedSection
 import com.omnimonitor.app.ui.components.HeroMetricCard
 import com.omnimonitor.app.ui.components.KeyValueRow
+import com.omnimonitor.app.ui.components.ReleaseUpdateCard
 import com.omnimonitor.app.ui.components.SegmentedPillTabs
 import com.omnimonitor.app.ui.components.StatusPill
 import com.omnimonitor.app.ui.components.StatusTone
@@ -114,6 +115,7 @@ class SentinelMainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         SentinelScanWorker.schedule(applicationContext)
+        AppUpdateWorker.sync(applicationContext)
         val prefs = DataPlanPreferences(applicationContext)
         setContent {
             val settings by prefs.settings.collectAsState(initial = DataPlanSettings())
@@ -1138,6 +1140,17 @@ fun SentinelHomeScreen() {
                                     }
                                 }
                             }
+                        }
+                        item {
+                            var updateMessage by remember { mutableStateOf<String?>(null) }
+                            ReleaseUpdateCard(
+                                updater = AppUpdater,
+                                schedule = AppUpdateWorker,
+                                onMessage = { updateMessage = it },
+                                note = "New detection rules come with new versions. For this, ATIS asks GitHub once a day and needs the right to " +
+                                    "install apps, which it flags in other apps. It installs only its own APK, signed with the same key."
+                            )
+                            updateMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         }
                         item {
                             var showForensicsTools by remember { mutableStateOf(false) }

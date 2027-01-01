@@ -70,22 +70,7 @@ object AtisContextCorrelator {
         nowMs: Long = System.currentTimeMillis()
     ): String? {
         if (!com.omnimonitor.app.core.PermissionChecker.hasUsageStatsPermission(context)) return null
-        val usm = context.getSystemService(android.content.Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
-            ?: return null
-        var latestPkg: String? = null
-        var latestTs = 0L
-        runCatching {
-            val events = usm.queryEvents(nowMs - 10 * 60_000L, nowMs)
-            val ev = android.app.usage.UsageEvents.Event()
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev)
-                if (ev.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED && ev.timeStamp >= latestTs) {
-                    latestTs = ev.timeStamp
-                    latestPkg = ev.packageName
-                }
-            }
-        }
-        return latestPkg
+        return com.omnimonitor.app.core.usage.UsageEventStream.foregroundAt(context, nowMs)
     }
 
     fun classifySensorEvent(

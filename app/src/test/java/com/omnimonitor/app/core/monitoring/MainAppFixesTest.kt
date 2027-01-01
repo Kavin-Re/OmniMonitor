@@ -19,8 +19,6 @@ import com.omnimonitor.app.telemetry.network.NetworkSnapshot
 import com.omnimonitor.app.telemetry.network.NetworkTelemetry
 import com.omnimonitor.app.telemetry.network.TrafficCounters
 import com.omnimonitor.app.telemetry.radio.RadioSnapshot
-import com.omnimonitor.app.telemetry.screentime.ActivityEvent
-import com.omnimonitor.app.telemetry.screentime.ActivityEvent.Kind
 import com.omnimonitor.app.telemetry.screentime.ScreenTimeTelemetry
 import com.omnimonitor.app.telemetry.sensors.SensorReading
 import com.omnimonitor.app.telemetry.sensors.SensorRecorder
@@ -170,27 +168,6 @@ class MainAppFixesTest {
         assertFalse(switched.speedMeasured)
         assertEquals(0L, switched.rxBytesPerSec)
         assertEquals(700L, next("rmnet0", 90_000_000_700).rxBytesPerSec)
-    }
-
-    private fun use(vararg events: ActivityEvent) =
-        ScreenTimeTelemetry.foregroundUse(events.toList(), start = 1_000, end = 2_000).mapValues { it.value.totalMs }
-
-    @Test
-    fun screenTimeCountsOnlyWhatLiesInTheWindow() {
-        fun event(at: Long, kind: Kind, pkg: String = "a", activity: String = "Main") = ActivityEvent(at, kind, pkg, activity)
-        assertEquals(mapOf("a" to 200L), use(event(500, Kind.OPENED), event(1_200, Kind.LEFT)))
-        assertEquals("open since before the first event", mapOf("a" to 300L), use(event(1_300, Kind.LEFT)))
-        assertEquals("still open", mapOf("a" to 100L), use(event(1_900, Kind.OPENED)))
-        assertEquals(emptyMap<String, Long>(), use(event(100, Kind.OPENED), event(900, Kind.LEFT)))
-        assertEquals("two pages of one app", mapOf("a" to 300L), use(
-            event(1_100, Kind.OPENED), event(1_200, Kind.OPENED, activity = "Second"), event(1_201, Kind.LEFT), event(1_400, Kind.LEFT, activity = "Second"),
-            event(1_402, Kind.LEFT)
-        ))
-        assertEquals("screen off", mapOf("a" to 100L), use(event(1_100, Kind.OPENED), event(1_200, Kind.ALL_LEFT, ""), event(1_800, Kind.LEFT)))
-        assertEquals("sudden power off", mapOf("a" to 100L, "b" to 50L), use(
-            event(1_100, Kind.OPENED), event(1_200, Kind.LEFT), event(1_200, Kind.OPENED, "b"), event(1_250, Kind.OPENED, "b", "Second"),
-            event(1_900, Kind.RESTARTED, "")
-        ))
     }
 
     @Test

@@ -31,11 +31,11 @@ class TimeRequestNotificationTest {
 
     @After
     fun tearDown() {
-        OmniNotificationRouter.timeRequestActionProvider = null
+        OmniAlerts.timeRequestActionProvider = null
     }
 
     private fun post(sequence: Long, peer: String, issuedAt: Long, minutes: Int = 15) =
-        OmniNotificationRouter.postTimeRequestWithActions(app, sequence, minutes, "Homework done", peer, issuedAt)
+        OmniAlerts.postTimeRequestWithActions(app, sequence, minutes, "Homework done", peer, issuedAt)
 
     @Test
     fun theSameSequence_fromAnotherChildOrANewPairing_isShown() {
@@ -56,8 +56,8 @@ class TimeRequestNotificationTest {
     fun buttonsOfNeighbouringRequests_areSeparate() {
         val codes = mutableListOf<Int>()
         val senders = mutableSetOf<String>()
-        OmniNotificationRouter.timeRequestActionProvider =
-            OmniNotificationRouter.TimeRequestActionProvider { context, _, _, requestCode, peerId ->
+        OmniAlerts.timeRequestActionProvider =
+            OmniAlerts.TimeRequestActionProvider { context, _, _, requestCode, peerId ->
                 senders += peerId
                 codes += requestCode
                 PendingIntent.getBroadcast(context, requestCode, Intent("approve"), PendingIntent.FLAG_IMMUTABLE)
@@ -75,11 +75,11 @@ class TimeRequestNotificationTest {
     }
 
     private fun warn(key: String) =
-        OmniNotificationRouter.post(app, NotificationTier.P2_HEADS_UP, key, "Title", "Body", "dashboard")
+        OmniAlerts.post(app, NotificationTier.P2_HEADS_UP, key, "Title", "Body", "dashboard")
 
     @Test
     fun aHiddenMessage_doesNotStartTheCooldown() {
-        OmniNotificationRouter.ensureChannels(app)
+        OmniAlerts.ensureChannels(app)
         val manager = app.getSystemService(NotificationManager::class.java)
         shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         repeat(2) { assertEquals(PostResult.BLOCKED, warn("hidden")) }
@@ -91,7 +91,7 @@ class TimeRequestNotificationTest {
         // Only this kind of message is switched off.
         manager.getNotificationChannel(NotificationTier.P2_HEADS_UP.channelId).importance = NotificationManager.IMPORTANCE_NONE
         assertEquals(PostResult.BLOCKED, warn("hidden"))
-        assertTrue(OmniNotificationRouter.canShow(app, NotificationTier.P1_ACTION_REQUIRED))
+        assertTrue(OmniAlerts.canShow(app, NotificationTier.P1_ACTION_REQUIRED))
         manager.getNotificationChannel(NotificationTier.P2_HEADS_UP.channelId).importance = NotificationManager.IMPORTANCE_DEFAULT
 
         assertEquals(PostResult.SHOWN, warn("hidden"))

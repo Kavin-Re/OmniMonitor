@@ -12,7 +12,7 @@ import android.provider.Settings
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 
 /**
  * The owner's choice to protect OmniGuard itself: its app info, its device admin entry, its accessibility service and
@@ -121,7 +121,7 @@ object SelfProtection {
     /** What to do when protection was weakened without the owner. */
     suspend fun reportTampering(context: Context, eventType: String, title: String, body: String, notificationId: Int) {
         runCatching { OwnerAuth.recordEvent(AppDatabase.getInstance(context).lockDao(), eventType, title) }
-        OmniNotificationRouter.post(
+        OmniAlerts.post(
             context = context,
             tier = NotificationTier.P1_ACTION_REQUIRED,
             notificationId = notificationId,

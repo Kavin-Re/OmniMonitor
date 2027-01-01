@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omnimonitor.app.ui.components.SwitchRow
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.animation.animateContentSize

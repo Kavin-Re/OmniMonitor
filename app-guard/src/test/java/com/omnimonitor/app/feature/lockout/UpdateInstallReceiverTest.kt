@@ -15,7 +15,8 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.feature.lockout.AppUpdateManager.Progress
+import com.omnimonitor.app.core.update.ReleaseUpdater.Progress
+import com.omnimonitor.app.core.update.UpdateReceiver
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -42,7 +43,7 @@ class UpdateInstallReceiverTest {
     private val notifications = shadowOf(context.getSystemService(NotificationManager::class.java))
     private val confirm = Intent("android.content.pm.action.CONFIRM_INSTALL").setPackage("com.google.android.packageinstaller")
     private val staged = File(context.filesDir, "ota/update.apk")
-    private val originalForeground = UpdateInstallReceiver.isInForeground
+    private val originalForeground = UpdateReceiver.isInForeground
 
     @Before
     fun setUp() {
@@ -52,12 +53,12 @@ class UpdateInstallReceiverTest {
         staged.writeText("apk")
         context.getSharedPreferences("omniguard_ota_prefs", Context.MODE_PRIVATE).edit()
             .putInt("session_id", 7).putString("attempt", "x").putString("last_available_tag", "v9.0.0").commit()
-        UpdateInstallReceiver.isInForeground = { true }
+        UpdateReceiver.isInForeground = { true }
     }
 
     @After
     fun tearDown() {
-        UpdateInstallReceiver.isInForeground = originalForeground
+        UpdateReceiver.isInForeground = originalForeground
     }
 
     private fun installActivity(pkg: String, appFlags: Int) {
@@ -74,14 +75,14 @@ class UpdateInstallReceiverTest {
     private fun report(status: Int, userInitiated: Boolean = true, dialog: Intent? = confirm, session: Int = 7) =
         UpdateInstallReceiver().onReceive(
             context,
-            Intent(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
+            Intent(UpdateReceiver.ACTION_INSTALL_STATUS)
                 .putExtra(PackageInstaller.EXTRA_STATUS, status)
                 .putExtra(PackageInstaller.EXTRA_SESSION_ID, session)
-                .putExtra(UpdateInstallReceiver.EXTRA_USER_INITIATED, userInitiated)
+                .putExtra(UpdateReceiver.EXTRA_USER_INITIATED, userInitiated)
                 .putExtra(Intent.EXTRA_INTENT, dialog)
         )
 
-    private fun posted() = notifications.getNotification(UpdateNotifier.NOTIFICATION_ID)
+    private fun posted() = notifications.getNotification(AppUpdateManager.config.notificationId)
 
     private fun failures() = runBlocking {
         AppDatabase.getInstance(context).lockDao().getLockEventsBetween(0L, Long.MAX_VALUE).count { it.eventType == "OTA_FAILED" }
@@ -106,7 +107,7 @@ class UpdateInstallReceiverTest {
 
     @Test
     fun inTheBackground_aNotificationAsks_becauseAndroidDropsTheDialog() {
-        UpdateInstallReceiver.isInForeground = { false }
+        UpdateReceiver.isInForeground = { false }
         report(PackageInstaller.STATUS_PENDING_USER_ACTION, userInitiated = true)
         assertNull(app.nextStartedActivity)
         val tap = shadowOf(posted().contentIntent)
@@ -134,7 +135,7 @@ class UpdateInstallReceiverTest {
     fun onlyASystemDialogIsOpened() {
         installActivity("com.example.evil", 0)
         for (bad in listOf(null, Intent("x.UNKNOWN"), Intent(confirm).setPackage("com.example.evil"), Intent(context, LockedAppActivity::class.java))) {
-            assertNull(UpdateInstallReceiver.systemConfirmIntent(context, bad))
+            assertNull(UpdateReceiver.systemConfirmIntent(context, bad))
         }
         report(PackageInstaller.STATUS_PENDING_USER_ACTION, dialog = Intent(confirm).setPackage("com.example.evil"))
         assertNull(app.nextStartedActivity)
@@ -147,7 +148,7 @@ class UpdateInstallReceiverTest {
         val file = Uri.parse("content://${context.packageName}.fileprovider/exports/a.csv")
         val loaded = Intent(confirm).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         loaded.clipData = ClipData.newRawUri("", file)
-        val clean = UpdateInstallReceiver.systemConfirmIntent(context, loaded)!!
+        val clean = UpdateReceiver.systemConfirmIntent(context, loaded)!!
         assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, clean.flags)
         assertNull(clean.clipData)
     }
@@ -195,11 +196,11 @@ class UpdateInstallReceiverTest {
     private fun refuse(reason: Int?, message: String = "", status: Int = PackageInstaller.STATUS_FAILURE_ABORTED) =
         UpdateInstallReceiver().onReceive(
             context,
-            Intent(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
+            Intent(UpdateReceiver.ACTION_INSTALL_STATUS)
                 .putExtra(PackageInstaller.EXTRA_STATUS, status)
                 .putExtra(PackageInstaller.EXTRA_SESSION_ID, 7)
                 .putExtra(PackageInstaller.EXTRA_STATUS_MESSAGE, message)
-                .apply { reason?.let { putExtra(UpdateInstallReceiver.EXTRA_VERIFICATION_REASON, it) } }
+                .apply { reason?.let { putExtra(UpdateReceiver.EXTRA_VERIFICATION_REASON, it) } }
         )
 
     @Test
@@ -208,7 +209,7 @@ class UpdateInstallReceiverTest {
         // The user started it, so the worker has not counted this release yet.
         prefs.edit().remove("attempt").putString("session_attempt", "sha").commit()
         assertTrue(AppUpdateManager.isBackgroundDue(context, "sha", Long.MAX_VALUE))
-        refuse(UpdateInstallReceiver.VERIFICATION_DEVELOPER_BLOCKED)
+        refuse(UpdateReceiver.VERIFICATION_DEVELOPER_BLOCKED)
         assertTrue(AppUpdateManager.status(context).refusedByVerification)
         assertFalse(AppUpdateManager.isBackgroundDue(context, "sha", Long.MAX_VALUE))
         assertTrue(AppUpdateManager.isBackgroundDue(context, "sha of the next release", Long.MAX_VALUE))
@@ -226,7 +227,7 @@ class UpdateInstallReceiverTest {
 
     @Test
     fun anUnfinishedCheck_isTriedAgain_andCancelIsNoRefusal() {
-        refuse(UpdateInstallReceiver.VERIFICATION_NO_NETWORK)
+        refuse(UpdateReceiver.VERIFICATION_NO_NETWORK)
         assertTrue("could not check" in AppUpdateManager.lastError(context)!!)
         assertTrue(AppUpdateManager.isBackgroundDue(context, "x", Long.MAX_VALUE))
         refuse(null, "INSTALL_FAILED_ABORTED: User rejected permissions")

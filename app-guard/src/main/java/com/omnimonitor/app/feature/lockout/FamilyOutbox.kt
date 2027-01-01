@@ -3,7 +3,7 @@ package com.omnimonitor.app.feature.lockout
 import android.content.Context
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.MeshOutboxEntity
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -191,7 +191,7 @@ object FamilyInbox {
             is QrFamilyOutcome.CommandApplied -> outcome.message
             is QrFamilyOutcome.ChildRequestReceived -> {
                 ParentCommandEngine.savePendingChildRequest(context, outcome.request)
-                OmniNotificationRouter.postTimeRequestWithActions(
+                OmniAlerts.postTimeRequestWithActions(
                     context = context,
                     sequence = outcome.request.sequence,
                     requestedMinutes = outcome.request.requestedMinutes,

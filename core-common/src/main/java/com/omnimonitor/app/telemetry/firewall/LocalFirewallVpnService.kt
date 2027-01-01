@@ -1,6 +1,7 @@
 package com.omnimonitor.app.telemetry.firewall
 
-import android.app.NotificationChannel
+import com.omnimonitor.app.core.notifications.CoreChannels
+import com.omnimonitor.core.R
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -177,15 +178,8 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     private fun startForegroundVpn() {
-        val channelId = "omnimonitor_vpn"
-        val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm?.getNotificationChannel(channelId) == null) {
-            nm?.createNotificationChannel(
-                NotificationChannel(channelId, "Local Firewall VPN", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
-        val notif = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+        val notif = NotificationCompat.Builder(this, CoreChannels.VPN.ensure(this))
+            .setSmallIcon(R.drawable.ic_stat_app)
             .setContentTitle(notice.title)
             .setContentText(notice.text)
             .setOngoing(true)

@@ -44,6 +44,7 @@ dependencies {
     api(libs.androidx.datastore.preferences)
     api(libs.androidx.room.runtime)
     api(libs.androidx.room.ktx)
+    api(libs.androidx.work.runtime.ktx)
     api(libs.rikka.shizuku.api)
     api(libs.rikka.shizuku.provider)
     api(libs.zxing.core)
@@ -55,4 +56,6 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.androidx.ui.test.junit4)
+    testImplementation(libs.androidx.work.testing)
+    testImplementation(libs.okhttp.mockwebserver)
 }

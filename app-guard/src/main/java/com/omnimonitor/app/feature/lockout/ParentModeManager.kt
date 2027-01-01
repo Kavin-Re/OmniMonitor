@@ -1,9 +1,9 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omniguard.app.R
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,9 +13,10 @@ import androidx.core.app.NotificationCompat
 import com.omniguard.app.BuildConfig
 import com.omniguard.app.GuardMonitorService
 import com.omnimonitor.app.core.PermissionChecker
+import com.omnimonitor.app.core.usage.UsageEventStream
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 
 /**
  * Zero-ritual Parent Mode for shared phones.
@@ -272,16 +273,8 @@ object ParentModeManager {
     private fun mayHaveBeenLocked(context: Context, sinceMs: Long): Boolean = runCatching {
         if (!PermissionChecker.hasUsageStatsPermission(context)) return true
         val now = System.currentTimeMillis()
-        val events = context.getSystemService(UsageStatsManager::class.java)
-            .queryEvents(now - sinceMs - 1_000L, now + 1_000L) ?: return true
-        val event = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
-                event.eventType == UsageEvents.Event.KEYGUARD_SHOWN
-            ) return true
-        }
-        false
+        val locks = setOf(UsageEvents.Event.SCREEN_NON_INTERACTIVE, UsageEvents.Event.KEYGUARD_SHOWN)
+        UsageEventStream.read(context, now - sinceMs - 1_000L, now + 1_000L, locks)?.isNotEmpty() ?: true
     }.getOrDefault(true)
 
     /**
@@ -304,7 +297,7 @@ object ParentModeManager {
 
     private fun postOngoingNotification(context: Context) {
         runCatching {
-            OmniNotificationRouter.ensureChannels(context)
+            OmniAlerts.ensureChannels(context)
             val endIntent = Intent(context, GuardMonitorService::class.java).apply {
                 action = GuardMonitorService.ACTION_END_PARENT_MODE
             }
@@ -316,7 +309,7 @@ object ParentModeManager {
             )
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val notif = NotificationCompat.Builder(context, NotificationTier.P3_QUIET_DIGEST.channelId)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setSmallIcon(R.drawable.ic_stat_app)
                 .setContentTitle("Parent Mode is on")
                 .setContentText("Limits are paused. $HOW_IT_ENDS")
                 .setStyle(NotificationCompat.BigTextStyle().bigText("Limits are paused. $HOW_IT_ENDS"))

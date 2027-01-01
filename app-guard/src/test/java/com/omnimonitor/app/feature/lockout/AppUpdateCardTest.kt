@@ -78,7 +78,7 @@ class AppUpdateCardTest {
     @Test
     fun theSwitch_needsThePin_andStopsTheDailyCheck() {
         AppUpdateWorker.sync(context)
-        fun active() = WorkManager.getInstance(context).getWorkInfosForUniqueWork(AppUpdateWorker.WORK_NAME).get().any { !it.state.isFinished }
+        fun active() = WorkManager.getInstance(context).getWorkInfosForUniqueWork(AppUpdateWorker.workName).get().any { !it.state.isFinished }
         assertTrue(active())
         showCard()
         waitFor("Not checked yet")

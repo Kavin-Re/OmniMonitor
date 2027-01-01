@@ -35,7 +35,7 @@ class GuardStateRule : ExternalResource() {
         AdvancedProtection.resetForTest()
         RelayLimits.resetForTest()
         OmniDeviceAdminReceiver.leaveSettings = UrlBarGamingWatcherService::shieldAndGoHome
-        AppUpdateManager.setProgress(AppUpdateManager.Progress.IDLE)
+        AppUpdateManager.setProgress(com.omnimonitor.app.core.update.ReleaseUpdater.Progress.IDLE)
         OwnerSetupSecrets.cancelTotpSetup()
         OwnerSetupSecrets.markRecoveryCodesSaved()
         SharedAppSessionManager.endAdultSession(null)

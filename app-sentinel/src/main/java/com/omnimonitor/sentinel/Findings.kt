@@ -1,19 +1,12 @@
 package com.omnimonitor.sentinel
 
-import android.Manifest
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
-import java.time.Instant
-import java.time.ZoneId
-import java.util.concurrent.ConcurrentHashMap
+import com.omnimonitor.app.core.notifications.AlertChannel
+import com.omnimonitor.app.core.notifications.AlertSpec
+import com.omnimonitor.app.core.notifications.OmniAlerts
+import com.omnimonitor.app.core.notifications.PostResult
 
 enum class FindingStatus { OPEN, ACKNOWLEDGED, EXPECTED, RESOLVED }
 
@@ -145,76 +138,46 @@ class FindingSink(
     }
 }
 
+/** OmniSentinel's own kinds of notifications. */
+object SentinelChannels {
+    val MONITOR = AlertChannel("atis_live_monitor", "ATIS Live Monitor", NotificationManager.IMPORTANCE_LOW)
+    val ALERTS = AlertChannel(
+        "atis_security_alerts", "ATIS Security Alerts", NotificationManager.IMPORTANCE_HIGH,
+        quiet = AlertChannel("atis_security_alerts_quiet", "ATIS Alerts in quiet hours", NotificationManager.IMPORTANCE_LOW),
+        quietHoursOn = SentinelAlerts::quietHours
+    )
+    val UPDATES = AlertChannel("app_updates", "App updates", NotificationManager.IMPORTANCE_DEFAULT)
+
+    /** All of them, so that the user finds each in Android's settings before the first alert. */
+    fun ensureAll(context: Context) = listOfNotNull(MONITOR, ALERTS, ALERTS.quiet, UPDATES).forEach { it.ensure(context) }
+}
+
 object SentinelAlerts {
-    const val MONITOR_CHANNEL = "atis_live_monitor"
-    private const val ALERT_CHANNEL = "atis_security_alerts"
-    private const val QUIET_CHANNEL = "atis_security_alerts_quiet"
     private const val PREFS = "omnisentinel_alerts"
     private const val KEY_QUIET = "quiet_hours"
-    private const val ALERT_ID_BASE = 5300
-    private const val HOUR_MS = 60 * 60_000L
-    private const val MAX_PER_HOUR = 5
-    private val QUIET_HOURS = setOf(22, 23, 0, 1, 2, 3, 4, 5, 6)
-
-    private val recent = ConcurrentHashMap<String, List<Long>>()
+    private const val ALERT_ID = 5300
 
     fun quietHours(context: Context): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_QUIET, false)
 
     fun setQuietHours(context: Context, on: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_QUIET, on).apply()
 
-    /** At most one alert a minute and five an hour for each category. */
-    internal fun allow(category: String, nowMs: Long): Boolean = synchronized(recent) {
-        val lately = recent[category].orEmpty().filter { nowMs - it in 0 until HOUR_MS }
-        val allowed = lately.size < MAX_PER_HOUR && lately.none { nowMs - it < 60_000L }
-        recent[category] = if (allowed) lately + nowMs else lately
-        allowed
-    }
-
-    internal fun isQuiet(nowMs: Long, zone: ZoneId): Boolean = Instant.ofEpochMilli(nowMs).atZone(zone).hour in QUIET_HOURS
-
     /** False when alerts are refused, switched off for the whole app, or switched off for this kind. */
-    fun canShow(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return false
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
-        return manager.areNotificationsEnabled() && manager.getNotificationChannel(ALERT_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
-    }
+    fun canShow(context: Context): Boolean = SentinelChannels.ALERTS.canShow(context)
 
-    /** Returns whether the user could see it. */
-    fun post(context: Context, category: String, title: String, body: String): Boolean {
-        if (!canShow(context)) return false
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
-        val nowMs = System.currentTimeMillis()
-        if (!allow(category, nowMs)) return false
-        ensureChannels(context)
-        val quiet = quietHours(context) && isQuiet(nowMs, ZoneId.systemDefault())
-        val open = PendingIntent.getActivity(
-            context, 1, Intent(context, SentinelMainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    /** At most one alert a minute and five an hour for each category. Returns whether the user could see it. */
+    fun post(context: Context, category: String, title: String, body: String): Boolean = OmniAlerts.post(
+        context,
+        AlertSpec(
+            channel = SentinelChannels.ALERTS,
+            key = "finding_$category",
+            title = "ATIS Alert: $title",
+            body = body,
+            route = "findings",
+            cooldownMs = 60_000L,
+            maxPerHour = 5,
+            notificationId = ALERT_ID,
+            tag = category
         )
-        manager.notify(
-            category, ALERT_ID_BASE,
-            NotificationCompat.Builder(context, if (quiet) QUIET_CHANNEL else ALERT_CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
-                .setContentTitle("ATIS Alert: $title")
-                .setContentText(body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                .setPriority(if (quiet) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
-                .setAutoCancel(true)
-                .setContentIntent(open)
-                .build()
-        )
-        return true
-    }
-
-    fun ensureChannels(context: Context) {
-        context.getSystemService(NotificationManager::class.java).createNotificationChannels(
-            listOf(
-                NotificationChannel(MONITOR_CHANNEL, "ATIS Live Monitor", NotificationManager.IMPORTANCE_LOW),
-                NotificationChannel(ALERT_CHANNEL, "ATIS Security Alerts", NotificationManager.IMPORTANCE_HIGH),
-                NotificationChannel(QUIET_CHANNEL, "ATIS Alerts in quiet hours", NotificationManager.IMPORTANCE_LOW)
-            )
-        )
-    }
+    ) == PostResult.SHOWN
 }

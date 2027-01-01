@@ -7,7 +7,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import com.omnimonitor.app.feature.lockout.DeviceOwnerEnforcer
 
 /** Starts the monitor from the background, and says so when Android does not allow it. */
@@ -33,7 +33,7 @@ object GuardServiceStarter {
     }
 
     fun reportStopped(context: Context) {
-        OmniNotificationRouter.post(
+        OmniAlerts.post(
             context = context,
             tier = NotificationTier.P1_ACTION_REQUIRED,
             notificationId = STOPPED_NOTIFICATION_ID,

@@ -207,7 +207,7 @@ object QrPairingAndCommandHandler {
             }
             val who = if (sender.tag.isEmpty() || FamilyCommands.children(context).size < 2) "the paired phone" else sender.label
             ProtectionHeartbeat.logGap(context, gap, who.removePrefix("the "))
-            com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+            com.omnimonitor.app.core.notifications.OmniAlerts.post(
                 context = context,
                 tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
                 dedupKey = "peer_gap_${sender.tag}_${gap.toUtc}",

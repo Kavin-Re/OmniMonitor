@@ -6,7 +6,7 @@ import android.provider.Settings
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.entity.LockEventEntity
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -67,7 +67,7 @@ object ProtectionHeartbeat {
         SetupProgress.onGuardWasStopped(context)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong("gap_from", gap.fromUtc).putLong("gap_to", gap.toUtc).apply()
-        OmniNotificationRouter.post(
+        OmniAlerts.post(
             context = context,
             tier = NotificationTier.P2_HEADS_UP,
             dedupKey = "protection_gap_${gap.fromUtc}",

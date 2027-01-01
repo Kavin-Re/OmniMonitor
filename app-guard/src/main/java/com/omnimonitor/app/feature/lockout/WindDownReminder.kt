@@ -2,7 +2,7 @@ package com.omnimonitor.app.feature.lockout
 
 import android.content.Context
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 
 /** Tells the child a few minutes ahead that Night Quiet or study time is about to start. */
 object WindDownReminder {
@@ -35,7 +35,7 @@ object WindDownReminder {
             GameLockoutCoordinator.sleepSchedule to "Night Quiet", GameLockoutCoordinator.studySchedule to "Study time"
         )) {
             if (!isDue(schedule, minutesBefore(context), trustedUtcMs)) continue
-            OmniNotificationRouter.post(
+            OmniAlerts.post(
                 context = context,
                 tier = NotificationTier.P2_HEADS_UP,
                 dedupKey = "wind_down_${schedule.id}",

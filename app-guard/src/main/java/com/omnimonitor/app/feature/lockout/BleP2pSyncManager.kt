@@ -27,7 +27,7 @@ import android.os.Looper
 import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.util.UUID

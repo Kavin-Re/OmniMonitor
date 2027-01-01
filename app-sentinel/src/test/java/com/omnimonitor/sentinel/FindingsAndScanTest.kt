@@ -96,14 +96,12 @@ class FindingsAndScanTest {
     }
 
     @Test
-    fun alertsAreLimitedAndQuietAtNight() {
-        val t = 5_000_000_000L
-        assertEquals(1, (0 until 50).count { SentinelAlerts.allow("LIMIT", t + it * 1_000L) })
-        assertEquals(4, (1 until 50).count { SentinelAlerts.allow("LIMIT", t + it * 61_000L) })
-        assertTrue(SentinelAlerts.allow("OTHER", t))
-        val utc = ZoneId.of("UTC")
-        assertTrue(SentinelAlerts.isQuiet(23 * 3_600_000L, utc))
-        assertFalse(SentinelAlerts.isQuiet(12 * 3_600_000L, utc))
+    fun alertsAreLimitedPerCategory() {
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertTrue(SentinelAlerts.post(context, "LIMIT", "t", "b"))
+        assertFalse(SentinelAlerts.post(context, "LIMIT", "t", "b"))
+        assertTrue(SentinelAlerts.post(context, "OTHER", "t", "b"))
+        assertEquals(2, context.getSystemService(NotificationManager::class.java).activeNotifications.size)
     }
 
     private fun recorder(calls: CallScanResult = CallScanResult(CallContext(false), emptyList())) =
@@ -302,7 +300,7 @@ class FindingsAndScanTest {
         assertEquals(1, shadowOf(context.getSystemService(android.location.LocationManager::class.java)).getLocationUpdateListeners("gps").size)
         service.destroy()
         assertEquals(GpsWatchState.OFF, SentinelMonitorService.gpsState.value)
-        assertEquals(3, context.getSystemService(NotificationManager::class.java).notificationChannels.size)
+        assertEquals(4, context.getSystemService(NotificationManager::class.java).notificationChannels.size)
     }
 
     @Test

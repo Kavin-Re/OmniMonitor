@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omnimonitor.app.core.usage.UsageTransition
 import android.app.usage.UsageEvents
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,13 +24,13 @@ class ResearchHardeningFixesTest {
     @Test
     fun resolveActivePackages_clearsOnScreenNonInteractiveAndKeyguard() {
         val transitions = listOf(
-            GameLockoutCoordinator.UsageTransition(
+            UsageTransition(
                 packageName = "com.google.android.youtube",
                 className = "MainActivity",
                 eventType = UsageEvents.Event.ACTIVITY_RESUMED,
                 timestampMs = 1_000L
             ),
-            GameLockoutCoordinator.UsageTransition(
+            UsageTransition(
                 packageName = "",
                 className = "",
                 eventType = UsageEvents.Event.SCREEN_NON_INTERACTIVE,

@@ -1,6 +1,7 @@
 package com.omnimonitor.app.feature.lockout
 
-import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.UsageTransition
+import com.omnimonitor.app.core.usage.UsageTransition
+import com.omnimonitor.app.core.usage.VisibleAppsState
 
 /**
  * Knows which apps are open without reading hours of usage events on every tick.
@@ -47,36 +48,5 @@ internal class ForegroundEventCursor {
         const val OVERLAP_MS = 2_000L
         const val REBUILD_EVERY_MS = 10 * 60_000L
         private const val CLOCK_TOLERANCE_MS = 1_000L
-    }
-}
-
-internal data class VisibleAppsState(
-    val latest: String? = null,
-    private val latestMs: Long = 0L,
-    private val openScreens: Map<String, Set<String>> = emptyMap()
-) {
-    val visible: Set<String> get() = openScreens.keys + setOfNotNull(latest)
-
-    /** The same apps, but any event from [startMs] on counts as newer. */
-    fun knownBefore(startMs: Long) = copy(latestMs = minOf(latestMs, startMs))
-
-    fun after(event: UsageTransition): VisibleAppsState = when (event.eventType) {
-        android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
-            val isNewest = event.timestampMs >= latestMs
-            VisibleAppsState(
-                latest = if (isNewest) event.packageName else latest,
-                latestMs = if (isNewest) event.timestampMs else latestMs,
-                openScreens = openScreens + (event.packageName to openScreens[event.packageName].orEmpty() + event.className)
-            )
-        }
-        android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED,
-        android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED -> {
-            val left = openScreens[event.packageName].orEmpty() - event.className
-            copy(openScreens = if (left.isEmpty()) openScreens - event.packageName else openScreens + (event.packageName to left))
-        }
-        android.app.usage.UsageEvents.Event.SCREEN_NON_INTERACTIVE,
-        android.app.usage.UsageEvents.Event.KEYGUARD_SHOWN,
-        android.app.usage.UsageEvents.Event.DEVICE_SHUTDOWN -> VisibleAppsState(latestMs = latestMs)
-        else -> this
     }
 }

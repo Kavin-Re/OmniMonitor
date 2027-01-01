@@ -113,7 +113,7 @@ class MainActivity : ComponentActivity() {
         appUnlockedState = !com.omnimonitor.app.core.security.AppLockGuard.appLockEnabled ||
             !com.omnimonitor.app.core.security.AppLockGuard.isDeviceSecure(this)
         com.omnimonitor.app.core.shortcuts.OmniShortcuts.publish(applicationContext)
-        com.omnimonitor.app.core.notifications.OmniNotificationRouter.ensureChannels(applicationContext)
+        com.omnimonitor.app.core.notifications.OmniAlerts.ensureChannels(applicationContext)
         com.omnimonitor.app.core.monitoring.LiveMonitorControl.resume(applicationContext)
         pendingRoute = intent?.getStringExtra("navigate_to")
         setContent {

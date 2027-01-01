@@ -192,7 +192,7 @@ class UsageTimeTest {
         assertEquals("Top: poki.com (1h 5m • Chrome • poki.com)", shown.extras.getString("android.text"))
         assertFalse(shown.publicVersion.extras.toString().contains("poki"))
         assertEquals(NotificationManager.IMPORTANCE_LOW, context.getSystemService(NotificationManager::class.java)
-            .getNotificationChannel(DailyWrapUpNotifier.CHANNEL_ID).importance)
+            .getNotificationChannel(GuardChannels.WRAP_UP.id).importance)
         assertTrue(shown.contentIntent.isImmutable)
         val target = shadowOf(shown.contentIntent).savedIntent
         assertEquals(GuardMainActivity::class.java.name, target.component!!.className)

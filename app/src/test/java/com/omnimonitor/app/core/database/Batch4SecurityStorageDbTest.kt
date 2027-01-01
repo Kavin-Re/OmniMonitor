@@ -1,7 +1,6 @@
 package com.omnimonitor.app.core.database
 
 import com.omnimonitor.app.core.database.entity.DeviceEventEntity
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
 import com.omnimonitor.app.core.timeline.TimelineComparisonEngine
 import com.omnimonitor.app.telemetry.firewall.DnsNxdomainBuilder
 import com.omnimonitor.app.telemetry.storage.StorageCleaner
@@ -93,11 +92,4 @@ class Batch4SecurityStorageDbTest {
         assertEquals(2, summary.screenOnEvents)
     }
 
-    @Test
-    fun omniNotificationRouter_cooldownRespectsWindow() {
-        val key = "test_router_key_${System.nanoTime()}"
-        assertTrue(OmniNotificationRouter.shouldNotify(key, 60_000L, nowMs = 100_000L))
-        assertFalse(OmniNotificationRouter.shouldNotify(key, 60_000L, nowMs = 120_000L))
-        assertTrue(OmniNotificationRouter.shouldNotify(key, 60_000L, nowMs = 160_001L))
-    }
 }

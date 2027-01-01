@@ -134,7 +134,7 @@ class SentinelMonitorService : Service() {
     override fun onCreate() {
         super.onCreate()
         _isRunning.value = true
-        SentinelAlerts.ensureChannels(this)
+        SentinelChannels.ensureAll(this)
         goForeground(startedFromScreen = false)
 
         scope.launch {
@@ -250,8 +250,8 @@ class SentinelMonitorService : Service() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, SentinelMainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, SentinelAlerts.MONITOR_CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_secure)
+        return NotificationCompat.Builder(this, SentinelChannels.MONITOR.ensure(this))
+            .setSmallIcon(R.drawable.ic_stat_app)
             .setContentTitle("ATIS Live Monitor Active")
             .setContentText(
                 when (gps) {

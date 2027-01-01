@@ -9,7 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.omniguard.app.PrivilegedShellExecutor
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
-import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator.UsageTransition
+import com.omnimonitor.app.core.usage.UsageTransition
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals

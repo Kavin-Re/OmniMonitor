@@ -1,6 +1,6 @@
 package com.omniguard.app
 
-import android.app.NotificationChannel
+import com.omnimonitor.app.feature.lockout.GuardChannels
 import android.app.NotificationManager
 import android.content.Context
 import androidx.core.app.NotificationCompat
@@ -48,10 +48,8 @@ class GuardSyncWorker(
 
     /** Below Android 12 an expedited request runs as a foreground service, which needs a notification. */
     override suspend fun getForegroundInfo(): ForegroundInfo {
-        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(NotificationChannel(SYNC_CHANNEL_ID, "Family sync", NotificationManager.IMPORTANCE_LOW))
-        val notification = NotificationCompat.Builder(applicationContext, SYNC_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+        val notification = NotificationCompat.Builder(applicationContext, GuardChannels.SYNC.ensure(applicationContext))
+            .setSmallIcon(R.drawable.ic_stat_app)
             .setContentTitle("Syncing with the paired phone")
             .setOngoing(true)
             .build()
@@ -59,7 +57,6 @@ class GuardSyncWorker(
     }
 
     companion object {
-        private const val SYNC_CHANNEL_ID = "omniguard_sync"
         private const val SYNC_NOTIFICATION_ID = 4102
         private const val WORK_NAME = "omniguard_periodic_sync"
 

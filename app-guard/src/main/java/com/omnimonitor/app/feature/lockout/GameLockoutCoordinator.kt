@@ -1,13 +1,14 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omniguard.app.R
 import com.omniguard.app.PrivilegedShellExecutor
+import com.omnimonitor.app.core.usage.UsageEventStream
+import com.omnimonitor.app.core.usage.UsageTransition
+import com.omnimonitor.app.core.usage.VisibleAppsState
 import com.omnimonitor.app.core.shizuku.ShellCommandExecutor
 import android.app.KeyguardManager
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -236,10 +237,8 @@ object GameLockoutCoordinator {
     private const val KEY_COUNT_ONLY_PACKAGES = "count_only_packages"
     private const val KEY_GRANT_EPOCH = "grant_epoch"
     private const val KEY_SENT_WARNINGS = "sent_warnings_persisted"
-    private const val LIVE_TIMER_CHANNEL_ID = "omnimonitor_live_timer"
     private const val LIVE_TIMER_NOTIF_ID = 4209
     private const val TIME_CUE_NOTIF_ID = 4200
-    private const val TIME_CUE_CHANNEL_ID = "omniguard_time_cues"
     private const val TIME_LEFT_TODAY = "Time left today"
 
     private val countOnlyWindowStartByPkg = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -401,22 +400,16 @@ object GameLockoutCoordinator {
         val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (!canNotify) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(LIVE_TIMER_CHANNEL_ID) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(LIVE_TIMER_CHANNEL_ID, "Focus Live Timer", NotificationManager.IMPORTANCE_LOW).apply {
-                    setShowBadge(false)
-                }
-            )
-        }
-        val publicNotif = NotificationCompat.Builder(context, LIVE_TIMER_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+        val channel = GuardChannels.LIVE_TIMER.ensure(context)
+        val publicNotif = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat_app)
             .setContentTitle("Play timer")
             .setSilent(true)
             .build()
 
         val title = if (inSaveGrace) "Time to save and finish" else appLabel
-        val builder = NotificationCompat.Builder(context, LIVE_TIMER_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+        val builder = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat_app)
             .setContentTitle(title)
             .setContentText(if (inSaveGrace) "Today's time is used up" else endsWith)
             .setUsesChronometer(true)
@@ -1548,23 +1541,11 @@ object GameLockoutCoordinator {
     private fun postTimeCue(
         context: Context, nm: NotificationManager, packageName: String, minutesLeft: Int, kind: TimeCue, remainingMs: Long, quiet: Boolean
     ) {
-        // Games hide the status bar, so only a notification that drops down is seen in time. It makes no sound.
-        nm.createNotificationChannel(
-            NotificationChannel(TIME_CUE_CHANNEL_ID, "Time is almost up", NotificationManager.IMPORTANCE_HIGH).apply {
-                setSound(null, null)
-                enableVibration(false)
-                setShowBadge(false)
-            }
-        )
-        nm.createNotificationChannel(
-            NotificationChannel("omnimonitor_lockout_warnings", "Time reminders", NotificationManager.IMPORTANCE_DEFAULT)
-        )
+        val channel = if (minutesLeft <= 5) GuardChannels.TIME_CUE else GuardChannels.REMINDERS
         val appLabel = getHumanAppLabel(context, packageName)
         val saving = minutesLeft == 0
-        val notif = NotificationCompat.Builder(
-            context, if (minutesLeft <= 5) TIME_CUE_CHANNEL_ID else "omnimonitor_lockout_warnings"
-        )
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+        val notif = NotificationCompat.Builder(context, channel.ensure(context))
+            .setSmallIcon(R.drawable.ic_stat_app)
             .setContentTitle(if (saving) "Today's time is used up" else timeCueTitle(kind, remainingMs))
             .setContentText(if (saving) "$appLabel • You have 2 minutes to save." else "$appLabel • A good time to save or finish up.")
             .setAutoCancel(true)
@@ -1642,17 +1623,9 @@ object GameLockoutCoordinator {
     }
 
     /**
-     * Queries UsageEvents across widened bounds (resistant to backward wall-clock tampering)
-     * and tracks currently resumed packages so Split-Screen / Multi-Window games cannot hide behind
-     * another focused pane.
+     * Queries usage events across widened bounds (resistant to backward wall-clock tampering) and tracks all open
+     * apps, so that a game in split screen cannot hide behind the other half.
      */
-    internal data class UsageTransition(
-        val packageName: String,
-        val className: String,
-        val eventType: Int,
-        val timestampMs: Long
-    )
-
     internal fun resolveActivePackagesFromTransitions(
         transitions: List<UsageTransition>,
         interactiveWindowPackages: Set<String> = emptySet()
@@ -1662,37 +1635,14 @@ object GameLockoutCoordinator {
     }
 
     private fun queryVisiblePackages(context: Context, nowUtc: Long): Pair<String?, Set<String>> {
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null to emptySet()
         return runCatching {
             val state = foregroundCursor.update(
                 wallNowMs = System.currentTimeMillis(),
                 trustedNowMs = nowUtc,
                 elapsedMs = SystemClock.elapsedRealtime()
-            ) { start, end -> readTransitions(usm, start, end) }
+            ) { start, end -> UsageEventStream.read(context, start, end).orEmpty() }
             UrlBarGamingWatcherService.instance?.refreshVisiblePackages()
             state.latest to state.visible + UrlBarGamingWatcher.interactiveWindowPackages
         }.getOrDefault(null to emptySet())
     }
-
-    private fun readTransitions(usm: UsageStatsManager, startMs: Long, endMs: Long): List<UsageTransition> {
-        val events = usm.queryEvents(startMs, endMs) ?: return emptyList()
-        val event = UsageEvents.Event()
-        return buildList {
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event)
-                if (event.eventType in VISIBILITY_EVENTS) {
-                    add(UsageTransition(event.packageName.orEmpty(), event.className.orEmpty(), event.eventType, event.timeStamp))
-                }
-            }
-        }.distinct()
-    }
-
-    private val VISIBILITY_EVENTS = setOf(
-        UsageEvents.Event.ACTIVITY_RESUMED,
-        UsageEvents.Event.ACTIVITY_PAUSED,
-        UsageEvents.Event.ACTIVITY_STOPPED,
-        UsageEvents.Event.SCREEN_NON_INTERACTIVE,
-        UsageEvents.Event.KEYGUARD_SHOWN,
-        UsageEvents.Event.DEVICE_SHUTDOWN
-    )
 }

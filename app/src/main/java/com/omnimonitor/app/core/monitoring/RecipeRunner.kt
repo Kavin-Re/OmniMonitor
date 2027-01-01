@@ -7,7 +7,7 @@ import com.omnimonitor.app.core.FormatUtils
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.datastore.DataPlanPreferences
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import com.omnimonitor.app.core.notifications.PostResult
 import com.omnimonitor.app.core.rules.AlertRule
 import com.omnimonitor.app.core.rules.AutomationRulesEngine
@@ -91,7 +91,7 @@ class RecipeRunner(
         val key = "${now.toLocalDate()} $slot"
         if (prefs.getString(LAST_CHECK_IN, null) == key) return
         // Counting the day is work, and without notifications it would be repeated at every look.
-        if (!OmniNotificationRouter.canShow(context, NotificationTier.P3_QUIET_DIGEST)) return
+        if (!OmniAlerts.canShow(context, NotificationTier.P3_QUIET_DIGEST)) return
         val end = now.toInstant().toEpochMilli()
         val day = TimelineRepository(context, db, settings).queryBetween(end - 24 * 60 * 60_000L, end)
         val data = if (sample.network.hasUsagePermission) ", ${FormatUtils.formatBytes(sample.network.mobileBytes24h)} mobile data" else ""
@@ -122,7 +122,7 @@ class RecipeRunner(
     /** False when notifications are off. */
     private fun post(
         key: String, title: String, body: String, route: String, tier: NotificationTier = NotificationTier.P2_HEADS_UP
-    ): Boolean = OmniNotificationRouter.post(
+    ): Boolean = OmniAlerts.post(
         context, tier, dedupKey = key, title = title, body = body, targetRoute = route, cooldownMs = 0L
     ) != PostResult.BLOCKED
 

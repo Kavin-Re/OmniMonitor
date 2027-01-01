@@ -7,6 +7,8 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
+import android.net.ConnectivityManager
+import android.net.NetworkInfo
 import android.os.UserManager
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
@@ -16,10 +18,11 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.omniguard.app.AppUpdateWorker
 import com.omniguard.app.BuildConfig
 import com.omnimonitor.app.core.database.AppDatabase
-import com.omnimonitor.app.feature.lockout.AppUpdateManager.InstallBlocker
-import com.omnimonitor.app.feature.lockout.AppUpdateManager.Signers
-import com.omnimonitor.app.feature.lockout.AppUpdateManager.UpdateCheckResult
-import com.omnimonitor.app.feature.lockout.AppUpdateManager.UpdateInstallResult
+import com.omnimonitor.app.core.update.ReleaseParser
+import com.omnimonitor.app.core.update.ReleaseUpdater.InstallBlocker
+import com.omnimonitor.app.core.update.ReleaseUpdater.Signers
+import com.omnimonitor.app.core.update.ReleaseUpdater.UpdateCheckResult
+import com.omnimonitor.app.core.update.ReleaseUpdater.UpdateInstallResult
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -44,6 +47,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowApplicationPackageManager
+import org.robolectric.shadows.ShadowNetworkInfo
 import java.io.File
 import java.security.MessageDigest
 
@@ -63,7 +67,7 @@ class AppUpdateReleaseParsingTest {
     private val sums = "$HASH_B  $FAMILY\n$HASH_A  $SHARED\n"
 
     private fun parse(json: String, shared: Boolean, sums: String = this.sums) =
-        AppUpdateManager.parseReleaseJson(json, shared) { sums }
+        ReleaseParser.parseReleaseJson(json, if (shared) SHARED else FAMILY) { sums }
 
     @Test
     fun eachFlavorGetsItsOwnApk_inAnyOrder() {
@@ -93,7 +97,7 @@ class AppUpdateReleaseParsingTest {
         assertNull(parse(release(SHARED, "sha256sums.txt", extra = ""","prerelease":true"""), true))
     }
 
-    private fun hash(sums: String) = AppUpdateManager.resolveExpectedSha256(SHARED, "", "https://x") { sums }
+    private fun hash(sums: String) = ReleaseParser.resolveExpectedSha256(SHARED, "", "https://x") { sums }
 
     @Test
     fun checksumFile_isReadLikeSha256sumWritesIt() {
@@ -108,24 +112,24 @@ class AppUpdateReleaseParsingTest {
     @Test
     fun releaseText_countsOnlyWithoutAFile_andOnlyForThisApk() {
         val body = "SHA256: $HASH_B $FAMILY\nSHA256: $HASH_A $SHARED"
-        assertEquals(HASH_A, AppUpdateManager.resolveExpectedSha256(SHARED, body, null) { error("not called") })
-        assertNull(AppUpdateManager.resolveExpectedSha256(SHARED, "SHA256: $HASH_B", null) { error("not called") })
-        assertNull("the file wins", AppUpdateManager.resolveExpectedSha256(SHARED, body, "https://x") { "" })
+        assertEquals(HASH_A, ReleaseParser.resolveExpectedSha256(SHARED, body, null) { error("not called") })
+        assertNull(ReleaseParser.resolveExpectedSha256(SHARED, "SHA256: $HASH_B", null) { error("not called") })
+        assertNull("the file wins", ReleaseParser.resolveExpectedSha256(SHARED, body, "https://x") { "" })
         assertThrows(IllegalStateException::class.java) {
-            AppUpdateManager.resolveExpectedSha256(SHARED, body, "https://x") { error("HTTP 503") }
+            ReleaseParser.resolveExpectedSha256(SHARED, body, "https://x") { error("HTTP 503") }
         }
     }
 
     @Test
     fun versionCode_needsItsOwnLine() {
-        assertEquals(1007, AppUpdateManager.parseVersionCodeFromBody("OmniGuard release `v1`\r\n\r\nversionCode: 1007\r\n"))
-        assertEquals(12, AppUpdateManager.parseVersionCodeFromBody("- **versionCode** x\n* versioncode = 12"))
-        assertEquals(0, AppUpdateManager.parseVersionCodeFromBody("Needs at least versionCode: 900 before"))
-        assertEquals("too large", 0, AppUpdateManager.parseVersionCodeFromBody("versionCode: 99999999999"))
+        assertEquals(1007, ReleaseParser.parseVersionCodeFromBody("OmniGuard release `v1`\r\n\r\nversionCode: 1007\r\n"))
+        assertEquals(12, ReleaseParser.parseVersionCodeFromBody("- **versionCode** x\n* versioncode = 12"))
+        assertEquals(0, ReleaseParser.parseVersionCodeFromBody("Needs at least versionCode: 900 before"))
+        assertEquals("too large", 0, ReleaseParser.parseVersionCodeFromBody("versionCode: 99999999999"))
     }
 
     private fun newer(code: Int, tag: String, current: Int = 5, name: String = "0.3.0-guard-shared") =
-        AppUpdateManager.isReleaseNewer(code, tag, current, name)
+        ReleaseParser.isReleaseNewer(code, tag, current, name)
 
     @Test
     fun versionCodeDecides_andTheTagOnlyWithoutOne() {
@@ -183,7 +187,7 @@ class AppUpdateInstallTest {
     private val installer = pm.packageInstaller
     private val server = MockWebServer()
     private val apk = ByteArray(100_000) { (it % 251).toByte() }
-    private val apkName = AppUpdateManager.apkAssetName(BuildConfig.SHARED_PHONE_ONLY)
+    private val apkName = AppUpdateManager.config.apkName
     private val staged = File(context.filesDir, "ota/update.apk")
     private var sums = "${sha256(apk)}  $apkName\n"
     private var announced = 2000
@@ -219,6 +223,10 @@ class AppUpdateInstallTest {
             signingInfo = signedBy("release")
         }
         shadowOf(pm).setCanRequestPackageInstalls(true)
+        @Suppress("DEPRECATION") // On mobile data the worker waits. That has its own test in core-common.
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(
+            ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI, 0, true, NetworkInfo.State.CONNECTED)
+        )
         archive()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -382,11 +390,11 @@ class AppUpdateInstallTest {
         }
         background()
         assertEquals(0, downloads)
-        assertEquals(InstallBlocker.PERMISSION.explanation, AppUpdateManager.lastError(context))
-        assertNotNull(notifications.getNotification(UpdateNotifier.NOTIFICATION_ID))
+        assertEquals(InstallBlocker.PERMISSION.explanation("OmniGuard"), AppUpdateManager.lastError(context))
+        assertNotNull(notifications.getNotification(AppUpdateManager.config.notificationId))
         notifications.notificationManager().cancelAll()
         background(now + day)
-        assertNull("no reminder every day", notifications.getNotification(UpdateNotifier.NOTIFICATION_ID))
+        assertNull("no reminder every day", notifications.getNotification(AppUpdateManager.config.notificationId))
         shadowOf(pm).setCanRequestPackageInstalls(true)
         background(now + 2 * day)
         assertEquals("starts as soon as it is allowed", 1, installer.mySessions.size)
@@ -417,14 +425,14 @@ class AppUpdateInstallTest {
         shadowOf(context.getSystemService(UserManager::class.java))
             .setUserRestriction(android.os.Process.myUserHandle(), UserManager.DISALLOW_INSTALL_APPS, true)
         assertEquals(InstallBlocker.POLICY, AppUpdateManager.installBlocker(context))
-        assertEquals(InstallBlocker.POLICY.explanation, refusal())
+        assertEquals(InstallBlocker.POLICY.explanation("OmniGuard"), refusal())
         assertEquals(0, downloads)
     }
 
     @Test
     fun switchedOff_theWorkerDoesNothing_andItsScheduleEnds() {
         WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().build())
-        fun scheduled() = WorkManager.getInstance(context).getWorkInfosForUniqueWork(AppUpdateWorker.WORK_NAME).get()
+        fun scheduled() = WorkManager.getInstance(context).getWorkInfosForUniqueWork(AppUpdateWorker.workName).get()
             .any { it.state == WorkInfo.State.ENQUEUED }
         AppUpdateWorker.sync(context)
         assertTrue(scheduled())

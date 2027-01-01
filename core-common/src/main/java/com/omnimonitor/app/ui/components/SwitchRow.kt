@@ -1,4 +1,4 @@
-package com.omnimonitor.app.feature.lockout
+package com.omnimonitor.app.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row

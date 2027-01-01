@@ -1,8 +1,8 @@
 package com.omniguard.app
 
+import com.omnimonitor.app.feature.lockout.GuardChannels
 import android.app.KeyguardManager
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -123,7 +123,6 @@ class GuardMonitorService : Service() {
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
         }
-        ensureChannel()
         val inForeground = runCatching {
             ServiceCompat.startForeground(
                 this,
@@ -174,7 +173,7 @@ class GuardMonitorService : Service() {
     /** False when Advanced Protection is the reason, which the parent can do nothing about on this page. */
     private fun reportForbiddenWatcher(): Boolean {
         if (!com.omnimonitor.app.feature.lockout.AdvancedProtection.blocksWatcher(applicationContext)) return true
-        com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+        com.omnimonitor.app.core.notifications.OmniAlerts.post(
             context = applicationContext,
             tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
             dedupKey = "a11y_forbidden",
@@ -198,7 +197,7 @@ class GuardMonitorService : Service() {
                             SelfProtection.mustBlock(applicationContext) ||
                             GameLockoutCoordinator.currentlyLockedPackages.isNotEmpty())
                     ) {
-                        com.omnimonitor.app.core.notifications.OmniNotificationRouter.post(
+                        com.omnimonitor.app.core.notifications.OmniAlerts.post(
                             context = applicationContext,
                             tier = com.omnimonitor.app.core.notifications.NotificationTier.P1_ACTION_REQUIRED,
                             notificationId = 9421,
@@ -249,17 +248,6 @@ class GuardMonitorService : Service() {
         super.onDestroy()
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "OmniGuard Focus Monitor", NotificationManager.IMPORTANCE_LOW)
-                )
-            }
-        }
-    }
-
     private fun buildNotification(): Notification {
         val pi = PendingIntent.getActivity(
             this,
@@ -267,8 +255,8 @@ class GuardMonitorService : Service() {
             Intent(this, GuardMainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+        return NotificationCompat.Builder(this, GuardChannels.MONITOR.ensure(this))
+            .setSmallIcon(R.drawable.ic_stat_app)
             .setContentTitle("OmniGuard is on")
             .setContentText("Keeps track of play time")
             .setOngoing(true)
@@ -280,7 +268,6 @@ class GuardMonitorService : Service() {
         const val ACTION_FLUSH_P2P = "com.omniguard.app.ACTION_FLUSH_P2P"
         const val ACTION_END_ADULT_SESSION = "com.omniguard.app.ACTION_END_ADULT_SESSION"
         const val ACTION_END_PARENT_MODE = "com.omniguard.app.ACTION_END_PARENT_MODE"
-        private const val CHANNEL_ID = "omniguard_monitor"
         private const val NOTIF_ID = 4101
         private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 

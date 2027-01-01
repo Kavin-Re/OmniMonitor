@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omniguard.app.R
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -9,7 +10,7 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.omniguard.app.GuardMonitorService
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 
 enum class AdultSessionDuration(val label: String, val durationMs: Long?) {
     UNTIL_CLOSE("Until I Close", null),
@@ -360,7 +361,7 @@ object SharedAppSessionManager {
 
     private fun postOngoingNotification(context: Context, state: AdultSessionState) {
         runCatching {
-            OmniNotificationRouter.ensureChannels(context)
+            OmniAlerts.ensureChannels(context)
             val endIntent = Intent(context, GuardMonitorService::class.java).apply {
                 action = GuardMonitorService.ACTION_END_ADULT_SESSION
             }
@@ -372,7 +373,7 @@ object SharedAppSessionManager {
             )
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val notif = NotificationCompat.Builder(context, NotificationTier.P3_QUIET_DIGEST.channelId)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setSmallIcon(R.drawable.ic_stat_app)
                 .setContentTitle("Adult Session active (${state.duration.label})")
                 .setContentText("Uncounted — excluded from daily budget & streak.")
                 .setOngoing(true)

@@ -10,7 +10,7 @@ import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 
 /**
  * Starts and stops Live Monitor and the overlay, and remembers what the user chose. After a restart of the phone, an
@@ -91,7 +91,7 @@ object LiveMonitorControl {
 
     private fun reportPaused(context: Context, cause: Throwable) {
         Log.w("LiveMonitorControl", "Android refused the start", cause)
-        OmniNotificationRouter.post(
+        OmniAlerts.post(
             context = context,
             tier = NotificationTier.P2_HEADS_UP,
             dedupKey = "live_monitor_paused",

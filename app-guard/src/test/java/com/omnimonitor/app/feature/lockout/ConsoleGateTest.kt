@@ -135,7 +135,7 @@ class ConsoleGateTest {
         )
         val folder = File("src/main/java/com/omnimonitor/app/feature/lockout")
         val source = File(folder, "LockoutScreen.kt").readText().substringBefore("fun LockoutScreen(") +
-            File(folder, "SelfProtectionCard.kt").readText() + File(folder, "AppUpdateCard.kt").readText() +
+            File(folder, "SelfProtectionCard.kt").readText() + File("../core-common/src/main/java/com/omnimonitor/app/ui/components/ReleaseUpdateCard.kt").readText().replace(" ask(", " gate.require(") +
             File(folder, "BackupCard.kt").readText()
         val ungated = Regex("(onClick|onCheckedChange) = \\{").findAll(source).map { match ->
             var depth = 0

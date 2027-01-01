@@ -5,7 +5,6 @@ import android.app.admin.DevicePolicyManager
 import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
 import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -17,6 +16,7 @@ import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import com.omnimonitor.app.core.FamilyApps
 import com.omnimonitor.app.core.PermissionChecker
+import com.omnimonitor.app.core.usage.UsageEventStream
 import com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService
 import java.security.KeyStore
 
@@ -309,28 +309,12 @@ object CausalityAndPersistenceAuditor {
         nowMs: Long
     ): List<CausalityBurst> {
         if (!PermissionChecker.hasUsageStatsPermission(context)) return emptyList()
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return emptyList()
         val nsm = context.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager ?: return emptyList()
 
-        val recentForegroundPkgs = mutableSetOf<String>()
-        val recentEventsByPkg = mutableListOf<Pair<String, Long>>()
-        runCatching {
-            val events = usm.queryEvents(nowMs - 15 * 60_000L, nowMs)
-            val ev = UsageEvents.Event()
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev)
-                if (!ev.packageName.isNullOrBlank()) {
-                    if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                        recentForegroundPkgs += ev.packageName
-                    }
-                    if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
-                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && ev.eventType == UsageEvents.Event.FOREGROUND_SERVICE_START)
-                    ) {
-                        recentEventsByPkg += ev.packageName to ev.timeStamp
-                    }
-                }
-            }
-        }
+        val opened = UsageEvents.Event.ACTIVITY_RESUMED
+        val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setOf(opened, UsageEvents.Event.FOREGROUND_SERVICE_START) else setOf(opened)
+        val recent = UsageEventStream.read(context, nowMs - 15 * 60_000L, nowMs, started).orEmpty().filter { it.packageName.isNotBlank() }
+        val recentForegroundPkgs = recent.filter { it.eventType == opened }.map { it.packageName }.toSet()
 
         val results = mutableListOf<CausalityBurst>()
         val windowStart = nowMs - 10 * 60_000L
@@ -339,9 +323,9 @@ object CausalityAndPersistenceAuditor {
                 listOf(se.attributedPackage)
             } else {
                 // Shizuku-free fallback: apps waking up within ±60s of an unattributed sensor event
-                recentEventsByPkg
-                    .filter { (pkg, ts) -> pkg != context.packageName && kotlin.math.abs(ts - se.timestampMs) <= 60_000L }
-                    .map { it.first }
+                recent
+                    .filter { it.packageName != context.packageName && kotlin.math.abs(it.timestampMs - se.timestampMs) <= 60_000L }
+                    .map { it.packageName }
                     .distinct()
                     .take(3)
             }

@@ -5,7 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -33,7 +33,7 @@ class TimeRequestActionReceiver : BroadcastReceiver() {
                         appCtx, ParentCommandType.GRANT_PASS, minutes.coerceIn(1, 240), FamilyCommands.targetFor(appCtx, tag)
                     )
                     if (sent is SentCommand.Refused) {
-                        OmniNotificationRouter.post(
+                        OmniAlerts.post(
                             context = appCtx, tier = NotificationTier.P1_ACTION_REQUIRED, dedupKey = "request_refused_$tag",
                             title = "The time was not sent", body = "${ChildPhone.labelOf(tag)}: ${sent.reason}", targetRoute = "lockout"
                         )

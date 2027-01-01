@@ -1,6 +1,6 @@
 package com.omnimonitor.app.core.monitoring
 
-import android.app.NotificationChannel
+import com.omnimonitor.app.R
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -42,14 +42,8 @@ class FloatingHudService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm?.getNotificationChannel("omnimonitor_hud") == null) {
-            nm?.createNotificationChannel(
-                NotificationChannel("omnimonitor_hud", "Floating Telemetry HUD", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
-        val notif = NotificationCompat.Builder(this, "omnimonitor_hud")
-            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+        val notif = NotificationCompat.Builder(this, MonitorChannels.OVERLAY.ensure(this))
+            .setSmallIcon(R.drawable.ic_stat_app)
             .setContentTitle("OmniMonitor 1Hz HUD")
             .setContentText("Overlay active")
             .setOngoing(true)

@@ -18,7 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.omnimonitor.app.core.notifications.NotificationAccess
 import com.omnimonitor.app.core.notifications.NotificationTier
-import com.omnimonitor.app.core.notifications.OmniNotificationRouter
+import com.omnimonitor.app.core.notifications.OmniAlerts
 
 /** Whether warnings can be seen, and how to ask for it. */
 @Stable
@@ -35,7 +35,7 @@ class AlertsAccess internal constructor(isOn: Boolean) {
 @Composable
 fun rememberAlertsAccess(): AlertsAccess {
     val context = LocalContext.current
-    fun canShow() = OmniNotificationRouter.canShow(context, NotificationTier.P2_HEADS_UP)
+    fun canShow() = OmniAlerts.canShow(context, NotificationTier.P2_HEADS_UP)
     val access = remember { AlertsAccess(canShow()) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { access.isOn = canShow() }
     // The settings page gives no result.

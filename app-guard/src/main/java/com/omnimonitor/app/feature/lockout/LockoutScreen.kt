@@ -1,5 +1,6 @@
 package com.omnimonitor.app.feature.lockout
 
+import com.omnimonitor.app.ui.components.SwitchRow
 import com.omnimonitor.app.core.notifications.NotificationAccess
 import com.omniguard.app.PrivilegedShellExecutor
 import com.omniguard.app.RootShellExecutor

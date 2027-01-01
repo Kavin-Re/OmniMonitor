@@ -220,6 +220,7 @@ class OmniViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         TelemetryWorker.schedule(context)
+        com.omnimonitor.app.core.update.AppUpdateWorker.sync(context)
         startLiveTelemetry()
         refreshHeavyCollectors()
         observeFlows()
