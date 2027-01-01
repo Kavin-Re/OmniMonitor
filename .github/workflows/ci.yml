@@ -92,6 +92,14 @@ jobs:
           OMNI_KEYSTORE="$RUNNER_TEMP/smoke.jks" OMNI_KEYSTORE_PASSWORD=smoke-test OMNI_KEY_ALIAS=smoke \
             OMNI_KEY_PASSWORD=smoke-test scripts/sign-release-apks.sh release-apks signed-apks
 
+      - name: Check them like a release, so that a new apksigner cannot break the next one
+        env:
+          OMNI_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          OMNI_CERT_SHA256="$(keytool -list -v -keystore "$RUNNER_TEMP/smoke.jks" -storepass smoke-test -alias smoke | sed -n 's/^.*SHA256: //p')"
+          export OMNI_CERT_SHA256
+          scripts/check-release-apks.sh signed-apks
+
       - name: Allow hardware acceleration for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

@@ -14,7 +14,8 @@ check() { # file, package
   local apk="$folder/$1" badging certs
   [ -f "$apk" ] || fail "$1 is missing."
   "$tools/apksigner" verify --print-certs "$apk" > /dev/null || fail "$1 has no valid signature."
-  certs="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer.*certificate SHA-256 digest: //p' | sort -u)"
+  # The start of these lines differs: "Signer #1 certificate" before build-tools 37, "V3.0 Signer: certificate" since.
+  certs="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^.*certificate SHA-256 digest: //p' | sort -u)"
   [ "$certs" = "$expected" ] || fail "$1 is signed with another key ($certs). Installed apps would refuse the update."
   badging="$("$tools/aapt2" dump badging "$apk")"
   grep "^package: name='$2' versionCode='$OMNI_VERSION_CODE' versionName='${OMNI_VERSION_NAME:-}" <<< "$badging" > /dev/null ||
