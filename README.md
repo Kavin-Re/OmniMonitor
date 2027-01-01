@@ -23,18 +23,18 @@ A unified, privacy-first Android device & app telemetry suite (Kotlin + Jetpack 
 3. Run on a physical device or emulator.
 4. Grant optional special permissions in-app (Usage Access, Notification Access, All Files Access, VPN) as prompted per category.
 
-## Releasing OmniGuard
+## Releasing
 
-OmniGuard updates itself from this repository's latest GitHub release (`.github/workflows/release.yml`, `AppUpdateManager`).
+All three apps update themselves from this repository's latest GitHub release (`.github/workflows/release.yml`, `ReleaseUpdater` in `core-common`).
 
 1. Create one signing key and keep a backup. Phones accept updates only from the key of the installed app, so a lost key means that everybody has to reinstall:
    `keytool -genkeypair -v -keystore omni-release.jks -alias omniguard -keyalg RSA -keysize 4096 -validity 10000`
-2. Add the repository secrets `OMNI_KEYSTORE_BASE64` (`base64 -w0 omni-release.jks`), `OMNI_KEYSTORE_PASSWORD`, `OMNI_KEY_ALIAS` and `OMNI_KEY_PASSWORD`. Without them the workflow fails and publishes nothing.
-3. Add the repository variable (not a secret) `OMNI_CERT_SHA256`: the `SHA256:` line that `keytool -list -v -keystore omni-release.jks -alias omniguard` prints. A release signed with any other key is refused, because no phone could install it as an update.
-4. Wait until CI is green on `master`, then push a tag such as `v0.4.0`. A tag such as `v0.4.0-rc1` becomes a prerelease, which phones ignore. The workflow refuses a tag that is not on `master`, not newer than the latest release, already released, or without a green CI run.
+2. In Settings, Environments, create the environment `release` with yourself as required reviewer, and allow only tags `v*` and `master` in it. Add these secrets to it, not to the repository, so that no other job can read them: `OMNI_KEYSTORE_BASE64` (`base64 -w0 omni-release.jks`), `OMNI_KEYSTORE_PASSWORD`, `OMNI_KEY_ALIAS` and `OMNI_KEY_PASSWORD`. Without them the workflow fails and publishes nothing.
+3. Add the variable (not a secret), in the same environment or for the repository, `OMNI_CERT_SHA256`: the `SHA256:` line that `keytool -list -v -keystore omni-release.jks -alias omniguard` prints. A release signed with any other key is refused, because no phone could install it as an update.
+4. Wait until CI is green on `master`, then push a tag such as `v0.4.0`. A tag such as `v0.4.0-rc1` becomes a prerelease, which phones ignore. The workflow refuses a tag that is not on `master`, not newer than the latest release, already released, or without a green CI run. It builds the APKs without the key, waits for your approval, signs them in a job of its own, and publishes them in a third one. A run by hand does everything except publishing.
 
 Install the first signed release by hand. Debug builds have another key and cannot be updated by a release: save a backup in OmniGuard (Guard, Backup), uninstall the debug build, install the release, and choose `Restore a Backup` on its first screen.
 
 Keep `r8-mappings.zip` of each release. It turns the line numbers of a crash report back into names (`retrace`).
 
-Android will ask for registered developers from 2027 on. An update from an unregistered developer is then refused unless it is installed with ADB or the phone's advanced flow is on. OmniGuard shows this in App Updates and stops trying that version.
+Android will ask for registered developers from 2027 on. An update from an unregistered developer is then refused unless it is installed with ADB or the phone's advanced flow is on. The apps show this in App Updates and stop trying that version.
