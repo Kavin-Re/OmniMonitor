@@ -39,6 +39,7 @@ object WebGameBlocking {
     /** Prepares the sinkhole. The caller then asks for the VPN permission and starts the service. */
     fun setSinkholeEnabled(context: Context, enabled: Boolean) {
         LocalFirewallVpnService.setDnsSinkholeMode(context, enabled)
+        DeviceOwnerEnforcer.syncSinkholeHardening(context, enabled)
         if (enabled) setEnabled(context, true) else WebFilterWatch.onHealthChanged(context, null)
     }
 

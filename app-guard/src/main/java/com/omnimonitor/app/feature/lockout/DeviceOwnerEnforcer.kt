@@ -170,9 +170,10 @@ object DeviceOwnerEnforcer {
                 dpm.setUserControlDisabledPackages(admin, dpm.getUserControlDisabledPackages(admin) - context.packageName)
             }
         }
-        for (restriction in fullLockdownRestrictions() + UserManager.DISALLOW_SAFE_BOOT) {
+        for (restriction in fullLockdownRestrictions() + UserManager.DISALLOW_SAFE_BOOT + UserManager.DISALLOW_CONFIG_PRIVATE_DNS) {
             runCatching { dpm.clearUserRestriction(admin, restriction) }
         }
+        runCatching { dpm.setAlwaysOnVpnPackage(admin, null, false) }
         runCatching { dpm.setSystemUpdatePolicy(admin, null) }
         setTier(context, DeviceOwnerTier.UNINSTALL_GUARD_ONLY)
         if (!clearDeviceOwner) return lifted
@@ -186,6 +187,20 @@ object DeviceOwnerEnforcer {
         val suspended = context.packageManager.getInstalledApplications(0).map { it.packageName }
             .filter { pkg -> runCatching { dpm.isPackageSuspended(admin, pkg) }.getOrDefault(false) }
         return suspended.isEmpty() || suspendPackagesNative(context, suspended, false).isEmpty()
+    }
+
+    /** Locks Private DNS and sets Always-On VPN (non-lockdown) when the DNS Sinkhole is active under Device Owner. */
+    fun syncSinkholeHardening(context: Context, enabled: Boolean) {
+        if (!isDeviceOwner(context)) return
+        val dpm = policyManager(context)
+        val admin = admin(context)
+        if (enabled) {
+            runCatching { dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS) }
+            runCatching { dpm.setAlwaysOnVpnPackage(admin, context.packageName, false) }
+        } else {
+            runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS) }
+            runCatching { dpm.setAlwaysOnVpnPackage(admin, null, false) }
+        }
     }
 
     /** Needs root or Shizuku. Device Owner may not change this setting. */
