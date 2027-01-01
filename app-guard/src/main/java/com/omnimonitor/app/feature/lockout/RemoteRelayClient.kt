@@ -212,9 +212,10 @@ object RemoteRelayClient {
                 }
             }
             RelayResult.Done(emptyList())
-        } catch (e: IOException) {
+        } catch (e: Exception) {
+            // Closing a connection that is just being opened can end it with any error.
             ensureActive()
-            RelayResult.Failed
+            if (e is IOException) RelayResult.Failed else throw e
         } finally {
             closer.cancel()
         }

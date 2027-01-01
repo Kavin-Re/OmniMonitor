@@ -127,13 +127,27 @@ class RelayAndParentTickTest {
         assertEquals(listOf("lock now"), heard)
         assertTrue(server.takeRequest().path!!.endsWith("/sse?since=12h"))
 
-        // The relay says nothing. Reading blocks, and still the call has to end when the screen goes off.
+        // A stream without a length, like the real one. The relay says nothing. Reading blocks, and still the call has to end when the screen goes off.
         server.enqueue(
-            MockResponse().setBody("data: {}\n\n" + "x".repeat(50_000)).throttleBody(10, 2, TimeUnit.SECONDS)
+            MockResponse().setBody("data: {}\n\n" + "x".repeat(50_000)).removeHeader("Content-Length").throttleBody(10, 2, TimeUnit.SECONDS)
         )
         val listening = launchIo { RemoteRelayClient.listen(context) {} }
         assertTrue(server.takeRequest(5, TimeUnit.SECONDS)!!.path!!.endsWith("/sse?since=${1_800_000_105 - 120}"))
         withTimeout(5_000) { listening.cancelAndJoin() }
+    }
+
+    @Test
+    fun aConnectionCanBeEndedAtAnyMoment_alsoWhileItOpens() = withRelay { server ->
+        repeat(60) { n ->
+            server.enqueue(MockResponse().setBody("data: {}\n\n" + "x".repeat(50_000)).removeHeader("Content-Length").throttleBody(10, 2, TimeUnit.SECONDS))
+            var failure: Throwable? = null
+            val listening = launchIo {
+                try { RemoteRelayClient.listen(context) {} } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { failure = e }
+            }
+            Thread.sleep(n / 10L)
+            withTimeout(5_000) { listening.cancelAndJoin() }
+            assertEquals(null, failure)
+        }
     }
 
     private fun launchIo(block: suspend () -> Unit) = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { block() }
