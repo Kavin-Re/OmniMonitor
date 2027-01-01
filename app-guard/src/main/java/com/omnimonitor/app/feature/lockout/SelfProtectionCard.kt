@@ -45,7 +45,8 @@ data class SelfProtectionState(
     val hardened: Boolean = false,
     val canRestoreWatcher: Boolean = false,
     val hasCredential: Boolean = false,
-    val stuckAsChild: Boolean = false
+    val stuckAsChild: Boolean = false,
+    val debuggingBlocked: Boolean = false
 ) {
     val summary: Pair<String, StatusTone>
         get() = when {
@@ -62,6 +63,7 @@ data class SelfProtectionState(
             watcherOn = UrlBarGamingWatcher.isWorking(context),
             deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(context),
             hardened = DeviceOwnerEnforcer.isHardened(context),
+            debuggingBlocked = DeviceOwnerEnforcer.isDebuggingBlocked(context),
             canRestoreWatcher = AccessibilityKeeper.canRestore(context),
             hasCredential = OwnerAuth.isCredentialConfigured(context, dao),
             // This flavor has no Family tab, so a phone that a command made a child's could not go back.
@@ -168,6 +170,27 @@ fun SelfProtectionCard(
             Text(if (showComputerSetup) "Hide setup with a computer" else "Stronger protection with a computer")
         }
         if (showComputerSetup) ComputerSetup(state, ::copy)
+        if (state.enabled && state.hardened) {
+            SwitchRow(checked = state.debuggingBlocked, onCheckedChange = { on ->
+                gate.require(if (on) "Block USB debugging" else "Allow USB debugging") {
+                    val done = DeviceOwnerEnforcer.setDebuggingBlocked(context, on)
+                    changed(
+                        when {
+                            !done -> "Android refused this change."
+                            on -> "USB debugging is blocked."
+                            else -> "USB debugging can be turned on again in Developer options."
+                        }
+                    )
+                }
+            }) {
+                Text("Block USB debugging")
+            }
+            Text(
+                "With USB debugging a computer can still crash or pause OmniGuard. While it is blocked, a computer cannot " +
+                    "rescue this phone either: if the PIN and all codes are lost, only a factory reset helps.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
 
         if (state.enabled) {
             OutlinedButton(

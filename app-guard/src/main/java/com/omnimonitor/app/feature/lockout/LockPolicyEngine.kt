@@ -82,6 +82,10 @@ object LockPolicyEngine {
         if (proposed.zoneId != existing.zoneId) {
             looseningReasons += "CHANGE_TIMEZONE"
         }
+        // Either way some day of the week gets more time.
+        if (proposed.weekendOnly != existing.weekendOnly) {
+            looseningReasons += "CHANGE_WEEKEND_PLAN"
+        }
 
         return if (looseningReasons.isEmpty()) {
             PolicyMutationResult.Allowed(proposed, isTightening = true)
@@ -131,7 +135,8 @@ object LockPolicyEngine {
             userSerial = UNION_USER_SERIAL,
             usedMs = baseUsed + safeDelta,
             saveGraceUsed = currentUnion?.saveGraceUsed ?: false,
-            lastUpdatedUtc = nowUtcMs
+            lastUpdatedUtc = nowUtcMs,
+            saveGraceBudgetMs = currentUnion?.saveGraceBudgetMs ?: 0L
         )
     }
 }

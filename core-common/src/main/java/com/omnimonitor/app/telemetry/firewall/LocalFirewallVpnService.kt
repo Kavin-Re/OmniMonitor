@@ -28,9 +28,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.getAndUpdate
@@ -110,19 +112,12 @@ class LocalFirewallVpnService : VpnService() {
         super.onCreate()
         config(this)
         watchJob = scope.launch {
-            kotlinx.coroutines.flow.combine(
-                _state.map { Triple(it.blockedPackages, it.gamingDomainPackEnabled, it.dnsSinkholeMode) }.distinctUntilChanged(),
-                _policyEpoch
-            ) { stateTuple, epoch -> stateTuple to epoch }
-                .drop(1)
-                .collect { (_, _) ->
-                    if (_state.value.isActive && _state.value.dnsSinkholeMode) {
-                        forwarder.clearCache()
-                        rebuildTunnel()
-                    } else if (_state.value.isActive) {
-                        rebuildTunnel()
-                    }
+            rebuildReasons(_state, _policyEpoch).collect {
+                if (_state.value.isActive) {
+                    forwarder.clearCache()
+                    rebuildTunnel()
                 }
+            }
         }
         watchPrivateDns()
     }
@@ -385,6 +380,15 @@ class LocalFirewallVpnService : VpnService() {
         val state: StateFlow<FirewallState> = _state.asStateFlow()
 
         private val _policyEpoch = MutableStateFlow(0L)
+
+        /**
+         * One value for each change that needs a new tunnel. A policy change matters only while names are filtered:
+         * otherwise a new tunnel would cut every open connection for nothing.
+         */
+        internal fun rebuildReasons(state: Flow<FirewallState>, policyEpoch: Flow<Long>): Flow<Any> =
+            combine(state, policyEpoch) { s, epoch ->
+                listOf(s.blockedPackages, s.gamingDomainPackEnabled, s.dnsSinkholeMode, if (s.dnsSinkholeMode) epoch else 0L)
+            }.distinctUntilChanged().drop(1)
 
         /** Clears DNS cache and rebuilds the tunnel when policy changes (e.g. Parent Mode / Adult Session). */
         fun notifyPolicyChanged() {

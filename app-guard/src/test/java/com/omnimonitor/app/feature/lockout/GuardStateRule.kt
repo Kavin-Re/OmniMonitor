@@ -58,6 +58,9 @@ class GuardStateRule : ExternalResource() {
     private fun resetCoordinator() {
         val coordinator = GameLockoutCoordinator
         coordinator.resetReconcilerForTest()
+        // Written at once, so that a test can read the rows after each tick.
+        UsageAccumulator.flushAfterMs = 0L
+        kotlinx.coroutines.runBlocking { UsageAccumulator.clear() }
         coordinator.drillModeEnabled = false
         coordinator.currentlyLockedPackages = emptySet()
         setStatic(coordinator, "lockedRuleByPackage", emptyMap<String, String>())

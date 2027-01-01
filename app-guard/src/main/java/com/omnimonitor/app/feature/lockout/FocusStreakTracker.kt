@@ -13,13 +13,16 @@ data class FocusStreakSummary(
 data class RuleUsageSummary(val today: LockPoolUsageEntity?, val recent: List<LockPoolUsageEntity>, val streak: FocusStreakSummary)
 
 object FocusStreakTracker {
+    private const val NO_PLAY_TOLERANCE_MS = 60_000L
+
     suspend fun load(dao: LockDao, rule: LockRuleEntity, nowUtc: Long): RuleUsageSummary {
         val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
+        UsageAccumulator.flush(dao)
         val recent = dao.getRecentPoolUsages(rule.ruleId, 30)
         return RuleUsageSummary(
             today = recent.firstOrNull { it.cycleKey == cycleKey },
             recent = recent,
-            streak = compute(recent, rule.dailyBudgetMs, currentCycleKey = cycleKey)
+            streak = compute(recent, currentCycleKey = cycleKey) { WeekendPool.plannedBudgetMs(rule, it) }
         )
     }
 
@@ -27,6 +30,13 @@ object FocusStreakTracker {
         dailyUsagesDesc: List<LockPoolUsageEntity>,
         dailyBudgetMs: Long,
         currentCycleKey: String? = java.time.LocalDate.now().toString()
+    ): FocusStreakSummary = compute(dailyUsagesDesc, currentCycleKey) { dailyBudgetMs }
+
+    /** [budgetMsOn] gets the date or cycle key of a day. */
+    fun compute(
+        dailyUsagesDesc: List<LockPoolUsageEntity>,
+        currentCycleKey: String?,
+        budgetMsOn: (String) -> Long
     ): FocusStreakSummary {
         // A cycle key starts with its date, followed by the reset hour and time zone.
         // Exclude today's still-in-progress cycle so an incomplete morning isn't counted as a full streak day.
@@ -45,10 +55,12 @@ object FocusStreakTracker {
                     // Missing intermediate days had 0 usage (within budget) when tracking was active.
                     val missingDays = (gapDays - 1L).toInt().coerceAtMost(30)
                     streak += missingDays
-                    savedMs += missingDays * dailyBudgetMs.coerceAtLeast(0L)
+                    savedMs += (1L..missingDays).sumOf { budgetMsOn(prevDate!!.minusDays(it).toString()).coerceAtLeast(0L) }
                 }
             }
-            if (u.usedMs <= dailyBudgetMs) {
+            val dailyBudgetMs = budgetMsOn(u.cycleKey)
+            // On a day without play, opening an app to see that it is closed is not use.
+            if (u.usedMs <= dailyBudgetMs.coerceAtLeast(NO_PLAY_TOLERANCE_MS)) {
                 streak++
                 savedMs += (dailyBudgetMs - u.usedMs).coerceAtLeast(0L)
                 if (date != null) prevDate = date

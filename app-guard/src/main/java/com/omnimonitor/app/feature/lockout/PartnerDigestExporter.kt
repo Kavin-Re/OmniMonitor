@@ -33,7 +33,7 @@ object PartnerDigestExporter {
                 it.ruleId == rule.ruleId && it.packageName == LockPolicyEngine.UNION_PACKAGE
             }
             val usedMin = (usage?.usedMs ?: 0L) / 60_000L
-            val budgetMin = rule.dailyBudgetMs / 60_000L
+            val budgetMin = (usage?.let { WeekendPool.plannedBudgetMs(rule, it.cycleKey) } ?: rule.dailyBudgetMs) / 60_000L
             val ruleEvents = events.filter { it.ruleId == rule.ruleId }
             val lockCount = ruleEvents.count { it.eventType.contains("LOCK") || it.eventType == "PM_SUSPENDED" }
             val passCount = ruleEvents.count { it.eventType.contains("PASS") }

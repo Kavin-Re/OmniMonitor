@@ -16,11 +16,8 @@ class LockoutTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         CoroutineScope(Dispatchers.IO).launch {
-            val (status, _, _) = runCatching {
-                GuardStatusResolver.load(applicationContext)
-            }.getOrElse {
-                Triple(GuardStatus.Paused, null, 0L)
-            }
+            // A failed read says nothing about the limits, so the tile keeps what it showed.
+            val status = runCatching { GuardStatusResolver.load(applicationContext).first }.getOrNull() ?: return@launch
             val enabled = status != GuardStatus.Paused
             qsTile?.apply {
                 state = if (enabled) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
@@ -36,7 +33,7 @@ class LockoutTileService : TileService() {
                         is GuardStatus.Study -> "Study time"
                         is GuardStatus.Break -> "On break"
                         is GuardStatus.SaveGrace -> "Saving..."
-                        is GuardStatus.Exhausted -> "Time up"
+                        is GuardStatus.Exhausted -> if (status.nonePlanned) "No play today" else "Time up"
                         is GuardStatus.Available -> "${(status.leftMs / 60_000L).coerceAtLeast(1)}m left"
                     }
                 }

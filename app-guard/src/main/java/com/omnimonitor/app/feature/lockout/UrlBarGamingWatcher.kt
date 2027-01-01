@@ -116,7 +116,10 @@ object UrlBarGamingWatcher {
             matchedDomain = matched,
             observedAtUtc = System.currentTimeMillis(),
             observedAtElapsedMs = elapsedMs
-        ).also { _lastMatch.value = it }
+        ).also {
+            _lastMatch.value = it
+            BlockedPage.remember(browserPackage, text, elapsedMs)
+        }
     }
 
     /** The browser shows an empty address bar, so the page seen before is gone. */
@@ -183,8 +186,48 @@ object UrlBarGamingWatcher {
     }
 }
 
+/**
+ * The limited page that was open last. While names are filtered, the browser shows an error in its place, and that error
+ * stays when a parent opens the limits. So the page is opened again after an unlock.
+ */
+object BlockedPage {
+    private const val KEEP_MS = 2 * 60_000L
+
+    private data class Page(val browser: String, val address: String, val atElapsedMs: Long)
+
+    @Volatile
+    private var last: Page? = null
+
+    internal fun remember(browser: String, text: CharSequence, nowElapsedMs: Long) {
+        last = WebAddress.leadingAddress(text)?.let { Page(browser, it, nowElapsedMs) }
+    }
+
+    /** Null when the lock was not for this page, or when it is too long ago to still be wanted. */
+    fun reopenIntent(
+        lockedPackage: String,
+        namesAreFiltered: Boolean,
+        nowElapsedMs: Long = UrlMatchObservation.safeElapsedRealtime()
+    ): android.content.Intent? {
+        val page = last ?: return null
+        if (!namesAreFiltered || nowElapsedMs - page.atElapsedMs !in 0..KEEP_MS) return null
+        if (!lockedPackage.startsWith("webgame:") ||
+            GamingDomainPack.matchesGamingDomain(page.address) != lockedPackage.removePrefix("webgame:")
+        ) return null
+        val url = if ("://" in page.address) page.address else "https://${page.address}"
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        last = null
+        return android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+            .setPackage(page.browser).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+}
+
+/** One window on screen and the top of its tree. */
+internal class ShownWindow(val root: AccessibilityNodeInfo, val title: CharSequence?)
+
 class UrlBarGamingWatcherService : AccessibilityService() {
     companion object {
+        internal const val READ_GAP_MS = 500L
+
         /** Everything [ChildModePolicy] and [SelfProtectionPolicy] judge. */
         private val WATCHED_SYSTEM_PACKAGES = SelfProtectionPolicy.WATCHED +
             setOf("com.samsung.android.securefolder", "com.miui.apppredict")
@@ -310,6 +353,28 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private var lastInterceptedAtMs: Long = 0L
     private var lastShortsBackAtMs: Long = 0L
 
+    /** A page that loads or scrolls sends many events. Each browser is read once per [READ_GAP_MS] and once at the end. */
+    private val lastReadAtMs = mutableMapOf<String, Long>()
+    private val readHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val trailingRead = Runnable { readAllBrowsers() }
+
+    private fun readAllBrowsers() {
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val shown = refreshVisiblePackages()
+        shown.forEach { lastReadAtMs[it.root.packageName?.toString().orEmpty()] = nowMs }
+        readBrowsers(shown.map { it.root })
+    }
+
+    /** True when this event is left to the trailing read. */
+    private fun waitsForNextRead(pkg: String): Boolean {
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val waitMs = (lastReadAtMs[pkg] ?: return false) + READ_GAP_MS - nowMs
+        if (waitMs !in 1..READ_GAP_MS) return false
+        readHandler.removeCallbacks(trailingRead)
+        readHandler.postDelayed(trailingRead, waitMs)
+        return true
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstance = this
@@ -350,6 +415,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     override fun onDestroy() {
         markStopped()
+        readHandler.removeCallbacks(trailingRead)
         serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         super.onDestroy()
     }
@@ -378,15 +444,20 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         ) {
             return
         }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && UrlBarGamingWatcher.isBrowser(pkg) &&
+            pkg !in GameLockoutCoordinator.currentlyLockedPackages && waitsForNextRead(pkg)
+        ) {
+            return
+        }
 
-        val roots = refreshVisiblePackages()
+        val shown = refreshVisiblePackages()
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg in WATCHED_SYSTEM_PACKAGES) {
             // Content-changed events carry the class of a view, so only window changes update this.
             windowClassByPackage[pkg] = event.className?.toString().orEmpty()
             windowTitleByPackage[pkg] = event.text.firstOrNull()?.toString().orEmpty()
         }
-        if (guardSystemPages(event, pkg)) return
+        if (guardSystemPages(event, pkg, shown)) return
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             UrlBarGamingWatcher.shouldInterceptPackage(
@@ -440,17 +511,20 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             }
         }
 
-        readBrowsers(roots.ifEmpty { listOfNotNull(rootInActiveWindow) })
+        if (UrlBarGamingWatcher.isBrowser(pkg)) lastReadAtMs[pkg] = android.os.SystemClock.elapsedRealtime()
+        readBrowsers(shown.map { it.root }.ifEmpty { listOfNotNull(rootInActiveWindow) })
     }
 
     /**
      * Asks Android which windows are on screen now, and returns their roots. Events alone are not enough: going Home
      * from an app sends one from the launcher, which this service does not always look at.
      */
-    internal fun refreshVisiblePackages(): List<AccessibilityNodeInfo> = runCatching {
-        val shown = windows.mapNotNull { window -> window.root?.let { window.isInPictureInPictureMode to it } }
+    internal fun refreshVisiblePackages(): List<ShownWindow> = runCatching {
+        val shown = windows.mapNotNull { window ->
+            window.root?.let { window.isInPictureInPictureMode to ShownWindow(it, window.title) }
+        }
         fun packagesOf(floating: Boolean) =
-            shown.filter { it.first == floating }.mapNotNullTo(mutableSetOf()) { it.second.packageName?.toString() }
+            shown.filter { it.first == floating }.mapNotNullTo(mutableSetOf()) { it.second.root.packageName?.toString() }
         val fullSize = packagesOf(floating = false)
         val floating = packagesOf(floating = true)
         UrlBarGamingWatcher.interactiveWindowPackages = fullSize + floating
@@ -475,7 +549,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         UrlBarGamingWatcher.blockYoutubeShortsEnabled && !ParentModeManager.isActive(this) && address.contains("youtube.com/shorts", ignoreCase = true)
 
     /** Closes a system page that could weaken the guard. Returns true when one was closed. */
-    private fun guardSystemPages(event: AccessibilityEvent, pkg: String): Boolean {
+    private fun guardSystemPages(event: AccessibilityEvent, pkg: String, shown: List<ShownWindow>): Boolean {
         val watchedVisible = (UrlBarGamingWatcher.interactiveWindowPackages + pkg).filter { it in WATCHED_SYSTEM_PACKAGES }
         if (watchedVisible.isEmpty()) return false
         val isChildDevice = SelfProtection.isChildPhone(applicationContext)
@@ -486,7 +560,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             pkg in SelfProtectionPolicy.LAUNCHERS_WITH_DIALOG
         ) return false
 
-        val pages = systemPages(watchedVisible, event)
+        val pages = systemPages(watchedVisible, event, shown)
         val held = heldOnEntry ?: heldAccess().also { heldOnEntry = it }
         val ownPage = if (protectsItself) pages.firstNotNullOfOrNull { page ->
             SelfProtectionPolicy.surfaceOf(page, ownLabels, termsOf(page.packageName), held)?.let { it to page.packageName }
@@ -532,7 +606,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     }
 
     /** One entry for each visible window of a watched app. */
-    private fun systemPages(watched: List<String>, event: AccessibilityEvent): List<SystemPage> {
+    private fun systemPages(watched: List<String>, event: AccessibilityEvent, shown: List<ShownWindow>): List<SystemPage> {
         val eventPkg = event.packageName?.toString().orEmpty()
         fun page(root: AccessibilityNodeInfo, title: CharSequence?): SystemPage? {
             val pkg = root.packageName?.toString() ?: return null
@@ -545,9 +619,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 windowClassByPackage[pkg].orEmpty(), ids
             )
         }
-        val fromWindows = runCatching {
-            windows.orEmpty().mapNotNull { win -> win.root?.let { page(it, win.title) } }
-        }.getOrDefault(emptyList())
+        val fromWindows = runCatching { shown.mapNotNull { page(it.root, it.title) } }.getOrDefault(emptyList())
         val pages = fromWindows.ifEmpty { listOfNotNull(rootInActiveWindow?.let { page(it, null) }) }
         // The event itself names a dialog whose window cannot be read yet.
         val announced = if (eventPkg in watched && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {

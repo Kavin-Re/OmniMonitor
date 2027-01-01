@@ -22,6 +22,7 @@ object DeviceOwnerEnforcer {
 
     private const val PREFS = "omnimonitor_do_prefs"
     private const val KEY_TIER = "do_tier"
+    private const val KEY_BLOCK_DEBUGGING = "block_debugging"
     private const val KEY_BG_SALT = "master_bg_salt"
     private const val KEY_BG_HASH = "master_bg_hash"
 
@@ -32,6 +33,28 @@ object DeviceOwnerEnforcer {
 
     fun setTier(context: Context, tier: DeviceOwnerTier) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TIER, tier.name).commit()
+    }
+
+    /**
+     * The owner's choice on a shared phone with Device Owner. Off unless chosen: without USB debugging, a computer
+     * cannot help any more when something goes wrong, and only a factory reset is left.
+     */
+    fun isDebuggingBlocked(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BLOCK_DEBUGGING, false)
+
+    /** Returns false, and changes nothing, when Android refuses. */
+    fun setDebuggingBlocked(context: Context, blocked: Boolean): Boolean {
+        if (!isDeviceOwner(context)) return false
+        val full = getTier(context) == DeviceOwnerTier.FULL_KIOSK_CHILD
+        val done = runCatching {
+            val dpm = policyManager(context)
+            if (blocked) dpm.addUserRestriction(admin(context), UserManager.DISALLOW_DEBUGGING_FEATURES)
+            else if (!full) dpm.clearUserRestriction(admin(context), UserManager.DISALLOW_DEBUGGING_FEATURES)
+        }.isSuccess
+        if (done) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BLOCK_DEBUGGING, blocked).commit()
+        }
+        return done
     }
 
     fun setMasterBreakGlassCode(context: Context, code: String) {
@@ -116,7 +139,8 @@ object DeviceOwnerEnforcer {
         runCatching { dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT) }
         // Going back from full lockdown lifts what only full lockdown sets.
         for (restriction in fullLockdownRestrictions()) runCatching {
-            if (full) dpm.addUserRestriction(admin, restriction) else dpm.clearUserRestriction(admin, restriction)
+            val chosen = restriction == UserManager.DISALLOW_DEBUGGING_FEATURES && isDebuggingBlocked(context)
+            if (full || chosen) dpm.addUserRestriction(admin, restriction) else dpm.clearUserRestriction(admin, restriction)
         }
         runCatching {
             dpm.setSystemUpdatePolicy(admin, if (full) SystemUpdatePolicy.createWindowedInstallPolicy(120, 300) else null)
@@ -176,6 +200,7 @@ object DeviceOwnerEnforcer {
         runCatching { dpm.setAlwaysOnVpnPackage(admin, null, false) }
         runCatching { dpm.setSystemUpdatePolicy(admin, null) }
         setTier(context, DeviceOwnerTier.UNINSTALL_GUARD_ONLY)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_BLOCK_DEBUGGING).commit()
         if (!clearDeviceOwner) return lifted
         @Suppress("DEPRECATION")
         return runCatching { dpm.clearDeviceOwnerApp(context.packageName) }.isSuccess

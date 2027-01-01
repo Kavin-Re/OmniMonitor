@@ -194,6 +194,7 @@ fun LockoutRoute(
     var parentModeOn by remember { mutableStateOf(ParentModeManager.isActive(context)) }
     var pausedToday by remember { mutableStateOf(false) }
     var allowedTodayMs by remember { mutableStateOf<Long?>(null) }
+    var guardStatus by remember { mutableStateOf<GuardStatus?>(null) }
     var childSharesFingerprint by remember { mutableStateOf(ParentModeManager.isChildSharesFingerprint(context)) }
     var widgetFeedback by remember { mutableStateOf<String?>(null) }
     var showTechDiagnostics by remember { mutableStateOf(!isFocusFirstMode) }
@@ -263,6 +264,7 @@ fun LockoutRoute(
                 allowedTodayMs = it.effectiveBudgetMs
                 pausedToday = it.lockNow
             }
+            guardStatus = GuardStatusResolver.load(context).first
             parentModeOn = ParentModeManager.isActive(context)
             childSharesFingerprint = ParentModeManager.isChildSharesFingerprint(context)
             GuardWidgetProvider.requestUpdate(context)
@@ -285,6 +287,7 @@ fun LockoutRoute(
     val mainUsage = ruleUsage[GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID]
     val usedMin = (mainUsage?.today?.usedMs ?: 0L) / 60_000L
     val budgetMin = (mainRule?.dailyBudgetMs ?: 0L) / 60_000L
+    val weekendOnly = mainRule?.weekendOnly == true
     // With extra time and Holiday Grace, as the launch dialog and the widget count it.
     val todayMin = allowedTodayMs?.div(60_000L) ?: budgetMin
     val progress = if (todayMin > 0L) (usedMin.toFloat() / todayMin.toFloat()).coerceIn(0f, 1f) else 1f
@@ -294,20 +297,25 @@ fun LockoutRoute(
     SecureWindowEffect(secureScreen)
 
     // Call only from inside gate.require.
-    suspend fun applyQuickPreset(minutes: Int, enable: Boolean) {
+    suspend fun applyQuickPreset(minutes: Int, enable: Boolean, weekends: Boolean = false) {
         withContext(Dispatchers.IO) {
             // Read the rule again: it may have changed while the PIN dialog was open.
             val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
             dao.upsertRule(
                 rule.copy(
                     dailyBudgetMs = minutes * 60_000L,
+                    weekendOnly = weekends,
                     enabled = enable,
                     updatedAtUtc = System.currentTimeMillis()
                 )
             )
         }
         if (enable) GameLockoutCoordinator.startEnforcementService(context)
-        statusMessage = if (enable) "Active: ${minutes}m/day limit." else "Game guard paused."
+        statusMessage = when {
+            !enable -> "Game guard paused."
+            weekends -> "Weekend-Only Pool is on: ${WeekendPool.SUMMARY}."
+            else -> "Active: ${minutes}m/day limit."
+        }
         refreshState()
     }
 
@@ -773,7 +781,7 @@ fun LockoutRoute(
                             checked = mainRule?.enabled == true,
                             onCheckedChange = { on ->
                                 gate.require(if (on) "Turn on the game limit" else "Pause the game limit") {
-                                    scope.launch { applyQuickPreset(budgetMin.toInt(), on) }
+                                    scope.launch { applyQuickPreset(budgetMin.toInt(), on, weekendOnly) }
                                 }
                             }
                         ) {
@@ -799,7 +807,8 @@ fun LockoutRoute(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = if (parentModeOn) "Limits Paused by Parent Mode" else if (mainRule?.enabled == true) "Focus Guard Active" else "Focus Guard Paused",
+                                    // The same words as on the widget. Before the first read only the switch is known.
+                                    text = (guardStatus ?: GuardStatus.Paused.takeIf { mainRule?.enabled != true })?.headline() ?: "Focus Guard Active",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -836,6 +845,23 @@ fun LockoutRoute(
                                         scope.launch { applyQuickPreset(60, true) }
                                     }
                                 }) { Text("60m", maxLines = 1) }
+                            }
+                            SwitchRow(
+                                checked = weekendOnly,
+                                onCheckedChange = { on ->
+                                    gate.require(if (on) "Turn on the Weekend-Only Pool" else "Go back to ${budgetMin}m every day") {
+                                        scope.launch { applyQuickPreset(budgetMin.toInt(), on || mainRule?.enabled == true, on) }
+                                    }
+                                }
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Weekend-Only Pool")
+                                    Text(
+                                        WeekendPool.SUMMARY,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -1426,7 +1452,7 @@ fun LockoutRoute(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(rule.name, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "Used: ${(usage?.usedMs ?: 0L) / 60_000L} / ${rule.dailyBudgetMs / 60_000L} min • Reset ${rule.resetHour}:00",
+                                        "Used: ${(usage?.usedMs ?: 0L) / 60_000L} min • ${WeekendPool.describe(rule)} • Reset ${rule.resetHour}:00",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
@@ -2397,7 +2423,7 @@ fun LockoutRoute(
                                 }
                                 if (safeModeActive) {
                                     Text(
-                                        "Safe Mode Notice: Recent crash loop detected; heavy watchers are throttled for stability.",
+                                        "OmniGuard crashed several times in a row. All limits stay on. Install the newest version if this message comes back.",
                                         color = MaterialTheme.colorScheme.error,
                                         style = MaterialTheme.typography.bodySmall
                                     )

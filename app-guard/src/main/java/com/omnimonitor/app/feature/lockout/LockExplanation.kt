@@ -32,7 +32,7 @@ data class LockExplanation(val ruleName: String, val cause: String, val untilUtc
             return explain(
                 rule = rule,
                 allowance = allowance,
-                usedMs = dao.getPoolUsage(ruleId, allowance.cycleKey)?.usedMs ?: 0L,
+                usedMs = UsageAccumulator.current(dao, ruleId, allowance.cycleKey)?.usedMs ?: 0L,
                 timers = dao.getActiveTimers().filter { it.ruleId == ruleId },
                 schedules = listOf(GameLockoutCoordinator.sleepSchedule, GameLockoutCoordinator.studySchedule),
                 nowUtc = nowUtc
@@ -61,9 +61,8 @@ data class LockExplanation(val ruleName: String, val cause: String, val untilUtc
                 }
                 if (usedMs >= allowance.effectiveBudgetMs) {
                     val minutes = allowance.effectiveBudgetMs / 60_000L
-                    val reset = LockPolicyEngine.nextResetUtcMs(nowUtc, rule.zoneId, rule.resetHour)
                     val cause = if (minutes == 0L) "No play time is planned" else if (minutes == 1L) "Today's 1 minute is used up" else "Today's $minutes minutes are used up"
-                    add(LockExplanation(rule.name, cause, reset.takeIf { rule.dailyBudgetMs > 0L }))
+                    add(LockExplanation(rule.name, cause, WeekendPool.nextPlayUtcMs(rule, nowUtc, allowance.holidayGraceMinutes)))
                 }
             }
             return causes.maxByOrNull { it.untilUtc ?: Long.MAX_VALUE }

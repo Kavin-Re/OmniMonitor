@@ -283,7 +283,7 @@ object QrPairingAndCommandHandler {
             }
             ParentCommandType.SET_BUDGET -> {
                 GrantsLedger.endLockNow(context, rule.ruleId)
-                dao.upsertRule(rule.copy(dailyBudgetMs = cmd.valueMinutes * 60_000L, enabled = true, updatedAtUtc = nowUtcMs))
+                dao.upsertRule(rule.copy(dailyBudgetMs = cmd.valueMinutes * 60_000L, weekendOnly = false, enabled = true, updatedAtUtc = nowUtcMs))
                 GameLockoutCoordinator.startEnforcementService(context)
                 "Daily budget updated to ${cmd.valueMinutes}m."
             }

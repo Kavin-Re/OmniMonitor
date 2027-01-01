@@ -13,7 +13,7 @@ import com.omnimonitor.app.feature.lockout.WebGameBlocking
 class GuardApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        SelfCrashGuard.install(this)
+        SelfCrashGuard.install(this, surviveShellCrash = true)
         TrustedTimeClock.install(this)
         WebGameBlocking.install(this)
         WebFilterWatch.install()

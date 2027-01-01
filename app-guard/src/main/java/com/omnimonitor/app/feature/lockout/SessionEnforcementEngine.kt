@@ -53,6 +53,18 @@ object SaveGrace {
         if (poolUsage == null || !poolUsage.saveGraceUsed) return true
         return poolUsage.saveGraceBudgetMs > 0L && effectiveBudgetMs >= poolUsage.saveGraceBudgetMs + MIN_GRANT_STEP_MS
     }
+
+    /** How much of the two minutes is left, or 0 when the time is not used up yet or the app must close now. */
+    fun leftMs(poolUsage: LockPoolUsageEntity?, usedMs: Long, effectiveBudgetMs: Long): Long {
+        if (usedMs < effectiveBudgetMs || !isLeft(poolUsage, effectiveBudgetMs)) return 0L
+        return (effectiveBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS - usedMs).coerceAtLeast(0L)
+    }
+
+    /** Remembers the highest limit that had its two minutes: lowering and raising a limit must not earn them again. */
+    fun markUsed(poolUsage: LockPoolUsageEntity, effectiveBudgetMs: Long) = poolUsage.copy(
+        saveGraceUsed = true,
+        saveGraceBudgetMs = maxOf(poolUsage.saveGraceBudgetMs, effectiveBudgetMs)
+    )
 }
 
 object SessionEnforcementEngine {
@@ -127,8 +139,7 @@ object SessionEnforcementEngine {
 
         // Check daily budget exhaustion & durable 2-min save grace (renewed when budget grows by >= 5m)
         if (effectiveUsed >= input.rule.dailyBudgetMs) {
-            val inGraceWindow = SaveGrace.isLeft(input.poolUsage, input.rule.dailyBudgetMs) &&
-                effectiveUsed < input.rule.dailyBudgetMs + SAVE_GRACE_MS
+            val inGraceWindow = SaveGrace.leftMs(input.poolUsage, effectiveUsed, input.rule.dailyBudgetMs) > 0L
             val graceAction = if (inGraceWindow) {
                 EnforcementAction.SAVE_GRACE_ACTIVE
             } else {

@@ -653,7 +653,7 @@ object GameLockoutCoordinator {
             limitedAppVisible = false
             refreshWidgetOnChange(context, "off")
             cancelLiveCountdownNotification(context)
-            refreshWidgetOnChange(context, "PARENT_MODE")
+            saveUsage(context, dao)
             publishAndReconcile(context, dao, DesiredLockState())
             return
         }
@@ -713,6 +713,7 @@ object GameLockoutCoordinator {
             cancelTimeCue(context)
             _liveBanner.value = null
             limitedAppVisible = false
+            saveUsage(context, dao)
             cancelLiveCountdownNotification(context)
             refreshWidgetOnChange(context, "PARENT_MODE")
             publishAndReconcile(context, dao, DesiredLockState())
@@ -738,7 +739,7 @@ object GameLockoutCoordinator {
         val adultSessionTarget = SharedAppSessionManager.getActiveAdultSession(context, nowElapsed)
             ?.let { SharedAppSessionManager.canonicalTargetKey(it.targetKey) }
 
-        val savedRuntime = RuleRuntimeStore.load(context, nowElapsed)
+        val savedRuntime = runtimeStates ?: RuleRuntimeStore.load(context, nowElapsed)
         val runtimeByRule = savedRuntime.filterKeys { id -> enabledRules.any { it.ruleId == id } }.toMutableMap()
         // One countdown is shown for all rules: the one that ends first.
         var countdown: LiveCountdown? = null
@@ -746,6 +747,7 @@ object GameLockoutCoordinator {
         var launchPrompt: LaunchPrompt? = null
         var chooserShown = false
         var sawLimitedApp = activeWebGameTag != null
+        val allTimers = dao.getActiveTimers()
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
             val baseMembers = dao.getMembersForRule(rule.ruleId).filter { !it.excluded }.map { it.packageName }.toSet()
@@ -757,8 +759,8 @@ object GameLockoutCoordinator {
             if (members.isEmpty()) continue
             if (visiblePackages.any { it in members }) sawLimitedApp = true
 
-            val currentUsage = dao.getPoolUsage(rule.ruleId, cycleKey)
-            val activeTimers = dao.getActiveTimers().filter { it.ruleId == rule.ruleId }
+            val currentUsage = UsageAccumulator.current(dao, rule.ruleId, cycleKey)
+            val activeTimers = allTimers.filter { it.ruleId == rule.ruleId }
             val expiredTimers = activeTimers.filter { t ->
                 val wallExpired = t.expiresAtUtc <= nowUtc
                 val elapsedExpired = t.lastActiveElapsedMs > 0L && nowElapsed >= t.lastActiveElapsedMs &&
@@ -785,9 +787,14 @@ object GameLockoutCoordinator {
                     schedules = listOf(sleepSchedule, studySchedule),
                     isParentMode = false,
                     parentModeUntilUtc = null,
-                    nowUtc = nowUtc
+                    nowUtc = nowUtc,
+                    usage = currentUsage
                 )
-                refreshWidgetOnChange(context, "$cycleKey|$usedMinutes|${resolved::class.simpleName}|${resolved.untilUtc}")
+                // The budget too: extra time changes what the widget shows while the status stays "available".
+                refreshWidgetOnChange(
+                    context,
+                    "$cycleKey|$usedMinutes|${allowance.effectiveBudgetMs}|${resolved::class.simpleName}|${resolved.untilUtc}"
+                )
             }
             if (hasActivePass && !studySprintActive && !allowance.lockNow) {
                 // Not locked: left out of policyInputs. The end is announced when the app closes with it.
@@ -961,12 +968,8 @@ object GameLockoutCoordinator {
 
             if (!tickResult.pauseCounting && !isScheduledLock && deltaMs > 0L) {
                 runtimeByRule[rule.ruleId] = runtime.plus(deltaMs, tickResult.resetContinuousSession, nowElapsed, nowUtc)
-                val updated = LockPolicyEngine.addUnionPoolDelta(currentUsage, rule.ruleId, cycleKey, deltaMs, nowUtc)
-                val withGraceFlag = if (tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
-                    updated.usedMs >= effectiveRule.dailyBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS
-                ) {
-                    updated.copy(saveGraceUsed = true, saveGraceBudgetMs = effectiveRule.dailyBudgetMs)
-                } else updated
+                val graceIsOver = tickResult.action == EnforcementAction.LOCKED_BUDGET_EXHAUSTED ||
+                    (currentUsage?.usedMs ?: 0L) + deltaMs >= effectiveRule.dailyBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS
                 val journalEntry = tickResult.triggeringPackage?.let { trigPkg ->
                     LockUsageJournalEntity(
                         ruleId = rule.ruleId,
@@ -981,7 +984,15 @@ object GameLockoutCoordinator {
                         recordedAtUtc = nowUtc
                     )
                 }
-                dao.flushUsage(withGraceFlag, journalEntry)
+                UsageAccumulator.add(
+                    UsageDelta(
+                        rule.ruleId, cycleKey, deltaMs, nowUtc,
+                        graceBudgetMs = effectiveRule.dailyBudgetMs.takeIf { graceIsOver },
+                        journal = listOfNotNull(journalEntry)
+                    ),
+                    nowElapsed
+                )
+                if (graceIsOver && currentUsage?.saveGraceUsed != true) saveUsage(context, dao)
             } else if (tickResult.resetContinuousSession) {
                 runtimeByRule[rule.ruleId] = runtime.copy(sessionMs = 0L, sessionStartUtc = 0L)
             }
@@ -1097,7 +1108,9 @@ object GameLockoutCoordinator {
         if (foregroundPkg != null && !SharedAppSessionManager.isTransientSystemOrIme(foregroundPkg, context.packageName)) {
             lastObservedForegroundPkg = foregroundPkg
         }
-        if (runtimeByRule != savedRuntime) RuleRuntimeStore.save(context, runtimeByRule)
+        runtimeStates = runtimeByRule
+        if (!sawLimitedApp || !isInteractive) saveUsage(context, dao)
+        else if (UsageAccumulator.flushIfDue(dao, nowElapsed)) saveRuntimeStates(context)
         countdown?.let {
             updateLiveCountdownNotification(
                 context = context,
@@ -1191,6 +1204,8 @@ object GameLockoutCoordinator {
     private suspend fun publishAndReconcile(
         context: Context, dao: LockDao, desired: DesiredLockState, pauseInBackground: Set<String> = emptySet()
     ) {
+        // The next lock of an app that was open in between is a new event.
+        lastEnforcementByPkg.keys.retainAll(desired.packages)
         NotificationSnoozeRegistry.snoozedPackages = desired.packages
         lockedRuleByPackage = desired.ruleByPackage
         currentlyLockedPackages = desired.packages
@@ -1199,6 +1214,23 @@ object GameLockoutCoordinator {
         com.omniguard.app.GuardNotificationListenerService.pausePlayback(
             if (drillModeEnabled) emptySet() else desired.packages + pauseInBackground
         )
+    }
+
+    /** How long the apps of each rule were used in a row. Saved together with the usage. */
+    private var runtimeStates: Map<String, RuleRuntimeState>? = null
+    private var savedRuntimeStates: Map<String, RuleRuntimeState>? = null
+
+    private fun saveRuntimeStates(context: Context) {
+        val states = runtimeStates ?: return
+        if (states == savedRuntimeStates) return
+        RuleRuntimeStore.save(context, states)
+        savedRuntimeStates = states
+    }
+
+    /** Writes down what was counted. Called when counting stops: nobody plays, the screen goes off or the service ends. */
+    suspend fun saveUsage(context: Context, dao: LockDao = AppDatabase.getInstance(context).lockDao()) {
+        UsageAccumulator.flush(dao)
+        saveRuntimeStates(context)
     }
 
     private var reconciler: SuspensionReconciler? = null
@@ -1221,6 +1253,9 @@ object GameLockoutCoordinator {
     @androidx.annotation.VisibleForTesting
     internal fun resetReconcilerForTest() {
         reconciler = null
+        runtimeStates = null
+        savedRuntimeStates = null
+        lastEnforcementByPkg.clear()
         lastTickElapsedMs = 0L
         lastTickCounted = true
         screenOffAtElapsedMs = 0L
@@ -1371,6 +1406,7 @@ object GameLockoutCoordinator {
         val dao = AppDatabase.getInstance(context).lockDao()
         // Rows that cannot be released now stay active, and the next tick retries them.
         val released = reconcileSuspensions(context, dao, desiredLocked = emptySet(), ignoreBackoff = true)
+        lastEnforcementByPkg.clear()
         NotificationSnoozeRegistry.snoozedPackages = emptySet()
         lockedRuleByPackage = emptyMap()
         currentlyLockedPackages = emptySet()

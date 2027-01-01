@@ -12,6 +12,7 @@ import com.omnimonitor.app.core.database.entity.LockRuleMemberEntity
 import com.omnimonitor.app.core.database.entity.LockSuspensionEntity
 import com.omnimonitor.app.core.database.entity.LockTimerEntity
 import com.omnimonitor.app.core.database.entity.LockUsageJournalEntity
+import com.omnimonitor.app.feature.lockout.UsageDelta
 import com.omnimonitor.app.core.database.entity.PipAppOpJournalEntity
 import com.omnimonitor.app.core.database.entity.TotpConfigEntity
 import com.omnimonitor.app.core.database.entity.TotpRecoveryCodeEntity
@@ -59,9 +60,11 @@ interface LockDao {
     suspend fun insertUsageJournal(entry: LockUsageJournalEntity): Long
 
     @androidx.room.Transaction
-    suspend fun flushUsage(usage: LockPoolUsageEntity, journal: LockUsageJournalEntity?) {
-        upsertPoolUsage(usage)
-        if (journal != null) insertUsageJournal(journal)
+    suspend fun addUsage(deltas: List<UsageDelta>) {
+        for (delta in deltas) {
+            upsertPoolUsage(delta.addTo(getPoolUsage(delta.ruleId, delta.cycleKey)))
+            delta.journal.forEach { insertUsageJournal(it) }
+        }
     }
 
     @Query("SELECT * FROM lock_usage_journal WHERE ruleId = :ruleId AND cycleKey = :cycleKey ORDER BY recordedAtUtc DESC LIMIT 5000")

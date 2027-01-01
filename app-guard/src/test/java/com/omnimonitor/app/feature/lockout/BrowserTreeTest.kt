@@ -65,6 +65,47 @@ class BrowserTreeTest {
         service.onAccessibilityEvent(
             AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply { packageName = eventFrom; className = "android.view.View" }
         )
+        // Past the pause after which the same browser is read again.
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(UrlBarGamingWatcherService.READ_GAP_MS))
+    }
+
+    private fun contentChanged(pkg: String) = service.onAccessibilityEvent(
+        AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply { packageName = pkg; className = "android.view.View" }
+    )
+
+    private fun setWindows(vararg roots: AccessibilityNodeInfo) =
+        shadowOf(service).setWindows(roots.map { root -> AccessibilityWindowInfo.obtain().also { shadowOf(it).setRoot(root) } })
+
+    @Test
+    fun manyEventsAreReadOnce_andTheLastOneIsNotLost() {
+        setWindows(chromePage("wikipedia.org"))
+        contentChanged(chrome)
+        setWindows(chromePage("poki.com"))
+        repeat(10) { contentChanged(chrome) }
+        assertNull("still inside the pause", matched)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(UrlBarGamingWatcherService.READ_GAP_MS))
+        assertEquals("poki.com", matched)
+        // Another window is always read at once.
+        setWindows(chromePage("wikipedia.org"))
+        service.onAccessibilityEvent(
+            AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply { packageName = chrome; className = "x" }
+        )
+        assertNull(matched)
+    }
+
+    @Test
+    fun aBlockedPageIsOpenedAgainOnlyWhenItWasTheOneThatIsLocked() {
+        fun remember() = show(chromePage("poki.com/en/g/subway-surfers"))
+        remember()
+        assertNull("without the name filter the page is still there", BlockedPage.reopenIntent("webgame:poki.com", namesAreFiltered = false))
+        assertNull(BlockedPage.reopenIntent("com.example.game", namesAreFiltered = true))
+        assertNull(BlockedPage.reopenIntent("webgame:crazygames.com", namesAreFiltered = true))
+        val intent = BlockedPage.reopenIntent("webgame:poki.com", namesAreFiltered = true)!!
+        assertEquals("https://poki.com/en/g/subway-surfers" to chrome, intent.dataString to intent.`package`)
+        assertNull("only once", BlockedPage.reopenIntent("webgame:poki.com", namesAreFiltered = true))
+        remember()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(3))
+        assertNull(BlockedPage.reopenIntent("webgame:poki.com", namesAreFiltered = true))
     }
 
     private fun webPage(pkg: String, vararg content: AccessibilityNodeInfo) =

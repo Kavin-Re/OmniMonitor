@@ -84,8 +84,9 @@ internal object BrowserAddressReader {
             val hits = runCatching { root.findAccessibilityNodeInfosByViewId(fullId) }.getOrNull().orEmpty()
             try {
                 for (node in hits) {
-                    val reading = readFieldStatic(node)
-                    if (reading != null) return reading
+                    val reading = readField(node)
+                    // An empty field does not settle it: another field of this browser may hold the address.
+                    if (reading != null && reading != AddressReading.Empty) return reading
                 }
             } finally {
                 @Suppress("DEPRECATION")
@@ -97,11 +98,14 @@ internal object BrowserAddressReader {
         return search.field ?: (search.similar ?: search.loose)?.let(AddressReading::Shown) ?: AddressReading.Hidden
     }
 
-    private fun readFieldStatic(node: AccessibilityNodeInfo): AddressReading? {
+    private fun addressOn(node: AccessibilityNodeInfo): String? =
+        WebAddress.leadingAddress(node.text) ?: WebAddress.leadingAddress(node.contentDescription)
+
+    /** Null when the field is only a frame around the one that has the text. */
+    private fun readField(node: AccessibilityNodeInfo): AddressReading? {
         if (node.isFocused) return AddressReading.Editing
         if (node.isShowingHintText) return AddressReading.Empty
-        val addr = WebAddress.leadingAddress(node.text) ?: WebAddress.leadingAddress(node.contentDescription)
-        if (addr != null) return AddressReading.Shown(addr)
+        addressOn(node)?.let { return AddressReading.Shown(it) }
         val other = node.text?.takeIf { it.isNotBlank() } ?: return null
         return AddressReading.Shown(other.toString())
     }
@@ -112,8 +116,11 @@ internal object BrowserAddressReader {
         var loose: String? = null
         private var visited = 0
 
+        private val isDone: Boolean
+            get() = this.field is AddressReading.Shown || this.field == AddressReading.Editing
+
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
-            if (depth > MAX_DEPTH || visited++ >= MAX_NODES || field is AddressReading.Shown || field == AddressReading.Editing) return
+            if (depth > MAX_DEPTH || visited++ >= MAX_NODES || isDone) return
             if (node.className?.contains("WebView") == true) return
             val id = node.viewIdResourceName.orEmpty().substringAfterLast('/')
             // The Google app keeps the last search in its box. "chess.com" there is a question, not an open page.
@@ -134,23 +141,12 @@ internal object BrowserAddressReader {
             // Lists hold bookmarks and suggestions, never the address bar.
             if (node.isScrollable && node.className?.let { "RecyclerView" in it || "ListView" in it } == true) return
             for (i in 0 until node.childCount) {
+                if (isDone) return
                 val child = node.getChild(i) ?: continue
                 visit(child, depth + 1)
                 @Suppress("DEPRECATION")
                 child.recycle()
             }
-        }
-
-        private fun addressOn(node: AccessibilityNodeInfo): String? =
-            WebAddress.leadingAddress(node.text) ?: WebAddress.leadingAddress(node.contentDescription)
-
-        /** Null when the field is only a frame around the one that has the text. */
-        private fun readField(node: AccessibilityNodeInfo): AddressReading? {
-            if (node.isFocused) return AddressReading.Editing
-            if (node.isShowingHintText) return AddressReading.Empty
-            addressOn(node)?.let { return AddressReading.Shown(it) }
-            val other = node.text?.takeIf { it.isNotBlank() } ?: return null
-            return AddressReading.Shown(other.toString())
         }
     }
 }

@@ -91,6 +91,7 @@ class GuardMainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        intent = withoutForeignExtras(intent)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         startGuardService()
@@ -200,9 +201,10 @@ class GuardMainActivity : ComponentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIncomingIntent(intent)
+        val safe = withoutForeignExtras(intent)
+        super.onNewIntent(safe)
+        setIntent(safe)
+        handleIncomingIntent(safe)
     }
 
     override fun onResume() {
@@ -254,11 +256,13 @@ class GuardMainActivity : ComponentActivity() {
             val db = AppDatabase.getInstance(applicationContext)
             kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                 val nowUtc = TrustedTimeClock.now().trustedUtcMs
-                val outcome = QrPairingAndCommandHandler.handleScannedPayload(
-                    applicationContext, db.lockDao(), token, nowUtc,
-                    // Any web page or app can open this link, so it never counts as the owner.
-                    ownerAuthorized = false
-                )
+                val outcome = runCatching {
+                    QrPairingAndCommandHandler.handleScannedPayload(
+                        applicationContext, db.lockDao(), token, nowUtc,
+                        // Any web page or app can open this link, so it never counts as the owner.
+                        ownerAuthorized = false
+                    )
+                }.getOrElse { QrFamilyOutcome.Rejected("This link could not be read.") }
                 deepLinkStatus = when (outcome) {
                     is QrFamilyOutcome.Paired -> outcome.message
                     is QrFamilyOutcome.CommandApplied -> outcome.message
@@ -271,6 +275,20 @@ class GuardMainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_NAVIGATE_TO = "navigate_to"
+
+        /**
+         * Every app may open this screen. Reading any extra unpacks all of them, and one of a class that does not exist
+         * here would crash the process that also holds the guard. So only what this screen knows is kept.
+         */
+        internal fun withoutForeignExtras(intent: Intent?): Intent {
+            val target = runCatching { intent?.getStringExtra(EXTRA_NAVIGATE_TO) }.getOrNull()
+            return Intent(intent?.action).setData(intent?.data).setFlags(intent?.flags ?: 0).apply {
+                intent?.component?.let(::setComponent)
+                intent?.categories?.forEach(::addCategory)
+                target?.let { putExtra(EXTRA_NAVIGATE_TO, it) }
+            }
+        }
+
         const val ROUTE_USAGE = "usage"
 
         /** Opens "How Time Was Spent". */

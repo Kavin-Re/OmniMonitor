@@ -17,6 +17,8 @@ import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
 import com.omnimonitor.app.feature.lockout.GrantsLedger
 import com.omnimonitor.app.feature.lockout.GuardStatus
+import com.omnimonitor.app.feature.lockout.UsageAccumulator
+import com.omnimonitor.app.feature.lockout.headline
 import com.omnimonitor.app.feature.lockout.GuardStatusResolver
 import com.omnimonitor.app.feature.lockout.TrustedTimeClock
 import com.omnimonitor.app.feature.lockout.UsageSessionAggregator
@@ -73,22 +75,10 @@ class GuardWidgetProvider : AppWidgetProvider() {
             val allowance = GrantsLedger.allowance(context, rule, nowUtc)
             val budgetMs = allowance.effectiveBudgetMs
             val leftMs = allowance.remainingMs(usedMs)
+            UsageAccumulator.flush(dao)
             val top = UsageSessionAggregator.today(dao, rule, nowUtc).appSummaries.take(2)
             fun time(ms: Long) = if (ms <= 0L) "0m" else formatUsageDuration(ms)
-            fun clock(utc: Long) = GuardStatusResolver.formatUntilClock(utc)
-            val headline = when (status) {
-                GuardStatus.Paused -> "Limit is paused"
-                is GuardStatus.ParentMode -> "Parent Mode on"
-                is GuardStatus.LockedByParent -> "Paused by a parent"
-                is GuardStatus.StudySprint -> "Study sprint until ${clock(status.untilUtc)}"
-                is GuardStatus.Pass -> "Pass active until ${clock(status.untilUtc)}"
-                is GuardStatus.NightQuiet -> "Night Quiet until ${clock(status.untilUtc)}"
-                is GuardStatus.Study -> "Study time until ${clock(status.untilUtc)}"
-                is GuardStatus.Break -> "Break until ${clock(status.untilUtc)}"
-                is GuardStatus.SaveGrace -> "${time(status.leftMs)} left to save"
-                is GuardStatus.Exhausted -> "No time left today"
-                is GuardStatus.Available -> "${time(status.leftMs)} left"
-            }
+            val headline = status.headline()
             val detail = when (status) {
                 is GuardStatus.NightQuiet,
                 is GuardStatus.Study,

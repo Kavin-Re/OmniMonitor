@@ -21,7 +21,9 @@ data class LockRuleEntity(
     val rolloverEnabled: Boolean,
     val enabled: Boolean,
     val strictMode: Boolean,
-    val updatedAtUtc: Long
+    val updatedAtUtc: Long,
+    /** The days follow [com.omnimonitor.app.feature.lockout.WeekendPool], and [dailyBudgetMs] waits until it is off. */
+    val weekendOnly: Boolean = false
 )
 
 @Entity(

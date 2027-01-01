@@ -42,6 +42,8 @@ object GrantsLedger {
     private const val DAY_MS = 86_400_000L
 
     private const val LEGACY_PREFS = "omnimonitor_parent_child"
+    /** Looking through these preferences on every tick would copy all of them. */
+    private const val KEY_LEGACY_IMPORTED = "legacy_grants_imported"
     private val importLock = Mutex()
 
     private fun grants(context: Context) = AppDatabase.getInstance(context).grantDao()
@@ -56,7 +58,7 @@ object GrantsLedger {
         val today = live.filter { it.cycleKey == cycleKey }
         return RuleAllowance(
             cycleKey = cycleKey,
-            baseBudgetMs = rule.dailyBudgetMs,
+            baseBudgetMs = WeekendPool.plannedBudgetMs(rule, cycleKey),
             holidayGraceMinutes = live.filter { it.type == TYPE_HOLIDAY_GRACE }
                 .maxOfOrNull { it.minutes }?.coerceIn(0, MAX_HOLIDAY_MINUTES) ?: 0,
             adjustmentMinutes = today.filter { it.type == TYPE_EARNED || it.type == TYPE_BORROW || it.type == TYPE_REPAY }
@@ -118,6 +120,8 @@ object GrantsLedger {
         val tomorrowStart = LockPolicyEngine.nextResetUtcMs(nowUtc, rule.zoneId, rule.resetHour)
         val tomorrow = LockPolicyEngine.computeCycleKey(tomorrowStart, rule.zoneId, rule.resetHour)
         val tomorrowEnd = LockPolicyEngine.nextResetUtcMs(tomorrowStart, rule.zoneId, rule.resetHour)
+        // A day without play lends nothing, and nobody can borrow their way into one.
+        if (WeekendPool.plannedBudgetMs(rule, today) <= 0L || WeekendPool.plannedBudgetMs(rule, tomorrow) <= 0L) return false
         return grants(context).insertPairOnce(
             cycleGrant(rule, TYPE_BORROW, safeMin, today, nowUtc, tomorrowStart),
             cycleGrant(rule, TYPE_REPAY, -safeMin, tomorrow, nowUtc, tomorrowEnd)
@@ -134,9 +138,13 @@ object GrantsLedger {
     private suspend fun importLegacyPrefs(context: Context, rule: LockRuleEntity, nowUtc: Long) {
         if (rule.ruleId != GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID) return
         val prefs = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_LEGACY_IMPORTED, false)) return
         fun hasLegacy() = prefs.contains("holiday_grace_min") || prefs.contains("borrowed_from_cycle") ||
             prefs.all.keys.any { it.startsWith("adj_min_") }
-        if (!hasLegacy()) return
+        if (!hasLegacy()) {
+            prefs.edit().putBoolean(KEY_LEGACY_IMPORTED, true).apply()
+            return
+        }
         importLock.withLock {
             if (!hasLegacy()) return
             val dao = grants(context)
@@ -146,7 +154,7 @@ object GrantsLedger {
             val todayEnd = LockPolicyEngine.nextResetUtcMs(nowUtc, rule.zoneId, rule.resetHour)
             val tomorrow = LockPolicyEngine.computeCycleKey(todayEnd, rule.zoneId, rule.resetHour)
             val tomorrowEnd = LockPolicyEngine.nextResetUtcMs(todayEnd, rule.zoneId, rule.resetHour)
-            val edit = prefs.edit().remove("holiday_grace_min").remove("borrowed_from_cycle")
+            val edit = prefs.edit().putBoolean(KEY_LEGACY_IMPORTED, true).remove("holiday_grace_min").remove("borrowed_from_cycle")
             for ((key, value) in prefs.all) {
                 if (!key.startsWith("adj_min_")) continue
                 edit.remove(key)

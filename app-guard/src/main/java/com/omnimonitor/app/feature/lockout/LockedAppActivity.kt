@@ -292,7 +292,7 @@ class LockedAppActivity : ComponentActivity() {
                                 GameLockoutCoordinator.currentlyLockedPackages = emptySet()
                                 GameLockoutCoordinator.tickEnforcement(applicationContext)
                             }
-                            finish()
+                            finishUnlocked()
                             break
                         }
                     }
@@ -513,7 +513,7 @@ class LockedAppActivity : ComponentActivity() {
                                                 }
                                                 checking = false
                                                 totpCode = ""
-                                                if (outcome.authorized) finish() else feedback = outcome.message
+                                                if (outcome.authorized) finishUnlocked() else feedback = outcome.message
                                             }
                                         },
                                         modifier = Modifier.weight(1f)
@@ -540,7 +540,7 @@ class LockedAppActivity : ComponentActivity() {
                                                 totpCode = ""
                                                 if (outcome.authorized) {
                                                     confirmParentMode(applicationContext)
-                                                    finish()
+                                                    finishUnlocked()
                                                 } else {
                                                     feedback = outcome.message
                                                 }
@@ -570,7 +570,7 @@ class LockedAppActivity : ComponentActivity() {
                                                             GrantsLedger.startPass(applicationContext, pass)
                                                             GameLockoutCoordinator.releaseAllLocks(applicationContext)
                                                         }
-                                                        finish()
+                                                        finishUnlocked()
                                                     }
                                                 },
                                                 onError = { err -> feedback = err }
@@ -661,7 +661,7 @@ class LockedAppActivity : ComponentActivity() {
                                         GameLockoutCoordinator.currentlyLockedPackages = emptySet()
                                         GameLockoutCoordinator.tickEnforcement(applicationContext)
                                     }
-                                    finish()
+                                    finishUnlocked()
                                 } else if (outcome is QrFamilyOutcome.Rejected) {
                                     feedback = outcome.reason
                                 }
@@ -672,6 +672,13 @@ class LockedAppActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun finishUnlocked() {
+        val filter = com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.state.value
+        BlockedPage.reopenIntent(pkgNameState, namesAreFiltered = filter.isActive && filter.dnsSinkholeMode)
+            ?.let { runCatching { startActivity(it) } }
+        finish()
     }
 
     /** Closing this screen is enough when the app is still below it. Android may have closed it, though. */

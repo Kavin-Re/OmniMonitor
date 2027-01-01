@@ -67,6 +67,7 @@ class GuardMonitorService : Service() {
                     OwnerWindow.close()
                     // Also while a file picker is open, which otherwise keeps the owner's session.
                     OwnerSession.clear()
+                    serviceScope.launch { runCatching { GameLockoutCoordinator.saveUsage(applicationContext) } }
                 }
                 // A screensaver covers the phone without turning the screen off.
                 Intent.ACTION_DREAMING_STARTED -> {
@@ -235,6 +236,9 @@ class GuardMonitorService : Service() {
         tickJob?.cancel()
         relayJob?.cancel()
         serviceScope.cancel()
+        // Not in the service's own scope, which has just ended.
+        val app = applicationContext
+        CoroutineScope(Dispatchers.IO).launch { runCatching { GameLockoutCoordinator.saveUsage(app) } }
         super.onDestroy()
     }
 

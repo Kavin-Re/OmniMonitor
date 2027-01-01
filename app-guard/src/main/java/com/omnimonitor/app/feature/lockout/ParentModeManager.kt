@@ -134,6 +134,7 @@ object ParentModeManager {
 
     @Synchronized
     fun endParentMode(context: Context? = null) {
+        val wasOn = startedAtElapsedMs != null || (context != null && prefs(context).contains(KEY_STARTED_ELAPSED))
         startedAtElapsedMs = null
         screenOffSinceElapsedMs = null
         idleOnHomeSinceElapsedMs = null
@@ -147,6 +148,7 @@ object ParentModeManager {
                     .commit()
             }
             cancelOngoingNotification(it)
+            if (!wasOn) return
             com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.notifyPolicyChanged()
             com.omniguard.app.GuardWidgetProvider.requestUpdate(it)
         }

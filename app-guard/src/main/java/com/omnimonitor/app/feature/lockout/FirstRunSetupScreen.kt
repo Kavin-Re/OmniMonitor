@@ -208,7 +208,7 @@ private suspend fun setUpSharedPhone(
     ParentCommandEngine.setLocalParentPin(context, pin)
     GameLockoutCoordinator.activateSharedDeviceDefaults(context, includeSpotify = includeSpotify, includeYoutube = includeYoutube)
     dao.getRule(GameLockoutCoordinator.DEFAULT_GAMES_POOL_ID)?.let { rule ->
-        dao.upsertRule(rule.copy(dailyBudgetMs = limitMins * 60_000L, updatedAtUtc = System.currentTimeMillis()))
+        dao.upsertRule(rule.copy(dailyBudgetMs = limitMins * 60_000L, weekendOnly = false, updatedAtUtc = System.currentTimeMillis()))
     }
     val report = if (hasRoot) RootShellExecutor.bootstrapSharedPhonePermissions(context) else null
     OwnerSession.open()

@@ -129,7 +129,7 @@ fun ChildMySpaceScreen(
         }
     }
 
-    val baseBudgetMin = (mainRule?.dailyBudgetMs ?: (60 * 60_000L)) / 60_000L
+    val baseBudgetMin = (mainRule?.let { WeekendPool.plannedBudgetMs(it, todayCycleKey) } ?: (60 * 60_000L)) / 60_000L
     val budgetMin = (baseBudgetMin + holidayGraceMin + borrowAdjMin).coerceAtLeast(0L)
     val usedMin = usedMs / 60_000L
     val leftMin = if (lockNow) 0L else ((budgetMin * 60_000L - usedMs) / 60_000L).coerceAtLeast(0L)

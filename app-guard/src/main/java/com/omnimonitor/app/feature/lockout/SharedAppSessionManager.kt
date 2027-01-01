@@ -200,7 +200,7 @@ object SharedAppSessionManager {
         context?.let {
             clearSessionKeys(it)
             cancelOngoingNotification(it)
-            com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.notifyPolicyChanged()
+            if (prevTarget != null) com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.notifyPolicyChanged()
         }
         return prevTarget
     }

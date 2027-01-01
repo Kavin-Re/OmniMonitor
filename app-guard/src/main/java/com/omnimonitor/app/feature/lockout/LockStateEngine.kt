@@ -44,9 +44,7 @@ object LockStateEngine {
             lastUpdatedUtc = 0L,
             saveGraceBudgetMs = input.saveGraceBudgetMs
         )
-        val graceLeft = SaveGrace.isLeft(usageStub, input.effectiveBudgetMs) &&
-            input.usedMs < input.effectiveBudgetMs + SessionEnforcementEngine.SAVE_GRACE_MS
-        return !graceLeft
+        return SaveGrace.leftMs(usageStub, input.usedMs, input.effectiveBudgetMs) <= 0L
     }
 
     /**

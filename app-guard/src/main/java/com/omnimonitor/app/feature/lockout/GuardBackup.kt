@@ -36,8 +36,10 @@ object GuardBackup {
         replaceWhileClosed = AppDatabase::replaceWhileClosed
     )
 
-    fun export(context: Context, output: OutputStream, passphrase: CharArray) =
+    fun export(context: Context, output: OutputStream, passphrase: CharArray) {
+        runBlocking { UsageAccumulator.flush(AppDatabase.getInstance(context).lockDao()) }
         of(context).export(output, passphrase, GuardSettings.toJson(context).toString().toByteArray())
+    }
 
     /** Reads a saved file again. Throws when it could not be restored. */
     fun verify(context: Context, input: InputStream, passphrase: CharArray) {
@@ -76,6 +78,7 @@ object GuardBackup {
                 }
             }
         }
+        UsageAccumulator.clear()
         val locked = OwnerAuth.isCredentialConfigured(context, AppDatabase.getInstance(context).lockDao())
         val notice = applySettings(context, settings, secretLost, needsPin = !locked)
         saveNotice(context, notice)

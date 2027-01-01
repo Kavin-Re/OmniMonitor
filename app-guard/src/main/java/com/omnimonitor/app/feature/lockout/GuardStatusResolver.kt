@@ -3,6 +3,7 @@ package com.omnimonitor.app.feature.lockout
 import android.content.Context
 import android.os.SystemClock
 import com.omnimonitor.app.core.database.AppDatabase
+import com.omnimonitor.app.core.database.entity.LockPoolUsageEntity
 import com.omnimonitor.app.core.database.entity.LockRuleEntity
 import com.omnimonitor.app.core.database.entity.LockTimerEntity
 import java.time.Instant
@@ -32,9 +33,29 @@ sealed interface GuardStatus {
     data class SaveGrace(val leftMs: Long) : GuardStatus {
         override val untilUtc: Long? = null
     }
-    data class Exhausted(override val untilUtc: Long?) : GuardStatus
+    /** [nonePlanned]: today has no play time at all, so nothing was used up. */
+    data class Exhausted(override val untilUtc: Long?, val nonePlanned: Boolean = false) : GuardStatus
     data class Available(val leftMs: Long) : GuardStatus {
         override val untilUtc: Long? = null
+    }
+}
+
+/** What the widget and the Overview say. */
+fun GuardStatus.headline(): String {
+    fun clock(utc: Long) = GuardStatusResolver.formatUntilClock(utc)
+    fun time(ms: Long) = formatUsageDuration(ms)
+    return when (this) {
+        GuardStatus.Paused -> "Limit is paused"
+        is GuardStatus.ParentMode -> "Parent Mode on"
+        is GuardStatus.LockedByParent -> "Paused by a parent"
+        is GuardStatus.StudySprint -> "Study sprint until ${clock(untilUtc)}"
+        is GuardStatus.Pass -> "Pass active until ${clock(untilUtc)}"
+        is GuardStatus.NightQuiet -> "Night Quiet until ${clock(untilUtc)}"
+        is GuardStatus.Study -> "Study time until ${clock(untilUtc)}"
+        is GuardStatus.Break -> "Break until ${clock(untilUtc)}"
+        is GuardStatus.SaveGrace -> "${time(leftMs)} left to save"
+        is GuardStatus.Exhausted -> if (nonePlanned) "No play time is planned" else "No time left today"
+        is GuardStatus.Available -> "${time(leftMs)} left"
     }
 }
 
@@ -47,7 +68,8 @@ object GuardStatusResolver {
         val dao = AppDatabase.getInstance(context).lockDao()
         val rule = GameLockoutCoordinator.ensureDefaultGamesPool(context)
         val allowance = GrantsLedger.allowance(context, rule, nowUtc)
-        val usedMs = dao.getPoolUsage(rule.ruleId, allowance.cycleKey)?.usedMs ?: 0L
+        val usage = UsageAccumulator.current(dao, rule.ruleId, allowance.cycleKey)
+        val usedMs = usage?.usedMs ?: 0L
         val timers = dao.getActiveTimers().filter { it.ruleId == rule.ruleId }
         val isParentMode = ParentModeManager.isActive(context, nowElapsedMs)
         val parentModeUntil = ParentModeManager.expiresAtUtc(context, nowUtc, nowElapsedMs)
@@ -60,7 +82,8 @@ object GuardStatusResolver {
             schedules = schedules,
             isParentMode = isParentMode,
             parentModeUntilUtc = parentModeUntil,
-            nowUtc = nowUtc
+            nowUtc = nowUtc,
+            usage = usage
         )
         return Triple(status, rule, usedMs)
     }
@@ -73,7 +96,8 @@ object GuardStatusResolver {
         schedules: List<LockScheduleWindow>,
         isParentMode: Boolean,
         parentModeUntilUtc: Long?,
-        nowUtc: Long
+        nowUtc: Long,
+        usage: LockPoolUsageEntity? = null
     ): GuardStatus {
         if (!rule.enabled) return GuardStatus.Paused
         if (isParentMode) return GuardStatus.ParentMode(parentModeUntilUtc)
@@ -101,8 +125,12 @@ object GuardStatusResolver {
 
         val leftMs = allowance.remainingMs(usedMs)
         if (leftMs <= 0L) {
-            val reset = LockPolicyEngine.nextResetUtcMs(nowUtc, rule.zoneId, rule.resetHour)
-            return GuardStatus.Exhausted(reset.takeIf { rule.dailyBudgetMs > 0L })
+            val toSaveMs = if (usage == null) 0L else SaveGrace.leftMs(usage, usedMs, allowance.effectiveBudgetMs)
+            if (toSaveMs > 0L) return GuardStatus.SaveGrace(toSaveMs)
+            return GuardStatus.Exhausted(
+                WeekendPool.nextPlayUtcMs(rule, nowUtc, allowance.holidayGraceMinutes),
+                nonePlanned = allowance.effectiveBudgetMs <= 0L
+            )
         }
         return GuardStatus.Available(leftMs)
     }

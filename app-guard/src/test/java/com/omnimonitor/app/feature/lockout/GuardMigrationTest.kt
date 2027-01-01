@@ -27,8 +27,11 @@ class GuardMigrationTest {
 
     private fun JSONArray?.objects() = if (this == null) emptyList() else List(length()) { getJSONObject(it) }
 
-    private val oldTables = JSONObject(File("schemas/com.omnimonitor.app.core.database.AppDatabase/1.json").readText())
-        .getJSONObject("database").getJSONArray("entities").objects()
+    private fun tablesOf(version: Int) =
+        JSONObject(File("schemas/com.omnimonitor.app.core.database.AppDatabase/$version.json").readText())
+            .getJSONObject("database").getJSONArray("entities").objects()
+
+    private val oldTables = tablesOf(1)
 
     private fun JSONObject.columns() = getJSONArray("fields").objects()
 
@@ -41,10 +44,10 @@ class GuardMigrationTest {
         }
     }
 
-    private fun createVersion1() {
+    private fun create(version: Int) {
         val file = context.getDatabasePath(AppDatabase.DB_NAME).apply { parentFile!!.mkdirs() }
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
-            for (table in oldTables) {
+            for (table in tablesOf(version)) {
                 val name = table.getString("tableName")
                 fun run(sql: String) = db.execSQL(sql.replace("\${TABLE_NAME}", name))
                 run(table.getString("createSql"))
@@ -54,16 +57,35 @@ class GuardMigrationTest {
                     db.execSQL("INSERT INTO $name (${table.columns().joinToString(",") { it.getString("columnName") }}) VALUES ($sql)")
                 }
             }
-            db.version = 1
+            db.version = version
+        }
+    }
+
+    private val newest = File("schemas/com.omnimonitor.app.core.database.AppDatabase").list()!!.maxOf { it.removeSuffix(".json").toInt() }
+
+    /** Room compares every table with its entity when it opens the file, so a wrong step fails here. */
+    @Test
+    fun everyVersionOpens_andKeepsItsUsage() = runBlocking {
+        for (version in 1 until newest) {
+            create(version)
+            SQLiteDatabase.openDatabase(context.getDatabasePath(AppDatabase.DB_NAME).path, null, SQLiteDatabase.OPEN_READWRITE)
+                .use { it.execSQL("UPDATE lock_pool_usage SET saveGraceUsed = 1") }
+            val dao = AppDatabase.getInstance(context).lockDao()
+            val usage = dao.getPoolUsage("ruleId-1", "cycleKey-1", "packageName-1", 103)!!
+            val rule = dao.getRule("ruleId-1")!!
+            // Whoever had the two minutes to save at least had them for the time used then.
+            assertEquals("version $version", if (version < 3) usage.usedMs else 107L, usage.saveGraceBudgetMs)
+            if (version < 4) assertEquals(false, rule.weekendOnly)
+            AppDatabase.replaceWhileClosed { context.deleteDatabase(AppDatabase.DB_NAME) }
         }
     }
 
     @Test
     fun everyRowSurvives_andTheNewTablesWork() = runBlocking {
-        createVersion1()
+        create(version = 1)
         val db = AppDatabase.getInstance(context)
         val open = db.openHelper.writableDatabase
-        assertEquals(3, open.version)
+        assertEquals(newest, open.version)
         for (table in oldTables.filter { it.getString("tableName") != "mesh_outbox" }) {
             val name = table.getString("tableName")
             val columns = table.columns().joinToString(",") { it.getString("columnName") }

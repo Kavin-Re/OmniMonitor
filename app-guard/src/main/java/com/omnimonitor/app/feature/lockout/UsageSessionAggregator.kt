@@ -86,6 +86,7 @@ object UsageSessionAggregator {
         days: Int = HISTORY_DAYS,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): List<UsageDay> {
+        UsageAccumulator.flush(dao)
         val today = cycleDate(rule, nowUtcMs)
         val resetZone = runCatching { ZoneId.of(rule.zoneId) }.getOrElse { ZoneId.of("UTC") }
         fun startOf(date: LocalDate) =
@@ -96,8 +97,10 @@ object UsageSessionAggregator {
         }
     }
 
-    suspend fun today(dao: LockDao, rule: LockRuleEntity, nowUtcMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): UsageBreakdownReport =
-        aggregate(dao.getUsageByMinute(rule.ruleId, cycleDate(rule, nowUtcMs).toString()), zoneId)
+    suspend fun today(dao: LockDao, rule: LockRuleEntity, nowUtcMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): UsageBreakdownReport {
+        UsageAccumulator.flush(dao)
+        return aggregate(dao.getUsageByMinute(rule.ruleId, cycleDate(rule, nowUtcMs).toString()), zoneId)
+    }
 
     /** The day of a limit starts at its reset hour, not at midnight. */
     fun cycleDate(rule: LockRuleEntity, nowUtcMs: Long): LocalDate =

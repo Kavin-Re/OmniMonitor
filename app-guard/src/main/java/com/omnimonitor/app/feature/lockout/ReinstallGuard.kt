@@ -94,9 +94,12 @@ object ReinstallGuard {
             if (hasPass) continue
             val hasCooldown = ruleTimers.any { it.timerType == "COOLDOWN" }
             val cycleKey = cycleKeyProvider(rule.ruleId)
-            val usage = dao.getPoolUsage(rule.ruleId, cycleKey)
+            val usage = UsageAccumulator.current(dao, rule.ruleId, cycleKey)
             val effectiveBudgetMs = (rule.dailyBudgetMs + (extraBudgetByRuleMs[rule.ruleId] ?: 0L)).coerceAtLeast(0L)
-            if (scheduledLocked || hasCooldown || (usage?.usedMs ?: 0L) >= effectiveBudgetMs) {
+            if (scheduledLocked || hasCooldown ||
+                // An update during the two minutes to save must not take them away.
+                ((usage?.usedMs ?: 0L) >= effectiveBudgetMs && SaveGrace.leftMs(usage, usage?.usedMs ?: 0L, effectiveBudgetMs) <= 0L)
+            ) {
                 matchingRuleIds += rule.ruleId
             }
         }

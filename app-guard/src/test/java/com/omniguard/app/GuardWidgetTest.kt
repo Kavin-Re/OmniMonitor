@@ -95,7 +95,7 @@ class GuardWidgetTest {
         assertEquals("45m of 1h 30m used", half.used)
         dao.upsertRule(rule.copy(enabled = true, dailyBudgetMs = 0L))
         val none = GuardWidgetProvider.load(context)
-        assertEquals("No time left today" to 100, none.status to none.percent)
+        assertEquals("No play time is planned" to 100, none.status to none.percent)
     }
 
     @Test

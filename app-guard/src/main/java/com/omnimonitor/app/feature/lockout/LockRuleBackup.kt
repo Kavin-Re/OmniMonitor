@@ -20,7 +20,8 @@ object LockRuleBackup {
                 r.rolloverEnabled,
                 r.enabled,
                 r.strictMode,
-                r.updatedAtUtc
+                r.updatedAtUtc,
+                r.weekendOnly
             ).joinToString("|")
         }
     }
@@ -31,7 +32,8 @@ object LockRuleBackup {
             .filter { it.isNotEmpty() }
             .map { line ->
                 val p = line.split("|")
-                require(p.size == 13) { "Invalid rule backup line" }
+                // The weekend plan was added later, so older backups have one field less.
+                require(p.size == 13 || p.size == 14) { "Invalid rule backup line" }
                 val ruleId = p[0]
                 require(RULE_ID_REGEX.matches(ruleId)) { "Invalid ruleId" }
                 val dailyBudgetMs = p[3].toLong().also { require(it in 0L..86_400_000L) { "Invalid dailyBudgetMs" } }
@@ -53,7 +55,8 @@ object LockRuleBackup {
                     rolloverEnabled = p[9].toBooleanStrict(),
                     enabled = p[10].toBooleanStrict(),
                     strictMode = p[11].toBooleanStrict(),
-                    updatedAtUtc = p[12].toLong()
+                    updatedAtUtc = p[12].toLong(),
+                    weekendOnly = p.getOrNull(13)?.toBooleanStrict() ?: false
                 )
             }
     }

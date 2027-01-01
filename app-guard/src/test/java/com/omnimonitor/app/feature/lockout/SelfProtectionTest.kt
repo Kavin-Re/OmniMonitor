@@ -152,6 +152,24 @@ class SelfProtectionTest {
     }
 
     @Test
+    fun usbDebugging_isBlockedOnlyWhenTheOwnerChoosesIt() {
+        assertFalse("not without Device Owner", DeviceOwnerEnforcer.setDebuggingBlocked(context, true))
+        makeDeviceOwner()
+        fun blocked() = restrictions().getBoolean(UserManager.DISALLOW_DEBUGGING_FEATURES)
+        DeviceOwnerEnforcer.applyChildHardening(context)
+        assertFalse(blocked())
+        assertTrue(DeviceOwnerEnforcer.setDebuggingBlocked(context, true))
+        DeviceOwnerEnforcer.applyChildHardening(context)
+        assertTrue("it stays after the protection is applied again", blocked())
+        assertFalse("the factory reset stays possible", restrictions().getBoolean(UserManager.DISALLOW_FACTORY_RESET))
+        DeviceOwnerEnforcer.setDebuggingBlocked(context, false)
+        assertFalse(blocked())
+        DeviceOwnerEnforcer.setDebuggingBlocked(context, true)
+        DeviceOwnerEnforcer.releaseChildHardening(context)
+        assertFalse("everything is lifted when protection ends", blocked() || DeviceOwnerEnforcer.isDebuggingBlocked(context))
+    }
+
+    @Test
     fun fullLockdown_needsAWayBack_andGoingBackLiftsIt() {
         makeDeviceOwner()
         val full = DeviceOwnerTier.FULL_KIOSK_CHILD
