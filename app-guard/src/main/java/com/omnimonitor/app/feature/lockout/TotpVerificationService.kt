@@ -73,6 +73,9 @@ object TotpVerificationService {
         }
         // Nothing matched: count one wrong PIN.
         val counted = ParentCommandEngine.verifyLocalParentPinWithGuard(context, trimmed, nowUtcMs, elapsedRealtimeMs)
+        if (!counted.authorized) {
+            ParentAuditTracker.recordPinFailure(dao, nowUtcMs, "Wrong PIN or code entered")
+        }
         return TotpChallengeOutcome(authorized = false, message = counted.message)
     }
 

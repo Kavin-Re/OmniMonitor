@@ -80,6 +80,8 @@ class LockedAppActivity : ComponentActivity() {
     private var isLaunchPromptState by mutableStateOf(false)
     private var isParentEntryState by mutableStateOf(false)
     private var isSharedChooserState by mutableStateOf(false)
+    private var isIdleCheckState by mutableStateOf(false)
+    private var isCallPauseState by mutableStateOf(false)
     private var sharedRemainingMinState by mutableIntStateOf(0)
     private var launchBudgetMinState by mutableIntStateOf(90)
     private var sharedZeroBudgetState by mutableStateOf(false)
@@ -93,6 +95,8 @@ class LockedAppActivity : ComponentActivity() {
         isLaunchPromptState = intent?.getBooleanExtra(EXTRA_LAUNCH_PROMPT, false) ?: false
         isParentEntryState = intent?.getBooleanExtra(EXTRA_PARENT_ENTRY, false) ?: false
         isSharedChooserState = intent?.getBooleanExtra(EXTRA_SHARED_CHOOSER, false) ?: false
+        isIdleCheckState = intent?.getBooleanExtra(EXTRA_IDLE_CHECK, false) ?: false
+        isCallPauseState = intent?.getBooleanExtra(EXTRA_CALL_PAUSE, false) ?: false
         sharedRemainingMinState = intent?.getIntExtra(EXTRA_REMAINING_MINUTES, 0) ?: 0
         launchBudgetMinState = intent?.getIntExtra(EXTRA_BUDGET_MINUTES, 90) ?: 90
         sharedZeroBudgetState = intent?.getBooleanExtra(EXTRA_SHARED_ZERO_BUDGET, false) ?: false
@@ -185,6 +189,29 @@ class LockedAppActivity : ComponentActivity() {
                 }
                 if (isParentEntryState) {
                     ParentEntryScreen(onDone = ::finish, onOpenApp = ::openConsole)
+                    return@OmniMonitorTheme
+                }
+                if (isCallPauseState) {
+                    CallPauseScreen(
+                        onCallFinished = ::finish,
+                        onGoHome = ::goHome
+                    )
+                    return@OmniMonitorTheme
+                }
+                if (isIdleCheckState) {
+                    IdleCheckScreen(
+                        onStillPlaying = {
+                            IdlePauseDetector.snoozeAfterActiveConfirm()
+                            finish()
+                        },
+                        onConfirmedIdle = {
+                            IdlePauseDetector.markConfirmedIdle()
+                        },
+                        onResume = {
+                            IdlePauseDetector.clearConfirmedIdle()
+                            finish()
+                        }
+                    )
                     return@OmniMonitorTheme
                 }
                 val scope = rememberCoroutineScope()
@@ -567,6 +594,18 @@ class LockedAppActivity : ComponentActivity() {
             putExtra(EXTRA_PARENT_ENTRY, true)
         }
 
+        fun idleCheckIntent(context: Context, packageName: String): Intent = Intent(context, LockedAppActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_IDLE_CHECK, true)
+            putExtra(EXTRA_PACKAGE_NAME, packageName)
+        }
+
+        fun callPauseIntent(context: Context, packageName: String): Intent = Intent(context, LockedAppActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_CALL_PAUSE, true)
+            putExtra(EXTRA_PACKAGE_NAME, packageName)
+        }
+
         private fun guardSurface(intent: Intent?): GuardSurface? =
             intent?.getStringExtra(EXTRA_GUARD_SURFACE)?.let { name -> GuardSurface.entries.firstOrNull { it.name == name } }
 
@@ -583,6 +622,117 @@ class LockedAppActivity : ComponentActivity() {
         const val EXTRA_REMAINING_MINUTES = "extra_remaining_minutes"
         const val EXTRA_BUDGET_MINUTES = "extra_budget_minutes"
         const val EXTRA_SHARED_ZERO_BUDGET = "extra_shared_zero_budget"
+        const val EXTRA_IDLE_CHECK = "extra_idle_check"
+        const val EXTRA_CALL_PAUSE = "extra_call_pause"
+    }
+}
+
+@Composable
+private fun CallPauseScreen(
+    onCallFinished: () -> Unit,
+    onGoHome: () -> Unit
+) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(400L)
+            if (!GameLockoutCoordinator.isCallRinging(context)) {
+                onCallFinished()
+                break
+            }
+        }
+    }
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                "Incoming Call — Game Paused",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                "Answer or decline the call to continue. Your game timer is paused.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            OutlinedButton(onClick = onGoHome) {
+                Text("Go to Home Screen")
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdleCheckScreen(
+    onStillPlaying: () -> Unit,
+    onConfirmedIdle: () -> Unit,
+    onResume: () -> Unit
+) {
+    var secondsLeft by remember { mutableIntStateOf(10) }
+    var paused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(paused) {
+        if (!paused) {
+            while (secondsLeft > 0) {
+                delay(1_000L)
+                secondsLeft--
+            }
+            paused = true
+            onConfirmedIdle()
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (!paused) {
+                Text(
+                    "Still playing?",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    "No touch or movement was detected for 2 minutes. Pausing your game timer in ${secondsLeft}s.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(onClick = onStillPlaying, modifier = Modifier.fillMaxWidth()) {
+                    Text("Yes, I'm still playing")
+                }
+            } else {
+                Text(
+                    "Game Paused — Left Untouched",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    "Your daily timer is paused so no minutes are wasted while you're away.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(onClick = onResume, modifier = Modifier.fillMaxWidth()) {
+                    Text("Resume Game")
+                }
+            }
+        }
     }
 }
 

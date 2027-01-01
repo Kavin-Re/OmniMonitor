@@ -337,6 +337,19 @@ object GameLockoutCoordinator {
         return ProtectedPackageGuard.shouldYieldForCall(callState, audioMode, foregroundPkg, dialer)
     }
 
+    fun isCallRinging(context: Context): Boolean {
+        val callState = runCatching {
+            val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+            @Suppress("DEPRECATION")
+            tm?.callState ?: android.telephony.TelephonyManager.CALL_STATE_IDLE
+        }.getOrDefault(android.telephony.TelephonyManager.CALL_STATE_IDLE)
+        val audioMode = runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.mode ?: android.media.AudioManager.MODE_NORMAL
+        }.getOrDefault(android.media.AudioManager.MODE_NORMAL)
+        return ProtectedPackageGuard.isCallRinging(callState, audioMode)
+    }
+
     fun getHumanAppLabel(context: Context?, packageName: String): String {
         val canonical = SharedAppSessionManager.canonicalTargetKey(packageName)
         if (canonical == SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY) return "YouTube (Browser)"
@@ -717,6 +730,7 @@ object GameLockoutCoordinator {
                 visiblePackages = onScreen
             )
         ) {
+            ParentAuditTracker.recordParentModeForegroundApp(context, foregroundPkg)
             cancelTimeCue(context)
             _liveBanner.value = null
             limitedAppVisible = false
@@ -728,6 +742,10 @@ object GameLockoutCoordinator {
             publishAndReconcile(context, dao, DesiredLockState())
             return
         }
+        ParentAuditTracker.onParentModeEnded(context, dao, nowUtc)
+        val callActive = isCallActive(context, foregroundPkg)
+        val callRinging = isCallRinging(context)
+        val hasLiveAccessibility = UrlBarGamingWatcher.isWorking(context)
         SharedAppSessionManager.onForegroundChanged(
             context = context,
             visiblePackages = visiblePackages,
@@ -961,7 +979,7 @@ object GameLockoutCoordinator {
             if (!isScheduledLock && visibleIdleCandidate != null && activeNonExcludedLimitedPkg == null) {
                 activeNonExcludedLimitedPkg = visibleIdleCandidate
             }
-            val phoneLeftIdle = isInteractive && !isKeyguardLocked &&
+            val phoneLeftIdle = isInteractive && !isKeyguardLocked && !callActive &&
                 visibleIdleCandidate != null &&
                 IdlePauseDetector.isPhoneLeftIdle(context, nowElapsed, visibleIdleCandidate)
             if (phoneLeftIdle) {
@@ -997,7 +1015,8 @@ object GameLockoutCoordinator {
                     gapSinceLastActiveMs = runtime.gapMs(nowElapsed),
                     cooldownActive = cooldownActive,
                     deltaMs = deltaMs,
-                    phoneLeftIdle = phoneLeftIdle
+                    phoneLeftIdle = phoneLeftIdle,
+                    callActive = callActive
                 )
             )
 
@@ -1141,11 +1160,34 @@ object GameLockoutCoordinator {
         limitedAppVisible = sawLimitedApp
         IdlePauseDetector.setForegroundGame(
             context = context,
-            activePackage = if (isInteractive && !isKeyguardLocked) activeNonExcludedLimitedPkg else null,
+            activePackage = if (isInteractive && !isKeyguardLocked && !callActive) activeNonExcludedLimitedPkg else null,
             nowElapsedMs = nowElapsed
         )
         if (!anyIdlePausedThisTick) {
             lastIdleLoggedPackage = null
+        }
+        val defaultDialer = runCatching {
+            context.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
+        }.getOrNull()
+        val ringingOverGame = callRinging &&
+            isInteractive &&
+            !isKeyguardLocked &&
+            foregroundPkg != null &&
+            foregroundPkg != context.packageName &&
+            !ProtectedPackageGuard.isCallApp(foregroundPkg, defaultDialer) &&
+            policyInputs.any { foregroundPkg in it.members && foregroundPkg !in it.exemptMembers }
+        if (ringingOverGame && enforcedThisTick.isEmpty()) {
+            BlockerLauncher.launch(context, LockedAppActivity.callPauseIntent(context, foregroundPkg!!))
+        } else if (!callActive &&
+            !callRinging &&
+            isInteractive &&
+            !isKeyguardLocked &&
+            enforcedThisTick.isEmpty() &&
+            activeNonExcludedLimitedPkg != null &&
+            !IdlePauseDetector.isPhoneLeftIdle(context, nowElapsed, activeNonExcludedLimitedPkg) &&
+            IdlePauseDetector.isIdlePromptDue(context, nowElapsed, activeNonExcludedLimitedPkg, hasLiveAccessibility)
+        ) {
+            BlockerLauncher.launch(context, LockedAppActivity.idleCheckIntent(context, activeNonExcludedLimitedPkg))
         }
         // Our own dialogs, the keyboard and a locked screen lie on top of a game without closing it.
         if (foregroundPkg != null && !SharedAppSessionManager.isTransientSystemOrIme(foregroundPkg, context.packageName)) {

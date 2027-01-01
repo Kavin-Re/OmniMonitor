@@ -223,6 +223,13 @@ fun LockoutRoute(
     var zoneQuestion by remember { mutableStateOf(GuardZone.question(context)) }
     var zonePlanned by remember { mutableStateOf(GuardZone.planned(context)) }
     var showTechDiagnostics by remember { mutableStateOf(false) }
+    var suspiciousDismissedVersion by remember { mutableIntStateOf(0) }
+    val suspiciousAlert = remember(events, suspiciousDismissedVersion) {
+        ParentAuditTracker.latestSuspiciousAlert(context, events)
+    }
+    val auditRows = remember(events) {
+        ParentAuditTracker.auditRows(context, events)
+    }
 
     /** Some makers leave out a settings page. The main page always exists. */
     fun openSettings(intent: Intent) {
@@ -750,6 +757,21 @@ fun LockoutRoute(
                     }) { Text("Done") }
                 })
             }
+            suspiciousAlert?.let { alert ->
+                add(AttentionItem("Suspicious PIN activity") {
+                    Text(
+                        alert.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(onClick = {
+                        gate.require("Dismiss suspicious PIN alert") {
+                            ParentAuditTracker.dismissSuspiciousAlert(context, alert.timestampUtc)
+                            suspiciousDismissedVersion++
+                        }
+                    }) { Text("Dismiss") }
+                })
+            }
             if (!isChildLocked && needsBackupBeforeRelease(backup.lastExportUtc)) add(AttentionItem("No backup yet") {
                 Text(
                     "This is a test version. Android removes it with all settings before the final version can be installed.",
@@ -776,7 +798,9 @@ fun LockoutRoute(
         when (selectedTab) {
             // TAB 0: OVERVIEW
             0 -> {
-                if (recoveryCodesToSave.isNotEmpty()) item(key = "attention") { AttentionStrip(attention) }
+                if (recoveryCodesToSave.isNotEmpty() || suspiciousAlert != null) {
+                    item(key = "attention") { AttentionStrip(attention) }
+                }
                 item(key = "hero") {
                     TimeHero(today, forChild = false) {
                         liveBanner?.let {
@@ -784,6 +808,21 @@ fun LockoutRoute(
                                 "${GameLockoutCoordinator.getHumanAppLabel(context, it.packageName)} • ${liveStatusText(it.action)}",
                                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium
                             )
+                        }
+                        if (auditRows.isNotEmpty()) {
+                            androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Recent Parent & Extra Time Activity",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            auditRows.take(5).forEach { row ->
+                                Text(
+                                    "${row.timeLabel} · ${row.title}: ${row.detail}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (row.isAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         SwitchRow(
                             checked = mainRule?.enabled == true,
@@ -1012,17 +1051,6 @@ fun LockoutRoute(
                                 GameLockoutCoordinator.setMindfulPauseEnabled(context, on)
                             }
                         }) { SwitchLabel("10-second pause before a game", "A breath to decide whether to play") }
-                        SwitchRow(checked = idlePauseEnabled, onCheckedChange = { on ->
-                            gate.require("Change idle pause for untouched games") {
-                                idlePauseEnabled = on
-                                IdlePauseDetector.setEnabled(context, on)
-                            }
-                        }) {
-                            SwitchLabel(
-                                "Pause timer if a game is left untouched (2m)",
-                                "Pauses counting when the phone sits still with no touches (excludes YouTube, music, and browsers)"
-                            )
-                        }
                         SwitchRow(checked = wrapUpEnabled, onCheckedChange = { on ->
                             gate.require("Change the daily wrap-up") {
                                 wrapUpEnabled = on
@@ -1039,6 +1067,17 @@ fun LockoutRoute(
                         OutlinedButton(onClick = { pinWidget() }, modifier = Modifier.fillMaxWidth()) { Text("Add Home Screen Widget") }
                         widgetFeedback?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        SwitchRow(checked = idlePauseEnabled, onCheckedChange = { on ->
+                            gate.require("Change idle pause for untouched games") {
+                                idlePauseEnabled = on
+                                IdlePauseDetector.setEnabled(context, on)
+                            }
+                        }) {
+                            SwitchLabel(
+                                "Pause timer if a game is left untouched (2m)",
+                                "Shows a 10s check when still with no touches (excludes video and browsers)"
+                            )
                         }
                     }
                 }

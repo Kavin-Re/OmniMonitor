@@ -27,7 +27,8 @@ data class SessionTickInput(
     val gapSinceLastActiveMs: Long,
     val cooldownActive: Boolean,
     val deltaMs: Long,
-    val phoneLeftIdle: Boolean = false
+    val phoneLeftIdle: Boolean = false,
+    val callActive: Boolean = false
 )
 
 data class SessionTickResult(
@@ -82,7 +83,8 @@ object SessionEnforcementEngine {
         val pauseCounting = !input.isInteractive ||
             input.isKeyguardLocked ||
             visibleLocked == null ||
-            input.phoneLeftIdle
+            input.phoneLeftIdle ||
+            input.callActive
 
         val usedMs = input.poolUsage?.usedMs ?: 0L
         val effectiveUsed = if (pauseCounting) usedMs else usedMs + input.deltaMs.coerceAtLeast(0L)
@@ -101,6 +103,31 @@ object SessionEnforcementEngine {
         }
 
         if (pauseCounting) {
+            if (input.phoneLeftIdle && input.isInteractive && !input.isKeyguardLocked && !input.callActive) {
+                if (input.cooldownActive) {
+                    return SessionTickResult(
+                        action = EnforcementAction.LOCKED_SESSION_COOLDOWN,
+                        triggeringPackage = visibleLocked,
+                        pauseCounting = true,
+                        resetContinuousSession = false,
+                        startCooldown = false,
+                        remainingBudgetMs = remaining
+                    )
+                }
+                if (input.rule.dailyBudgetMs <= 0L ||
+                    (effectiveUsed >= input.rule.dailyBudgetMs &&
+                        SaveGrace.leftMs(input.poolUsage, effectiveUsed, input.rule.dailyBudgetMs) <= 0L)
+                ) {
+                    return SessionTickResult(
+                        action = EnforcementAction.LOCKED_BUDGET_EXHAUSTED,
+                        triggeringPackage = visibleLocked,
+                        pauseCounting = true,
+                        resetContinuousSession = false,
+                        startCooldown = false,
+                        remainingBudgetMs = 0L
+                    )
+                }
+            }
             return SessionTickResult(
                 action = EnforcementAction.NONE,
                 triggeringPackage = visibleLocked,

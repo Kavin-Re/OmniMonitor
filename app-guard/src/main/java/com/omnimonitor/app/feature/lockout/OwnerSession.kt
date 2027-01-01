@@ -191,7 +191,15 @@ object OwnerAuth {
         val outcome = TotpVerificationService.verifyWithPinOrTotp(context, dao, candidate, nowUtcMs, nowElapsedMs)
         if (outcome.authorized) {
             OwnerSession.open(nowElapsedMs)
-            recordEvent(dao, "OWNER_SESSION_OPENED", outcome.message, nowUtcMs, nowElapsedMs)
+            val method = ParentAuditTracker.normalizeMethod(outcome.message)
+            recordEvent(dao, "OWNER_SESSION_OPENED", "$method · ${outcome.message}", nowUtcMs, nowElapsedMs)
+            ParentAuditTracker.evaluateSuspiciousPinTriggers(
+                context = context,
+                dao = dao,
+                actionLabel = "Console unlocked",
+                unlockMethod = method,
+                nowUtcMs = nowUtcMs
+            )
         }
         return outcome
     }

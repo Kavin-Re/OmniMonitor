@@ -88,6 +88,12 @@ object ProtectedPackageGuard {
             callState == TelephonyManager.CALL_STATE_OFFHOOK
     }
 
+    fun isCallRinging(callState: Int, audioMode: Int): Boolean =
+        callState == TelephonyManager.CALL_STATE_RINGING || audioMode == AudioManager.MODE_RINGTONE
+
+    fun isCallApp(packageName: String?, defaultDialer: String? = null): Boolean =
+        packageName != null && (packageName in CALL_APP_PACKAGES || packageName == defaultDialer)
+
     /** Apps whose full-screen call must stay visible. */
     private val CALL_APP_PACKAGES = setOf(
         "com.google.android.dialer",

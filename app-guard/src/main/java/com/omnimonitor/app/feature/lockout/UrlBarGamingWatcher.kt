@@ -484,8 +484,14 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             heldOnEntry = null
             return
         }
-        IdlePauseDetector.recordUiInteraction()
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        val eventType = event.eventType
+        IdlePauseDetector.recordUiInteraction(pkg)
+        if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        ) {
+            return
+        }
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             tickGate.request()
             if (isAnotherApp(pkg, event.className)) {
                 OwnerWindow.onLeftForAnotherApp()

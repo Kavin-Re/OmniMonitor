@@ -28,73 +28,102 @@ class IdlePauseDetectorTest {
     }
 
     @Test
-    fun pausesAfterTwoMinutesWithoutMotionOrUiActivity() {
-        val game = "com.example.game"
-        IdlePauseDetector.setForegroundGame(context, game, nowElapsedMs = 1_000L)
-
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 60_000L, game))
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 120_999L, game))
-        assertTrue(IdlePauseDetector.isPhoneLeftIdle(context, 121_000L, game))
+    fun disabledByDefault() {
+        IdlePauseDetector.reset()
+        context.getSharedPreferences("omnimonitor_guard_idle_pause", Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        assertFalse(IdlePauseDetector.isEnabled(context))
     }
 
     @Test
-    fun motionResetsIdleTimer() {
+    fun promptsAfterTwoMinutesOnlyWhenLiveSignalsExist() {
+        val game = "com.example.game"
+        IdlePauseDetector.setForegroundGame(context, game, nowElapsedMs = 1_000L)
+
+        // Without live sensor reading, never prompts
+        assertFalse(IdlePauseDetector.isIdlePromptDue(context, 150_000L, game, hasLiveAccessibility = true))
+
+        // With live sensor reading but accessibility off, never prompts
+        IdlePauseDetector.recordMotion(0f, 0f, 9.8f, nowElapsedMs = 1_000L)
+        assertFalse(IdlePauseDetector.isIdlePromptDue(context, 150_000L, game, hasLiveAccessibility = false))
+
+        // With both live signals after 2 minutes, prompts for 10s "Still playing?"
+        assertFalse(IdlePauseDetector.isIdlePromptDue(context, 120_999L, game, hasLiveAccessibility = true))
+        assertTrue(IdlePauseDetector.isIdlePromptDue(context, 121_000L, game, hasLiveAccessibility = true))
+    }
+
+    @Test
+    fun stillPlayingSnoozesAndConfirmedIdlePauses() {
         val game = "com.example.game"
         IdlePauseDetector.setForegroundGame(context, game, nowElapsedMs = 1_000L)
         IdlePauseDetector.recordMotion(0f, 0f, 9.8f, nowElapsedMs = 1_000L)
 
-        // Small noise <= 0.35 m/s^2 does not reset idle timer
-        IdlePauseDetector.recordMotion(0.05f, 0.05f, 9.8f, nowElapsedMs = 100_000L)
-        assertTrue(IdlePauseDetector.isPhoneLeftIdle(context, 121_000L, game))
-
-        // Real movement > 0.35 m/s^2 resets motion timer, so phone is not idle
-        IdlePauseDetector.recordMotion(1.2f, 0.4f, 9.8f, nowElapsedMs = 115_000L)
+        assertTrue(IdlePauseDetector.isIdlePromptDue(context, 121_000L, game, hasLiveAccessibility = true))
+        IdlePauseDetector.snoozeAfterActiveConfirm(nowElapsedMs = 121_000L)
         assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 121_000L, game))
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 234_999L, game))
-        // Still needs UI activity too — if UI was at 1_000L and motion was at 115_000L,
-        // once 2m passes after motion, both are >= 2m idle.
-        assertTrue(IdlePauseDetector.isPhoneLeftIdle(context, 235_000L, game))
+        assertFalse(IdlePauseDetector.isIdlePromptDue(context, 500_000L, game, hasLiveAccessibility = true))
+
+        // Once snooze expires and 2m passes, prompt fires again; confirming idle pauses counting
+        assertTrue(
+            IdlePauseDetector.isIdlePromptDue(
+                context,
+                121_000L + IdlePauseDetector.SNOOZE_AFTER_ACTIVE_CONFIRM_MS + IdlePauseDetector.IDLE_THRESHOLD_MS,
+                game,
+                hasLiveAccessibility = true
+            )
+        )
+        IdlePauseDetector.markConfirmedIdle()
+        assertTrue(IdlePauseDetector.isPhoneLeftIdle(context, 1_200_000L, game))
     }
 
     @Test
-    fun uiInteractionResetsIdleTimer() {
+    fun slowTiltOverOneSecondResetsMotionTimer() {
         val game = "com.example.game"
         IdlePauseDetector.setForegroundGame(context, game, nowElapsedMs = 1_000L)
-        IdlePauseDetector.recordUiInteraction(nowElapsedMs = 100_000L)
+        IdlePauseDetector.recordMotion(0f, 0f, 9.8f, nowElapsedMs = 1_000L)
 
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 121_000L, game))
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 219_999L, game))
-        assertTrue(IdlePauseDetector.isPhoneLeftIdle(context, 220_000L, game))
+        // Small high-rate increments over 900ms accumulate > 0.35 against the 1s anchor
+        IdlePauseDetector.recordMotion(0.15f, 0f, 9.8f, nowElapsedMs = 1_300L)
+        IdlePauseDetector.recordMotion(0.30f, 0f, 9.8f, nowElapsedMs = 1_600L)
+        IdlePauseDetector.recordMotion(0.45f, 0f, 9.8f, nowElapsedMs = 1_900L)
+
+        assertFalse(IdlePauseDetector.isIdlePromptDue(context, 121_500L, game, hasLiveAccessibility = true))
+        assertTrue(IdlePauseDetector.isIdlePromptDue(context, 121_900L, game, hasLiveAccessibility = true))
     }
 
     @Test
-    fun excludesMediaAndBrowsersFromIdlePause() {
-        val youtube = "com.google.android.youtube"
-        val spotify = "com.spotify.music"
-        val chrome = "com.android.chrome"
-
-        assertTrue(IdlePauseDetector.isExcludedPackage(youtube))
-        assertTrue(IdlePauseDetector.isExcludedPackage(spotify))
-        assertTrue(IdlePauseDetector.isExcludedPackage(chrome))
-
-        IdlePauseDetector.setForegroundGame(context, youtube, nowElapsedMs = 1_000L)
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 500_000L, youtube))
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 500_000L, spotify))
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 500_000L, chrome))
-    }
-
-    @Test
-    fun toggleOffDisablesIdlePause() {
+    fun onlyForegroundGameUiEventsResetIdleTimer() {
         val game = "com.example.game"
         IdlePauseDetector.setForegroundGame(context, game, nowElapsedMs = 1_000L)
-        assertTrue(IdlePauseDetector.isPhoneLeftIdle(context, 121_000L, game))
+        IdlePauseDetector.recordMotion(0f, 0f, 9.8f, nowElapsedMs = 1_000L)
 
-        IdlePauseDetector.setEnabled(context, false)
-        assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 121_000L, game))
+        // Background/other app UI event does NOT reset game's idle timer
+        IdlePauseDetector.recordUiInteraction("com.other.app", nowElapsedMs = 100_000L)
+        assertTrue(IdlePauseDetector.isIdlePromptDue(context, 121_000L, game, hasLiveAccessibility = true))
+
+        // Active game's own UI event DOES reset it
+        IdlePauseDetector.recordUiInteraction(game, nowElapsedMs = 100_000L)
+        assertFalse(IdlePauseDetector.isIdlePromptDue(context, 121_000L, game, hasLiveAccessibility = true))
     }
 
     @Test
-    fun sessionEnforcementPausesCountingWhenPhoneLeftIdle() {
+    fun excludesMediaVideoAndWebGames() {
+        val excluded = listOf(
+            "com.google.android.youtube",
+            "com.spotify.music",
+            "com.android.chrome",
+            "org.schabi.newpipe",
+            "com.netflix.mediaclient",
+            "webgame:poki.com"
+        )
+        excluded.forEach { pkg ->
+            assertTrue("Expected excluded: $pkg", IdlePauseDetector.isExcludedPackage(pkg))
+            assertFalse(IdlePauseDetector.isPhoneLeftIdle(context, 500_000L, pkg))
+        }
+    }
+
+    @Test
+    fun sessionEnforcementEnforcesBreakAndZeroBudgetWhileIdleAndPausesOnCall() {
         val rule = LockRuleEntity(
             ruleId = "rule-1",
             name = "Games",
@@ -119,7 +148,9 @@ class IdlePauseDetectorTest {
             saveGraceUsed = false,
             lastUpdatedUtc = 1_000L
         )
-        val result = SessionEnforcementEngine.evaluateTick(
+
+        // Normal idle pause
+        val idleResult = SessionEnforcementEngine.evaluateTick(
             SessionTickInput(
                 rule = rule,
                 poolUsage = usage,
@@ -135,7 +166,67 @@ class IdlePauseDetectorTest {
                 phoneLeftIdle = true
             )
         )
-        assertTrue(result.pauseCounting)
-        assertEquals(EnforcementAction.NONE, result.action)
+        assertTrue(idleResult.pauseCounting)
+        assertEquals(EnforcementAction.NONE, idleResult.action)
+
+        // Break/cooldown still locks while idle
+        val breakIdle = SessionEnforcementEngine.evaluateTick(
+            SessionTickInput(
+                rule = rule,
+                poolUsage = usage,
+                visiblePackages = setOf("com.example.game"),
+                lockedMembers = setOf("com.example.game"),
+                isInteractive = true,
+                isKeyguardLocked = false,
+                interruptionFilter = 1,
+                continuousSessionMs = 120_000L,
+                gapSinceLastActiveMs = 0L,
+                cooldownActive = true,
+                deltaMs = 5_000L,
+                phoneLeftIdle = true
+            )
+        )
+        assertTrue(breakIdle.pauseCounting)
+        assertEquals(EnforcementAction.LOCKED_SESSION_COOLDOWN, breakIdle.action)
+
+        // 0m budget still locks while idle
+        val zeroBudgetIdle = SessionEnforcementEngine.evaluateTick(
+            SessionTickInput(
+                rule = rule.copy(dailyBudgetMs = 0L),
+                poolUsage = usage,
+                visiblePackages = setOf("com.example.game"),
+                lockedMembers = setOf("com.example.game"),
+                isInteractive = true,
+                isKeyguardLocked = false,
+                interruptionFilter = 1,
+                continuousSessionMs = 120_000L,
+                gapSinceLastActiveMs = 0L,
+                cooldownActive = false,
+                deltaMs = 5_000L,
+                phoneLeftIdle = true
+            )
+        )
+        assertTrue(zeroBudgetIdle.pauseCounting)
+        assertEquals(EnforcementAction.LOCKED_BUDGET_EXHAUSTED, zeroBudgetIdle.action)
+
+        // Active call pauses counting
+        val callPaused = SessionEnforcementEngine.evaluateTick(
+            SessionTickInput(
+                rule = rule,
+                poolUsage = usage,
+                visiblePackages = setOf("com.example.game"),
+                lockedMembers = setOf("com.example.game"),
+                isInteractive = true,
+                isKeyguardLocked = false,
+                interruptionFilter = 1,
+                continuousSessionMs = 120_000L,
+                gapSinceLastActiveMs = 0L,
+                cooldownActive = false,
+                deltaMs = 5_000L,
+                callActive = true
+            )
+        )
+        assertTrue(callPaused.pauseCounting)
+        assertEquals(EnforcementAction.NONE, callPaused.action)
     }
 }

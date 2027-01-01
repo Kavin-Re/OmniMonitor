@@ -90,8 +90,19 @@ object ParentModeManager {
 
     /** Call only after the code was right, or inside an owner session. */
     internal suspend fun startForOwner(context: Context, reason: String) {
+        val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
+        val method = ParentAuditTracker.normalizeMethod(reason)
         startParentMode(context)
-        OwnerAuth.recordEvent(AppDatabase.getInstance(context).lockDao(), "PARENT_MODE_STARTED", reason)
+        ParentAuditTracker.onParentModeStarted(method, nowUtc)
+        val dao = AppDatabase.getInstance(context).lockDao()
+        OwnerAuth.recordEvent(dao, "PARENT_MODE_STARTED", "$method · $reason", nowUtc)
+        ParentAuditTracker.evaluateSuspiciousPinTriggers(
+            context = context,
+            dao = dao,
+            actionLabel = "Parent Mode started",
+            unlockMethod = method,
+            nowUtcMs = nowUtc
+        )
         GameLockoutCoordinator.releaseAllLocks(context)
         GameLockoutCoordinator.tickEnforcement(context)
     }
@@ -99,6 +110,8 @@ object ParentModeManager {
     /** The parent hands the phone back: everything a code opened ends, also a session from before Parent Mode. */
     suspend fun endNow(context: Context) {
         endParentMode(context)
+        val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
+        ParentAuditTracker.onParentModeEnded(context, AppDatabase.getInstance(context).lockDao(), nowUtc)
         SharedAppSessionManager.endAdultSession(context)
         GameLockoutCoordinator.tickEnforcement(context)
     }

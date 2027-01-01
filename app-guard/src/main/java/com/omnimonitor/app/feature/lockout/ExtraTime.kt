@@ -26,7 +26,14 @@ internal object ExtraTime {
         GrantsLedger.addEarnedTime(context, rule, wanted, nowUtc, source)
         GameLockoutCoordinator.incrementGrantEpoch(context)
         val after = GrantsLedger.allowance(context, rule, nowUtc)
-        OwnerAuth.recordEvent(dao, "EXTRA_TIME_ADDED", "+${minutes}m for ${rule.name} ($source)", nowUtc)
+        OwnerAuth.recordEvent(dao, "EXTRA_TIME_ADDED", "+${minutes}m for ${rule.name} ($source · PIN)", nowUtc)
+        ParentAuditTracker.evaluateSuspiciousPinTriggers(
+            context = context,
+            dao = dao,
+            actionLabel = "Granted +${minutes}m ($source)",
+            unlockMethod = "PIN",
+            nowUtcMs = nowUtc
+        )
         return Result(left(after, usedMs) - left(before, usedMs), left(after, usedMs))
     }
 
