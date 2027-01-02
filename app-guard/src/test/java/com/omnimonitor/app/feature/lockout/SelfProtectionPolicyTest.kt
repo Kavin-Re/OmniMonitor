@@ -60,7 +60,7 @@ class SelfProtectionPolicyTest {
         assertEquals(GuardSurface.APP_INFO, known("com.android.settings.applications.InstalledAppDetails"))
         assertEquals(GuardSurface.DEVICE_ADMIN, known("com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd"))
         assertEquals(GuardSurface.UNINSTALL, known("com.android.packageinstaller.UninstallerActivity", installer))
-        assertEquals(GuardSurface.UNINSTALL, known("android.app.AlertDialog", installer))
+        assertEquals("nothing tells what it does", GuardSurface.INSTALLER_PAGE, known("android.app.AlertDialog", installer))
     }
 
     @Test

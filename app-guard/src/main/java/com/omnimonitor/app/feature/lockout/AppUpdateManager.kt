@@ -26,6 +26,7 @@ object AppUpdateManager : ReleaseUpdater(
         },
         whereToFind = "Open Guard, App Updates",
         silentInstallAllowed = DeviceOwnerEnforcer::isDeviceOwner,
+        beforeConfirm = { OwnerWindow.onUpdateQuestion() },
         onInstallFailed = { context, detail ->
             AppDatabase.getInstance(context).lockDao().insertLockEvent(
                 LockEventEntity(

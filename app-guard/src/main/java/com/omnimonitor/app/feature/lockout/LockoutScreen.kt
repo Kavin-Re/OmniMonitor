@@ -247,13 +247,26 @@ fun LockoutRoute(
         if (secretsVisible) ParentAuditTracker.auditRows(auditEvents) else emptyList()
     }
 
-    /** Some makers leave out a settings page. The main page always exists. */
-    fun openSettings(intent: Intent) {
-        // The owner is at work here, so the page does not ask for the PIN again.
-        if (OwnerSession.isActive()) OwnerWindow.open(endsOnLeave = true)
-        runCatching { context.startActivity(intent) }.onFailure {
-            runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            statusMessage = "This phone has no direct page for that. Search for it in Settings."
+    /**
+     * Some makers leave out a settings page. The main page always exists.
+     * [isProtected]: false for a page that only closes while all of Settings is closed.
+     */
+    fun openSettings(intent: Intent, isProtected: Boolean = true) {
+        fun start() {
+            runCatching { context.startActivity(intent) }.onFailure {
+                runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                statusMessage = "This phone has no direct page for that. Search for it in Settings."
+            }
+        }
+        val closes = SelfProtection.isGuarding(context) && (
+            isProtected || TamperTimeout.isActive() || SelfProtection.isLockedDown(context) || SelfProtection.settingsNeedPin(context)
+            )
+        if (!closes) return start()
+        // Without the owner's window the protection would close the page again, sometimes only after the change there.
+        gate.require("Open a page of Android Settings") {
+            OwnerSession.keepThroughPicker()
+            OwnerWindow.open(endsOnLeave = true)
+            start()
         }
     }
 
@@ -275,7 +288,7 @@ fun LockoutRoute(
             NotificationAccess.markAsked(context)
             notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            openSettings(NotificationAccess.settingsIntent(context))
+            openSettings(NotificationAccess.settingsIntent(context), isProtected = false)
         }
     }
 
@@ -283,7 +296,7 @@ fun LockoutRoute(
     fun fixWebFilter() {
         if (firewall.isActive && firewall.bypassedByPrivateDns) {
             statusMessage = "Open Private DNS there and choose Automatic."
-            openSettings(Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            openSettings(Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), isProtected = false)
         } else {
             WebFilterWatch.turnOnAgain(context)?.let(vpnPrepareLauncher::launch)
         }

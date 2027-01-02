@@ -56,7 +56,10 @@ abstract class UpdateReceiver : BroadcastReceiver() {
     private fun askUser(context: Context, confirm: Intent, userInitiated: Boolean) {
         updater.setProgress(ReleaseUpdater.Progress.WAITING_FOR_USER)
         // From the background, Android drops an activity start without an exception. So ask first, not afterwards.
-        val shown = userInitiated && isInForeground() && runCatching { context.startActivity(confirm) }.isSuccess
+        val shown = userInitiated && isInForeground() && runCatching {
+            updater.config.beforeConfirm(context)
+            context.startActivity(confirm)
+        }.isSuccess
         if (!shown && !updater.notifier.postReadyToInstall(context, confirm)) {
             updater.recordError(
                 context, "The update is ready, but notifications are off. Tap Download & Install to continue."

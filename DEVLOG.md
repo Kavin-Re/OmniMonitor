@@ -1273,3 +1273,18 @@ An audit of all modules for the mistake of UsageDirectPlus v0.9.3, where a backg
 - New tests: `LostTimeTest`, `UsageCheckpointTest`, `RunningRecordingTest`, and more in `UsageEventStreamTest` and `BrowserTreeTest`. Guard 754 tests per flavor, OmniMonitor 131, Sentinel 54, `core-common` 71, green with lint and all debug builds.
 - Known limits: websites, background music and calls during the time without OmniGuard are not known afterwards. On a shared phone YouTube counts for that time only when it was open before. Which web app came back from the recent apps is a guess when the title does not name it.
 - Not run on a real phone.
+
+### 169. The In-App Update Is No Longer Closed by OmniGuard's Own Protection
+On the Moto G34 the update from build 1002 to v0.4.0 was closed as an attempt to uninstall OmniGuard, Cancel was pressed in Android's dialog, and in v0.4.0 a second try also locked the phone. Ten findings, all fixed.
+- **Labels of renamed apps (`SystemStrings`).** Google's installer is called `com.google.android.packageinstaller`, but its resources are named `com.android.packageinstaller`, so no label was ever found there. They are now read under the name that `getResourcePackageName` gives for the app's own label, icon and theme. Labels with gaps or markup count when all their parts are on the page.
+- **An update is recognised by several signs:** the view ids of the question (`install_confirm_question_update`), its text, and the last activity below the dialog, because the dialog itself reports only `android.app.AlertDialog`. Updates of OmniMonitor and Sentinel on a child's phone are recognised too.
+- **No Cancel without a sure sign of an uninstall.** An installer page that names OmniGuard and says nothing else (`INSTALLER_PAGE`) is covered for 1.5 seconds while Android fills it in, and then asks for the PIN. It is no attempt: no Cancel, no break, no lock.
+- **The owner's window opens before Android's question** (`UpdateConfig.beforeConfirm`). Without an open owner session, only an installer page that cannot be recognised stays open for 2 minutes. One that uninstalls is closed also then, because a tap on Download & Install must not open the way to App info.
+- **Helpers of Android do not end the window (`SystemHelpers`):** Play Protect, Play services, fingerprint checks, makers' battery pages and other system apps without an icon. The home screen, other apps and the front page of the Play Store still end it.
+- **Setup pages** and "Open Accounts" ask for the PIN on a protected phone and then open the window. Before, they opened without it when no session was active, and were closed again. The owner's window also ends a running break.
+- **The 2 minutes running out** on an open page asks for the PIN again, but is no attempt.
+- **Turning the accessibility service on again** keeps its own page open for 2 minutes, and no other. A restart by Android or by OmniGuard itself does not count.
+- **Second signs** for the pages of Usage Access and "Display over other apps" (title, our name and the header of one app), and the three battery choices of Android 14, which has no switch.
+- New tests: `InAppUpdateTest` with the texts, classes and ids read from Google's Android 14 and 15 images, in English and Hindi. Guard 773 tests per flavor, OmniMonitor 131, Sentinel 54, `core-common` 71, green with lint and all debug builds.
+- The installed version decides what happens to the update dialog, so builds up to v0.4.0 still need "Open OmniGuard's Settings Pages for 2 Minutes" before the update to this version.
+- Not run on a real phone.

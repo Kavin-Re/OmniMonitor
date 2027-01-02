@@ -113,6 +113,37 @@ class ConsoleGateTest {
         compose.waitOnMain(5_000) { budgetMin() == 30L }
     }
 
+    /** While OmniGuard protects itself, a setup page opens with the owner's window, or Android's page closes again. */
+    @Test
+    fun aSetupPage_asksForThePinOnAProtectedPhone_andOnlyThere() {
+        val app = org.robolectric.Shadows.shadowOf(context as android.app.Application)
+        org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.AppOpsManager::class.java)).setMode(
+            android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), context.packageName, android.app.AppOpsManager.MODE_IGNORED
+        )
+        val step = SetupStep.USAGE.button
+        compose.setContent { LockoutRoute(usageAccessGranted = false, initialTabIndex = 0) }
+        fun tapStep() {
+            compose.waitOnMain(10_000) { runCatching { compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(step)) }.isSuccess }
+            // The bottom bar may lie over the button.
+            val button = compose.onNode(hasText(step)).fetchSemanticsNode()
+            compose.runOnUiThread { button.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!() }
+        }
+        tapStep()
+        compose.waitOnMain(5_000) { app.peekNextStartedActivity() != null }
+        assertEquals(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS, app.nextStartedActivity.action)
+        assertTrue(!OwnerWindow.isOpen())
+
+        SelfProtection.setEnabled(context, true)
+        tapStep()
+        compose.waitOnMain(5_000) { compose.onAllNodesWithTag(OWNER_GATE_INPUT_TAG).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(null, app.peekNextStartedActivity())
+        compose.typeCode(OWNER_GATE_INPUT_TAG, "482913")
+        compose.onNode(hasText("Unlock") and hasAnyAncestor(isDialog())).performClick()
+        compose.waitOnMain(5_000) { app.peekNextStartedActivity() != null }
+        assertEquals(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS, app.nextStartedActivity.action)
+        assertTrue(OwnerWindow.isOpen())
+    }
+
     @Test
     fun mergedManifest_asksForBiometricPermission() {
         val requested = context.packageManager

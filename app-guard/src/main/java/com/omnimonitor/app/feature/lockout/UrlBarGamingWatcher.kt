@@ -545,6 +545,9 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private var lastTamperLogMs: Long = 0L
     private val windowClassByPackage = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val windowTitleByPackage = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** The last activity of each app. A dialog on top of it reports a class that says nothing. */
+    private val hostClassByPackage = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val settingsLabelCache = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
     private val termsCache = java.util.concurrent.ConcurrentHashMap<String, SystemTerms>()
 
@@ -639,6 +642,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         if (pkg == applicationContext.packageName) {
             heldOnEntry = null
+            // The cover over a page is a window of this app too, but no activity.
+            if (event.className?.startsWith("com.omni") == true) hostClassByPackage.clear()
             return
         }
         val eventType = event.eventType
@@ -654,6 +659,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             if (isAnotherApp(pkg, event.className)) {
                 OwnerWindow.onLeftForAnotherApp()
                 heldOnEntry = null
+                hostClassByPackage.clear()
                 // Coming back from there asks again at once.
                 closing?.askedAtMs = null
                 if (closing?.isHomeAskedFor != false) showWaitingOwnerPage()
@@ -677,7 +683,11 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg in WATCHED_SYSTEM_PACKAGES) {
             // Content-changed events carry the class of a view, so only window changes update this.
-            windowClassByPackage[pkg] = event.className?.toString().orEmpty()
+            val className = event.className?.toString().orEmpty()
+            windowClassByPackage[pkg] = className
+            // Going on from Settings to the installer starts something new there.
+            if (pkg in SelfProtectionPolicy.SETTINGS_APPS && pkg !in PAGE_COMPANIONS) hostClassByPackage.keys.retainAll(setOf(pkg))
+            if (className.isNotEmpty() && !className.startsWith("android")) hostClassByPackage[pkg] = className
             windowTitleByPackage[pkg] = event.text.firstOrNull()?.toString().orEmpty()
             coverBeforeReading(pkg)
         }
@@ -750,7 +760,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     /** Only the name of the page is known yet. */
     private fun coverBeforeReading(pkg: String) {
         if (!SelfProtection.mustBlock(applicationContext)) return
-        val page = SystemPage(pkg, "", windowTitleByPackage[pkg].orEmpty(), windowClassByPackage[pkg].orEmpty())
+        val page = pageOf(pkg, "", windowTitleByPackage[pkg].orEmpty(), emptySet())
         // Pages that have to be left need more than the PIN page on top, so those are read first.
         if (SelfProtectionPolicy.isCoveredWhileRead(pkg, page.activityClass)) {
             expectPage { unreadUntilMs = android.os.SystemClock.elapsedRealtime() + UNREAD_COVER_MS }
@@ -909,7 +919,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         ) return false
         val found = pageToClose(watchedVisible, seen, shown) ?: return false
         if (OwnerWindow.isOpen()) return false
-        logTamperAttempt(found.packageName, if (found.isOwnPage) found.surface!!.name else "Sensitive Settings opened")
+        // A page that is not read yet, or one that the owner opened with the PIN, is no attempt.
+        if (found.surface != GuardSurface.INSTALLER_PAGE && !OwnerWindow.ranOut()) logTamperAttempt(found)
         if (found.surface == null) return false
         cancelOnPage(found, shown)
         onMain { closePage(found) }
@@ -939,18 +950,23 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         if (protectsItself) {
             for (page in pages) {
                 val surface = SelfProtectionPolicy.surfaceOf(page, ownLabels, termsOf(page.packageName), held) ?: continue
+                if (surface == GuardSurface.INSTALLER_PAGE && OwnerWindow.isUpdateExpected()) continue
+                if (surface == GuardSurface.ACCESSIBILITY && OwnerWindow.isAccessibilityOpen()) continue
                 return FoundPage(surface, page.packageName, isOwnPage = true)
             }
             for (page in pages) return FoundPage(closedByName(page) ?: continue, page.packageName, isOwnPage = true)
         }
         // On an adult's phone the wider rules only leave a trace, and only while something is locked.
         if (!isChildDevice && GameLockoutCoordinator.currentlyLockedPackages.isEmpty()) return null
-        val text = pages.joinToString(" ") { it.text }
-        val viewIds = pages.flatMapTo(mutableSetOf()) { it.viewIds }
-        // One window of the installer that is not an update is enough to judge the installer as before.
-        val updating = pages.filter { it.packageName in SelfProtectionPolicy.INSTALLERS && it.text.isNotBlank() }
-            .groupBy { it.packageName }
-            .filterValues { all -> all.all { SelfProtectionPolicy.isOwnUpdate(it, ownLabels, termsOf(it.packageName)) } }.keys
+        // One window of the installer that is no install is enough to judge the installer as before.
+        val installer = pages.filter { it.packageName in SelfProtectionPolicy.INSTALLERS && it.text.isNotBlank() }
+            .groupBy({ it.packageName }, { SelfProtectionPolicy.installerAction(it, termsOf(it.packageName)) })
+        val updating = installer.filterValues { actions ->
+            actions.all { it == InstallerAction.INSTALL || it == InstallerAction.UNKNOWN && OwnerWindow.isUpdateExpected() }
+        }.keys
+        val judged = pages.filter { it.packageName !in updating }
+        val text = judged.joinToString(" ") { it.text }
+        val viewIds = judged.flatMapTo(mutableSetOf()) { it.viewIds }
         val sensitivePkg = (watchedVisible - updating).firstOrNull {
             ChildModePolicy.isSensitiveSettingsPage(
                 packageName = it,
@@ -962,7 +978,12 @@ class UrlBarGamingWatcherService : AccessibilityService() {
                 localizedSensitiveTitles = settingsLabels(it, ChildModePolicy.SENSITIVE_TITLE_RESOURCES)
             )
         } ?: return null
-        return FoundPage(GuardSurface.CHILD_SETTINGS.takeIf { isChildDevice }, sensitivePkg, isOwnPage = false)
+        val surface = when {
+            !isChildDevice -> null
+            installer[sensitivePkg]?.let { InstallerAction.UNINSTALL !in it } == true -> GuardSurface.INSTALLER_PAGE
+            else -> GuardSurface.CHILD_SETTINGS
+        }
+        return FoundPage(surface, sensitivePkg, isOwnPage = false)
     }
 
     /** One page on its way out. It ends when nothing of it was seen for [CLOSE_LINGER_MS]. */
@@ -983,6 +1004,9 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         var coverUntilMs = 0L
         var unreadUntilMs = 0L
 
+        /** Since when the installer shows something that could not be recognised yet. */
+        var unknownSinceMs: Long? = null
+
         /** This visit was already counted as an attempt. */
         var isCounted = false
         var readSinceMs: Long? = null
@@ -999,7 +1023,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     /** A page that was open before the phone was locked is no new attempt. It would lock the phone for ever. */
     private fun newClosing() = Closing().also {
-        it.isCounted = closesAfterUnlock
+        it.isCounted = closesAfterUnlock || OwnerWindow.ranOut()
         closing = it
     }
 
@@ -1113,6 +1137,12 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         val surface = found.surface ?: return
         val pkg = found.packageName
         val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (surface == GuardSurface.INSTALLER_PAGE && !run.wasFound) {
+            // Android fills its question in a moment after the dialog opened. The cover keeps taps away until then.
+            val since = run.unknownSinceMs ?: nowMs.also { run.unknownSinceMs = it }
+            if (nowMs - since < UNREAD_COVER_MS) return showAccessibilityOverlayShield("One moment…", "OmniGuard")
+            logTamperAttempt(found)
+        }
         // It was gone and came back, for example from the recent apps.
         run.goneSinceMs?.let { since ->
             run.isHomeAskedFor = false
@@ -1203,6 +1233,11 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         if (!OwnerWindow.isOpen()) BlockerLauncher.launch(this, page)
     }
 
+    /** All the names that are known for what [pkg] shows now. */
+    private fun pageOf(pkg: String, text: String, title: String, viewIds: Set<String>) = SystemPage(
+        pkg, text, title, windowClassByPackage[pkg].orEmpty(), viewIds, hostClassByPackage[pkg].orEmpty()
+    )
+
     /** One entry for each visible window of a watched app. */
     private fun systemPages(watched: List<String>, seen: SeenEvent?, shown: List<ShownWindow>): List<SystemPage> {
         fun page(root: AccessibilityNodeInfo, title: CharSequence?): SystemPage? {
@@ -1211,22 +1246,19 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             val text = StringBuilder()
             val ids = mutableSetOf<String>()
             collectWindowText(root, text, ids, depth = 0, limit = 60)
-            return SystemPage(
-                pkg, text.toString(), title?.toString()?.takeIf { it.isNotBlank() } ?: windowTitleByPackage[pkg].orEmpty(),
-                windowClassByPackage[pkg].orEmpty(), ids
-            )
+            return pageOf(pkg, text.toString(), title?.toString()?.takeIf { it.isNotBlank() } ?: windowTitleByPackage[pkg].orEmpty(), ids)
         }
         val fromWindows = runCatching { shown.mapNotNull { page(it.root, it.title) } }.getOrDefault(emptyList())
         val pages = fromWindows.ifEmpty { listOfNotNull(rootInActiveWindow?.let { page(it, null) }) }
         // The event itself names a dialog whose window cannot be read yet.
         val announced = if (seen != null && seen.packageName in watched && seen.type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            SystemPage(
-                seen.packageName, seen.texts.joinToString(" "), windowTitleByPackage[seen.packageName].orEmpty(),
-                windowClassByPackage[seen.packageName].orEmpty()
-            )
+            pageOf(seen.packageName, seen.texts.joinToString(" "), windowTitleByPackage[seen.packageName].orEmpty(), emptySet())
         } else null
         return pages + listOfNotNull(announced)
     }
+
+    private fun logTamperAttempt(found: FoundPage) =
+        logTamperAttempt(found.packageName, if (found.isOwnPage) found.surface!!.name else "Sensitive Settings opened")
 
     private fun logTamperAttempt(pkg: String, what: String) {
         val now = System.currentTimeMillis()
@@ -1256,7 +1288,10 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     /** Dialogs, the keyboard and the shade belong to the page below them. The home screen does not. */
     private fun isAnotherApp(pkg: String, className: CharSequence?): Boolean =
         pkg !in SelfProtectionPolicy.WATCHED - SelfProtectionPolicy.LAUNCHERS_WITH_DIALOG &&
-            pkg !in PAGE_COMPANIONS && className?.startsWith("android.inputmethodservice") != true
+            pkg !in PAGE_COMPANIONS && className?.startsWith("android.inputmethodservice") != true &&
+            !helpers.isHelper(pkg, className)
+
+    private val helpers by lazy { SystemHelpers(applicationContext) }
 
     private val ownLabels by lazy {
         OwnLabels(
@@ -1275,14 +1310,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
             SystemTermsReader(::readString).termsFor(pkg, ownLabels.accessibilityService)
         }
 
-    private fun readString(pkg: String, name: String): String? = runCatching {
-        val res = if (pkg == SelfProtectionPolicy.SYSTEM) android.content.res.Resources.getSystem()
-        else packageManager.getResourcesForApplication(pkg)
-        // Google renames the app of the permission pages, but not the names inside it.
-        listOf(pkg, SelfProtectionPolicy.PERMISSION_CONTROLLER.takeIf { pkg in SelfProtectionPolicy.PERMISSION_APPS })
-            .firstNotNullOfOrNull { owner -> owner?.let { res.getIdentifier(name, "string", it) }?.takeIf { it != 0 } }
-            ?.let(res::getString)
-    }.getOrNull()
+    private fun readString(pkg: String, name: String): String? = SystemStrings.read(packageManager, pkg, name)
 
     private fun heldAccess() = HeldAccess(
         deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(this),
@@ -1298,13 +1326,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         val locale = resources.configuration.locales.toLanguageTags()
         val key = "$settingsPackage|$locale|${names.first()}"
         return settingsLabelCache.getOrPut(key) {
-            runCatching {
-                val res = packageManager.getResourcesForApplication(settingsPackage)
-                names.mapNotNull { name ->
-                    val id = res.getIdentifier(name, "string", settingsPackage)
-                    if (id == 0) null else runCatching { res.getString(id) }.getOrNull()?.takeIf { it.isNotBlank() }
-                }.toSet()
-            }.getOrDefault(emptySet())
+            names.mapNotNull { readString(settingsPackage, it)?.takeIf(String::isNotBlank) }.toSet()
         }
     }
 

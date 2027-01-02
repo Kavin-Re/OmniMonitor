@@ -166,6 +166,24 @@ class SelfProtectionCardTest {
     }
 
     @Test
+    fun openAccounts_opensTheOwnersWindowFirst_andEndsTheBreak() {
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        SelfProtection.setEnabled(context, true)
+        showCard()
+        unlock()
+        compose.onNodeWithText("Stronger Protection With a Computer").performScrollTo().performClick()
+        waitFor("Open Accounts")
+        OwnerWindow.close()
+        TamperTimeout.onAttempt()
+        compose.onNodeWithText("Open Accounts").performScrollTo().performClick()
+        val app = shadowOf(context as android.app.Application)
+        compose.waitOnMain(30_000) { app.peekNextStartedActivity() != null }
+        assertEquals(android.provider.Settings.ACTION_SYNC_SETTINGS, app.nextStartedActivity.action)
+        assertTrue(OwnerWindow.isOpen())
+        assertFalse(TamperTimeout.isActive())
+    }
+
+    @Test
     fun withoutAPin_protectionCannotBeTurnedOn() {
         showCard()
         waitFor("Set a parent PIN or codes from a second phone first.")

@@ -19,5 +19,7 @@ class UpdateConfig(
     val whereToFind: String,
     /** True when Android lets this app install without asking, as it does for a Device Owner. */
     val silentInstallAllowed: (Context) -> Boolean = { false },
+    /** Called just before Android's install dialog opens on top of this app. */
+    val beforeConfirm: (Context) -> Unit = {},
     val onInstallFailed: suspend (Context, detail: String) -> Unit = { _, _ -> }
 )

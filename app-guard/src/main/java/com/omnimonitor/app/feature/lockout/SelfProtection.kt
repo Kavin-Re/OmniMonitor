@@ -48,6 +48,9 @@ object SelfProtection {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WATCHER_LOST, lost).commit()
     }
 
+    fun isWatcherLost(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WATCHER_LOST, false)
+
     /** The owner's choice to put all of Android's settings behind the PIN. Off unless they turn it on. */
     fun settingsNeedPin(context: Context): Boolean = isGuarding(context) &&
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SETTINGS_PIN, false)
@@ -176,6 +179,7 @@ object SelfProtection {
 /**
  * A short time in which the owner may open the guarded system pages. It lives in memory, uses the monotonic clock and
  * ends after [TTL_MS], when the screen turns off, when OmniGuard opens again, or when the owner leaves for another app.
+ * Helpers of Android that open on top, such as Play Protect, are no other app: see [SystemHelpers].
  */
 object OwnerWindow {
     const val TTL_MS = 2 * 60_000L
@@ -199,6 +203,13 @@ object OwnerWindow {
 
     /** [endsOnLeave]: false when the owner still has to find the page, for example through the power menu. */
     fun open(endsOnLeave: Boolean, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        // The owner is here, so the break after somebody's attempt is over too.
+        TamperTimeout.clear()
+        openWithoutPin(endsOnLeave, nowElapsedMs)
+    }
+
+    /** For a phone whose protection only starts now. Nobody proved to be the owner. */
+    fun openWithoutPin(endsOnLeave: Boolean, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         state = State(nowElapsedMs, endsOnLeave)
         settingsState = state
     }
@@ -206,7 +217,43 @@ object OwnerWindow {
     fun close() {
         settingsState = null
         state = null
+        updateExpectedAtMs = null
+        accessibilityOpenedAtMs = null
     }
+
+    @Volatile
+    private var updateExpectedAtMs: Long? = null
+
+    @Volatile
+    private var accessibilityOpenedAtMs: Long? = null
+
+    /**
+     * Android's install question opens now. With the owner at work the pages open as after a PIN. Otherwise only an
+     * installer page that cannot be recognised stays open, and one that uninstalls is still closed.
+     */
+    fun onUpdateQuestion(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        if (OwnerSession.isActive(nowElapsedMs)) open(endsOnLeave = true, nowElapsedMs)
+        updateExpectedAtMs = nowElapsedMs
+    }
+
+    fun isUpdateExpected(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean = isRecent(updateExpectedAtMs, nowElapsedMs)
+
+    /** Only the page of the accessibility service, for whoever just turned the service on again there. */
+    fun openAccessibility(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        accessibilityOpenedAtMs = nowElapsedMs
+    }
+
+    fun isAccessibilityOpen(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
+        isRecent(accessibilityOpenedAtMs, nowElapsedMs)
+
+    private fun isRecent(sinceMs: Long?, nowElapsedMs: Long) = sinceMs != null && nowElapsedMs - sinceMs in 0 until TTL_MS
+
+    /**
+     * The time ran out while the owner was still on the page. It closes, but that is no attempt to get around OmniGuard.
+     * Leaving the page or a dark screen forgets this.
+     */
+    fun ranOut(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
+        state?.let { it.endsOnLeave && nowElapsedMs - it.openedAtMs in TTL_MS until SETTINGS_TTL_MS } == true
 
     /** The one way to this app's own page in Android's settings. Without the window, the protection closes that page. */
     fun openAppInfo(context: Context): Boolean {
@@ -252,6 +299,8 @@ object OwnerWindow {
 
     fun onLeftForAnotherApp(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         settingsState?.let { if (it.endsOnLeave && nowElapsedMs >= it.openedAtMs + SETTLE_MS) settingsState = null }
+        updateExpectedAtMs = null
+        accessibilityOpenedAtMs = null
         val open = state ?: return
         if (open.endsOnLeave && nowElapsedMs >= open.staysOpenUntilMs) close()
     }
@@ -264,6 +313,7 @@ object OwnerWindow {
 object AccessibilityKeeper {
     private const val PREFS = "omni_self_protection"
     private const val KEY_WAS_ON = "watcher_was_on"
+    private const val KEY_SEEN_OFF = "watcher_seen_off"
     private const val MAX_PER_HOUR = 5
     private const val START_TIME_MS = 10_000L
 
@@ -283,8 +333,13 @@ object AccessibilityKeeper {
 
     fun onServiceStarted(context: Context) {
         // Whoever turned it on for the first time is still on its page, which must not close in front of them.
-        if (!wasOn(context)) OwnerWindow.open(endsOnLeave = true)
+        if (!wasOn(context)) OwnerWindow.openWithoutPin(endsOnLeave = true)
+        // The same after it was really switched off. Android also restarts it by itself, and so does this object.
+        else if (!wasRestoredByUs() && (SelfProtection.isWatcherLost(context) || prefs(context).getBoolean(KEY_SEEN_OFF, false))) {
+            OwnerWindow.openAccessibility()
+        }
         SelfProtection.setWatcherLost(context, false)
+        noteSwitchedOff(context, false)
         remember(context, true)
     }
 
@@ -296,6 +351,16 @@ object AccessibilityKeeper {
         SelfProtection.setWatcherLost(context, true)
         SelfProtection.lockThroughAdmin(context)
     }
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun noteSwitchedOff(context: Context, isOff: Boolean) {
+        if (prefs(context).getBoolean(KEY_SEEN_OFF, false) != isOff) prefs(context).edit().putBoolean(KEY_SEEN_OFF, isOff).commit()
+    }
+
+    /** Whoever switched it off must not get its page for two minutes, only because it came back by itself. */
+    private fun wasRestoredByUs(nowElapsedMs: Long = SystemClock.elapsedRealtime()) =
+        attempts.lastOrNull()?.let { nowElapsedMs - it in 0 until START_TIME_MS } == true
 
     private fun isSwitchedOn(context: Context): Boolean = runCatching {
         val component = ComponentName(context, UrlBarGamingWatcherService::class.java)
@@ -314,6 +379,7 @@ object AccessibilityKeeper {
         nowElapsedMs: Long = SystemClock.elapsedRealtime(),
         isWorking: Boolean = UrlBarGamingWatcher.isWorking(context)
     ): Boolean {
+        if (wasOn(context) && !isSwitchedOn(context)) noteSwitchedOff(context, true)
         if (!SelfProtection.mustBlock(context) || !wasOn(context) || !canRestore(context)) return false
         if (AdvancedProtection.blocksWatcher(context)) return false // Android would take it away again at once.
         val component = ComponentName(context, UrlBarGamingWatcherService::class.java)

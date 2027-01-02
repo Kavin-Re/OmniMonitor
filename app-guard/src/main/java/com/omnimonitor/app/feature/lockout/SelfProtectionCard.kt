@@ -193,7 +193,13 @@ fun SelfProtectionCard(
         OutlinedButton(onClick = { showComputerSetup = !showComputerSetup }, modifier = Modifier.fillMaxWidth()) {
             Text(if (showComputerSetup) "Hide Computer Setup" else "Stronger Protection With a Computer")
         }
-        if (showComputerSetup) ComputerSetup(state, ::copy)
+        if (showComputerSetup) ComputerSetup(state, ::copy) {
+            gate.require("Open Accounts") {
+                OwnerSession.keepThroughPicker()
+                OwnerWindow.open(endsOnLeave = true)
+                runCatching { context.startActivity(Intent(Settings.ACTION_SYNC_SETTINGS)) }
+            }
+        }
         if (state.enabled && state.hardened) {
             SwitchRow(checked = state.debuggingBlocked, onCheckedChange = { on ->
                 gate.require(if (on) "Block USB debugging" else "Allow USB debugging") {
@@ -284,7 +290,7 @@ fun SelfProtectionCard(
 }
 
 @Composable
-private fun ComputerSetup(state: SelfProtectionState, copy: (String, String) -> Unit) {
+private fun ComputerSetup(state: SelfProtectionState, copy: (String, String) -> Unit, openAccounts: () -> Unit) {
     val context = LocalContext.current
     if (state.deviceOwner) {
         Text(
@@ -300,7 +306,7 @@ private fun ComputerSetup(state: SelfProtectionState, copy: (String, String) -> 
             val mark = when (check.ok) { true -> "✓"; false -> "✗"; null -> "?" }
             Text("$mark ${check.text}", style = MaterialTheme.typography.bodySmall)
         }
-        OutlinedButton(onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_SYNC_SETTINGS)) } }) {
+        OutlinedButton(onClick = openAccounts) {
             Text("Open Accounts")
         }
         Text(command, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)

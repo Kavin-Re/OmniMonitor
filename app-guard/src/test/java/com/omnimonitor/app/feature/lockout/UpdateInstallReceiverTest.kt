@@ -106,6 +106,18 @@ class UpdateInstallReceiverTest {
     }
 
     @Test
+    fun theOwnersWindow_isOpenBeforeTheDialog_andNotForANotification() {
+        OwnerSession.open()
+        report(PackageInstaller.STATUS_PENDING_USER_ACTION, userInitiated = false)
+        assertFalse(OwnerWindow.isOpen())
+        assertFalse(OwnerWindow.isUpdateExpected())
+        report(PackageInstaller.STATUS_PENDING_USER_ACTION)
+        assertEquals(confirm.action, app.nextStartedActivity.action)
+        assertTrue(OwnerWindow.isOpen())
+        assertTrue(OwnerWindow.isUpdateExpected())
+    }
+
+    @Test
     fun inTheBackground_aNotificationAsks_becauseAndroidDropsTheDialog() {
         UpdateReceiver.isInForeground = { false }
         report(PackageInstaller.STATUS_PENDING_USER_ACTION, userInitiated = true)
