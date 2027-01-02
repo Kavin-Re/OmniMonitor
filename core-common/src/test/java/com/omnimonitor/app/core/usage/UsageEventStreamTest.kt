@@ -97,4 +97,55 @@ class UsageEventStreamTest {
         add("android", Event.SCREEN_NON_INTERACTIVE, now - 1_000)
         assertNull(UsageEventStream.foregroundAt(context, now))
     }
+
+    private fun at(ms: Long, pkg: String, type: Int, page: String = "Main") = UsageTransition(pkg, page, type, ms)
+
+    private fun used(events: List<UsageTransition>, from: Long, to: Long) =
+        UsageEventStream.sessions(events, from, to).groupBy { it.packageName }.mapValues { (_, s) -> s.sumOf { it.durationMs } }
+
+    @Test
+    fun aFloatingVideoCounts_afterTheTenSecondsInWhichALeftAppIsStopped() {
+        val events = listOf(
+            at(0, "video", Event.ACTIVITY_RESUMED), at(60_000, "video", Event.ACTIVITY_PAUSED), at(60_100, "home", Event.ACTIVITY_RESUMED),
+            at(3_660_000, "video", Event.ACTIVITY_STOPPED)
+        )
+        assertEquals(3_650_100L, used(events, 0, 3_700_000)["video"])
+        val state = events.take(3).fold(VisibleAppsState(), VisibleAppsState::after)
+        assertEquals(setOf("home"), state.visibleAt(65_000))
+        assertEquals(setOf("home", "video"), state.visibleAt(70_000))
+    }
+
+    @Test
+    fun anAppThatWasLeftDoesNotCount() {
+        val events = listOf(
+            at(0, "game", Event.ACTIVITY_RESUMED), at(60_000, "game", Event.ACTIVITY_PAUSED), at(60_100, "home", Event.ACTIVITY_RESUMED),
+            at(61_000, "game", Event.ACTIVITY_STOPPED)
+        )
+        assertEquals(60_100L, used(events, 0, 3_600_000)["game"])
+        // The screen went off first. The pause after it is no floating window.
+        val off = listOf(at(0, "game", Event.ACTIVITY_RESUMED), at(60_000, "", Event.SCREEN_NON_INTERACTIVE), at(60_100, "game", Event.ACTIVITY_PAUSED))
+        assertEquals(60_000L, used(off, 0, 3_600_000)["game"])
+    }
+
+    @Test
+    fun theLateEndOfAnOldCopyDoesNotCloseTheNewOne() {
+        val split = listOf(
+            at(1_000, "game", Event.ACTIVITY_RESUMED), at(2_000, "chat", Event.ACTIVITY_RESUMED),
+            at(30_000, "game", Event.ACTIVITY_PAUSED), at(30_000, "game", Event.ACTIVITY_RESUMED), at(31_000, "game", Event.ACTIVITY_STOPPED),
+            at(40_000, "chat", Event.ACTIVITY_PAUSED), at(40_000, "chat", Event.ACTIVITY_RESUMED, "Second"), at(41_000, "chat", Event.ACTIVITY_STOPPED)
+        )
+        assertEquals(mapOf("game" to 1_199_000L, "chat" to 1_198_000L), used(split, 0, 1_200_000))
+        val left = split + at(50_000, "game", Event.ACTIVITY_PAUSED) + at(51_000, "game", Event.ACTIVITY_STOPPED)
+        assertEquals("the new one is closed by its own end", 49_000L, used(left, 0, 1_200_000)["game"])
+    }
+
+    @Test
+    fun noAnswerIsNotTheSameAsNothingHappened() {
+        val now = System.currentTimeMillis()
+        assertEquals(emptyList<UsageTransition>(), UsageEventStream.read(context, now - 1_000, now))
+        shadowOf(context.getSystemService(android.app.AppOpsManager::class.java)).setMode(
+            android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), context.packageName, android.app.AppOpsManager.MODE_IGNORED
+        )
+        assertNull(UsageEventStream.read(context, now - 1_000, now))
+    }
 }
