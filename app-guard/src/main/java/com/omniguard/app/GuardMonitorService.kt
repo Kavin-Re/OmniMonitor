@@ -1,6 +1,7 @@
 package com.omniguard.app
 
 import com.omnimonitor.app.feature.lockout.GuardChannels
+import android.app.AppOpsManager
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
@@ -22,6 +23,9 @@ import com.omnimonitor.app.feature.lockout.AccessibilityKeeper
 import com.omnimonitor.app.feature.lockout.DailyWrapUpNotifier
 import com.omnimonitor.app.feature.lockout.GameLaunchPromptManager
 import com.omnimonitor.app.feature.lockout.GameLockoutCoordinator
+import com.omnimonitor.app.feature.lockout.GuardAccess
+import com.omnimonitor.app.feature.lockout.LockdownWatch
+import com.omnimonitor.app.feature.lockout.OtherSpaces
 import com.omnimonitor.app.feature.lockout.OwnerSession
 import com.omnimonitor.app.feature.lockout.OwnerWindow
 import com.omnimonitor.app.feature.lockout.PackageChangeReceiver
@@ -49,6 +53,7 @@ class GuardMonitorService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tickJob: Job? = null
     private var relayJob: Job? = null
+    private var lockdownJob: Job? = null
     private val screenOn = kotlinx.coroutines.flow.MutableStateFlow(true)
     @Volatile
     private var wasAccessibilityEnabled = false
@@ -72,6 +77,8 @@ class GuardMonitorService : Service() {
                         runCatching { com.omnimonitor.app.feature.lockout.ParentAuditTracker.flush(applicationContext) }
                     }
                 }
+                Intent.ACTION_USER_BACKGROUND ->
+                    serviceScope.launch { runCatching { OtherSpaces.onOtherUserOpened(applicationContext) } }
                 // A screensaver covers the phone without turning the screen off.
                 Intent.ACTION_DREAMING_STARTED -> {
                     ParentModeManager.onScreenOff(
@@ -90,6 +97,8 @@ class GuardMonitorService : Service() {
                     )
                     if (intent.action == Intent.ACTION_USER_PRESENT) {
                         com.omnimonitor.app.feature.lockout.UrlBarGamingWatcherService.onUnlocked()
+                        LockdownWatch.onUnlocked(applicationContext)
+                        serviceScope.launch { runCatching { OtherSpaces.check(applicationContext) } }
                     }
                     wake()
                 }
@@ -107,6 +116,7 @@ class GuardMonitorService : Service() {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_USER_BACKGROUND)
                 addAction(Intent.ACTION_DREAMING_STARTED)
                 addAction(Intent.ACTION_DREAMING_STOPPED)
             }
@@ -153,6 +163,8 @@ class GuardMonitorService : Service() {
         com.omnimonitor.app.telemetry.firewall.LocalFirewallVpnService.resumeIfEnabled(applicationContext)
         serviceScope.launch { runCatching { SelfProtection.reconcile(applicationContext) } }
         serviceScope.launch { runCatching { GameLockoutCoordinator.reconcileChangedPackages(applicationContext) } }
+        serviceScope.launch { runCatching { OtherSpaces.check(applicationContext) } }
+        watchAccess()
         startLoop()
     }
 
@@ -192,12 +204,36 @@ class GuardMonitorService : Service() {
         return false
     }
 
+    /** Looks at the state itself, because what happened while this app was not running sent no event. */
+    private fun noticeWhatWasTurnedOff() {
+        val watcherLost = AccessibilityKeeper.noticeIfSwitchedOff(applicationContext)
+        if (!GuardAccess.check(applicationContext) && !watcherLost) return
+        serviceScope.launch {
+            SelfProtection.reportTampering(
+                applicationContext, "GUARD_ACCESS_REMOVED", "OmniGuard needs a parent",
+                "One of its protections was turned off without the PIN. Tap to turn it on again.", ACCESS_NOTIF_ID
+            )
+        }
+    }
+
+    private val accessListener = AppOpsManager.OnOpChangedListener { _, packageName ->
+        if (packageName == this.packageName) serviceScope.launch { runCatching { noticeWhatWasTurnedOff() } }
+    }
+
+    private fun watchAccess() {
+        val appOps = getSystemService(AppOpsManager::class.java) ?: return
+        for (op in listOf(AppOpsManager.OPSTR_GET_USAGE_STATS, AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW)) {
+            runCatching { appOps.startWatchingMode(op, packageName, accessListener) }
+        }
+    }
+
     private fun startLoop() {
         if (tickJob?.isActive != true) {
             wasAccessibilityEnabled = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isWorking(applicationContext)
             tickJob = serviceScope.launch {
                 while (isActive) {
                     val a11yNow = com.omnimonitor.app.feature.lockout.UrlBarGamingWatcher.isWorking(applicationContext)
+                    runCatching { noticeWhatWasTurnedOff() }
                     val turnedOnAgain = AccessibilityKeeper.restoreIfStopped(applicationContext)
                     if (wasAccessibilityEnabled && !a11yNow && !turnedOnAgain && reportForbiddenWatcher() &&
                         (com.omnimonitor.app.feature.lockout.ParentCommandEngine.getRole(applicationContext) ==
@@ -217,7 +253,7 @@ class GuardMonitorService : Service() {
                         )
                     }
                     wasAccessibilityEnabled = a11yNow
-                    runCatching { com.omnimonitor.app.feature.lockout.LockdownWatch.check(applicationContext) }
+                    runCatching { if (LockdownWatch.isNeeded(applicationContext)) LockdownWatch.wake() }
                     runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
                     runCatching { WindDownReminder.check(applicationContext) }
                     runCatching { DailyWrapUpNotifier.check(applicationContext) }
@@ -231,6 +267,9 @@ class GuardMonitorService : Service() {
                     }
                 }
             }
+        }
+        if (lockdownJob?.isActive != true) {
+            lockdownJob = serviceScope.launch { LockdownWatch.run(applicationContext, screenOn) }
         }
         if (relayJob?.isActive != true) {
             relayJob = serviceScope.launch {
@@ -246,10 +285,12 @@ class GuardMonitorService : Service() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(screenReceiver) }
+        runCatching { getSystemService(AppOpsManager::class.java)?.stopWatchingMode(accessListener) }
         runCatching { unregisterReceiver(packageChangeReceiver) }
         _isRunning.value = false
         tickJob?.cancel()
         relayJob?.cancel()
+        lockdownJob?.cancel()
         serviceScope.cancel()
         // Nothing looks at the phone any more, so nothing else would turn the sensor off.
         com.omnimonitor.app.feature.lockout.IdlePauseDetector.reset()
@@ -280,6 +321,7 @@ class GuardMonitorService : Service() {
         const val ACTION_END_ADULT_SESSION = "com.omniguard.app.ACTION_END_ADULT_SESSION"
         const val ACTION_END_PARENT_MODE = "com.omniguard.app.ACTION_END_PARENT_MODE"
         private const val NOTIF_ID = 4101
+        private const val ACCESS_NOTIF_ID = 9425
         private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
         /** Ends the pause between two ticks early, for example because another app was opened. */

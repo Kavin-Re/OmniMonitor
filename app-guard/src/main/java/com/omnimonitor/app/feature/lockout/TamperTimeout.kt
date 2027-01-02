@@ -1,9 +1,13 @@
 package com.omnimonitor.app.feature.lockout
 
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
+import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 
 /**
  * A short break from Android's settings after somebody opened a page that protects OmniGuard. Without it every return
@@ -65,45 +69,142 @@ object ShortsBreak {
 }
 
 /**
- * Keeps Settings closed while the accessibility service is gone. It only learns about once a second which page is open,
- * so it is slower than the service, but it does not depend on it.
+ * Keeps Settings closed while the accessibility service is gone. It looks ten times a second which pages are in front,
+ * but only during a lockdown with the screen on. It is slower than the service, but it does not depend on it.
  */
 object LockdownWatch {
-    private const val FIRST_LOOK_MS = 10 * 60_000L
+    internal const val STEP_MS = 100L
 
-    private var lastLookUtc = 0L
-    private var inFront: SystemPage? = null
+    /** A page that stays although the PIN page was opened, for example in split screen, is asked for again after this. */
+    private const val ASK_AGAIN_MS = 1_000L
+    private const val MAX_ASKS = 3
 
-    fun check(context: Context) {
-        if (UrlBarGamingWatcherService.instance != null || !SelfProtection.mustBlock(context) || !SelfProtection.isLockedDown(context)) {
-            lastLookUtc = 0L
-            inFront = null
-            return
-        }
-        val page = pageInFront(context) ?: return
-        if (SelfProtectionPolicy.isClosedByName(page) && page.packageName !in SelfProtectionPolicy.INSTALLERS) {
-            BlockerLauncher.launch(context, LockedAppActivity.ownerPageIntent(context, GuardSurface.LOCKDOWN, page.packageName))
+    /** Right after unlocking the page from before may come back. That is no new attempt and must not lock for ever. */
+    private const val UNLOCK_SETTLE_MS = 3_000L
+    private const val LOCK_GAP_MS = 3_000L
+
+    private val front = PagesInFront()
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+
+    private class Ask(val resumedAtUtc: Long) {
+        var count = 0
+        var lastAtMs = 0L
+    }
+
+    private val asks = mutableMapOf<String, Ask>()
+    private var lockedFor: String? = null
+    private var lastLockAtMs: Long? = null
+    private var unlockedAtMs = 0L
+    private var wasLocked = false
+
+    fun isNeeded(context: Context): Boolean = UrlBarGamingWatcherService.instance == null &&
+        SelfProtection.mustBlock(context) && SelfProtection.isLockedDown(context)
+
+    /** Something was turned off, so the watch may be needed from now on. */
+    fun wake() {
+        wakeSignal.trySend(Unit)
+    }
+
+    suspend fun run(context: Context, screenOn: StateFlow<Boolean>) {
+        while (true) {
+            if (!runCatching { isNeeded(context) }.getOrDefault(false)) {
+                forget()
+                wakeSignal.receive()
+                continue
+            }
+            screenOn.first { it }
+            runCatching { check(context) }
+            delay(STEP_MS)
         }
     }
 
-    private fun pageInFront(context: Context): SystemPage? {
-        val now = System.currentTimeMillis()
-        val from = if (lastLookUtc in 1..now) lastLookUtc - 1_000L else now - FIRST_LOOK_MS
-        lastLookUtc = now
-        runCatching {
-            val events = context.getSystemService(UsageStatsManager::class.java).queryEvents(from, now) ?: return@runCatching
-            val event = UsageEvents.Event()
-            while (events.getNextEvent(event)) {
-                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    inFront = SystemPage(event.packageName, "", "", event.className.orEmpty())
-                }
-            }
+    @Synchronized
+    fun check(context: Context) {
+        if (!isNeeded(context)) return forget()
+        val nowMs = SystemClock.elapsedRealtime()
+        val pages = front.look(context)
+        if (context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) {
+            wasLocked = true
+            return
         }
-        return inFront
+        if (wasLocked) {
+            wasLocked = false
+            unlockedAtMs = nowMs
+        }
+        if (nowMs - unlockedAtMs >= UNLOCK_SETTLE_MS && pages.none { it.key == lockedFor }) lockedFor = null
+        asks.entries.removeAll { (key, ask) -> pages.none { it.key == key && it.resumedAtUtc == ask.resumedAtUtc } }
+
+        val closed = pages.filter { SelfProtectionPolicy.isClosedByName(it.page) }
+        val serious = closed.lastOrNull { SelfProtectionPolicy.canRemoveGuard(it.page) && it.key != lockedFor }
+        // The owner's two minutes ran out on the page. The PIN page is enough then.
+        if (serious != null && !OwnerWindow.ranOut() && lastLockAtMs.let { it == null || nowMs - it >= LOCK_GAP_MS } && SelfProtection.isAdminActive(context)) {
+            lockedFor = serious.key
+            lastLockAtMs = nowMs
+            SettingsTask.clear(context)
+            SelfProtection.lockThroughAdmin(context)
+            return
+        }
+        closed.lastOrNull()?.let { askOn(context, it, nowMs) }
+    }
+
+    private fun askOn(context: Context, page: PagesInFront.Page, nowMs: Long) {
+        val ask = asks.getOrPut(page.key) { Ask(page.resumedAtUtc) }
+        if (ask.count >= MAX_ASKS || ask.count > 0 && nowMs - ask.lastAtMs < ASK_AGAIN_MS) return
+        // Home ends a split screen. The PIN page alone would only take the other half.
+        if (ask.count > 0) SettingsTask.goHome(context)
+        ask.count++
+        ask.lastAtMs = nowMs
+        openPinPage(context, page.page.packageName)
+    }
+
+    /** During a lockdown the first thing after unlocking is the PIN page. Going Home from there stays possible. */
+    fun onUnlocked(context: Context) {
+        if (!SelfProtection.mustBlock(context) || !SelfProtection.isLockedDown(context)) return
+        SettingsTask.clear(context)
+        openPinPage(context, SelfProtectionPolicy.SETTINGS)
+    }
+
+    private fun openPinPage(context: Context, packageName: String) {
+        BlockerLauncher.launch(context, LockedAppActivity.ownerPageIntent(context, GuardSurface.LOCKDOWN, packageName))
+    }
+
+    @Synchronized
+    private fun forget() {
+        front.forget()
+        asks.clear()
+        lockedFor = null
+        wasLocked = false
     }
 
     internal fun resetForTest() {
-        lastLookUtc = 0L
-        inFront = null
+        forget()
+        lastLockAtMs = null
+        unlockedAtMs = 0L
+    }
+}
+
+/** What can be done to Android's settings without the accessibility service. Android may ignore each of these. */
+internal object SettingsTask {
+    /**
+     * Ends the open pages of Settings, so that the recent apps cannot bring the device admin page back. Android's own
+     * page ends itself at once when it is started as a new task, and the flags end the old task before that.
+     */
+    fun clear(context: Context) {
+        runCatching {
+            context.startActivity(
+                Intent().setClassName(SelfProtectionPolicy.SETTINGS, SelfProtectionPolicy.DEVICE_ADMIN_PAGE).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                )
+            )
+        }
+    }
+
+    fun goHome(context: Context) {
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
     }
 }

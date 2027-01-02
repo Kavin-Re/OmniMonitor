@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
+import com.omnimonitor.app.core.PermissionChecker
 import com.omnimonitor.app.core.database.AppDatabase
 import com.omnimonitor.app.core.database.dao.LockDao
 import com.omnimonitor.app.core.notifications.NotificationTier
@@ -34,18 +35,23 @@ object SelfProtection {
     /** Turn on only when [OwnerAuth.isCredentialConfigured]. Written at once, because the process may be killed next. */
     fun setEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).apply {
-            if (!enabled) remove(KEY_ADMIN_LOST).remove(KEY_WATCHER_LOST)
+            if (!enabled) {
+                remove(KEY_ADMIN_LOST).remove(KEY_WATCHER_LOST)
+                GuardAccess.entries.forEach { remove(it.lostKey) }
+            }
         }.commit()
     }
 
     /** Remembers whether device admin went away without the PIN. */
     fun setAdminLost(context: Context, lost: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ADMIN_LOST, lost).commit()
+        LockdownWatch.wake()
     }
 
     /** Remembers whether the accessibility service was switched off without the PIN. */
     fun setWatcherLost(context: Context, lost: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WATCHER_LOST, lost).commit()
+        LockdownWatch.wake()
     }
 
     fun isWatcherLost(context: Context): Boolean =
@@ -65,15 +71,22 @@ object SelfProtection {
     }
 
     /**
-     * True after device admin or the accessibility service was turned off without the PIN, until it is on again. Settings then stays closed, because
-     * without the admin one page there is enough to stop or remove OmniGuard. The PIN page belongs to OmniGuard itself,
-     * so it can always be reached, and it leads straight to turning the missing one on.
+     * True after device admin, the accessibility service or something in [GuardAccess] was turned off without the PIN,
+     * until it is on again. Settings then stays closed, because without the admin one page there is enough to stop or
+     * remove OmniGuard. The PIN page belongs to OmniGuard itself, so it can always be reached, and it leads straight to
+     * turning the missing one on.
      */
     fun isLockedDown(context: Context): Boolean {
         if (!isGuarding(context)) return false
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return prefs.getBoolean(KEY_ADMIN_LOST, false) && !isAdminActive(context) ||
-            prefs.getBoolean(KEY_WATCHER_LOST, false) && !UrlBarGamingWatcher.isRunning.value
+            prefs.getBoolean(KEY_WATCHER_LOST, false) && !UrlBarGamingWatcher.isRunning.value ||
+            GuardAccess.entries.any { prefs.getBoolean(it.lostKey, false) && !it.isOn(context) }
+    }
+
+    /** The lock of the accessibility service keeps the fingerprint. Device admin makes Android ask for the PIN. */
+    fun lockPhone(context: Context) {
+        if (!OmniDeviceAdminReceiver.lockPhone()) lockThroughAdmin(context)
     }
 
     /** True on a protected phone and on a child's phone. */
@@ -270,21 +283,20 @@ object OwnerWindow {
 
     /** After the PIN. Pages that were left with Home are opened again. The others are still below the PIN page. */
     fun returnTo(activity: android.app.Activity, surface: GuardSurface, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        // Android may have ended such a page meanwhile, and the home screen would end the window before it is open again.
+        if (surface == GuardSurface.PARENT_PAGE) state = State(nowElapsedMs, endsOnLeave = false)
         if (surface != GuardSurface.LOCKDOWN && !surface.isLeftAtOnce) return
         state = State(nowElapsedMs, endsOnLeave = true, staysOpenUntilMs = nowElapsedMs + SETTLE_MS)
         if (surface == GuardSurface.LOCKDOWN) {
             runCatching {
-                activity.startActivity(
-                    if (!SelfProtection.isAdminActive(activity)) SelfProtection.requestAdminIntent(activity)
-                    else Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+                activity.startActivity(repairIntent(activity))
             }
             return
         }
         // Settings closes this page at once when it gets a task of its own, or an action that asks to add the admin.
         val opened = surface == GuardSurface.DEVICE_ADMIN && runCatching {
             activity.startActivity(
-                Intent().setClassName(SelfProtectionPolicy.SETTINGS, DEVICE_ADMIN_PAGE)
+                Intent().setClassName(SelfProtectionPolicy.SETTINGS, SelfProtectionPolicy.DEVICE_ADMIN_PAGE)
                     .putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, SelfProtection.adminComponent(activity))
             )
         }.isSuccess
@@ -292,7 +304,15 @@ object OwnerWindow {
         if (!opened) startAppInfo(activity)
     }
 
-    private const val DEVICE_ADMIN_PAGE = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd"
+    /** The page that turns on again what is missing. */
+    private fun repairIntent(activity: android.app.Activity): Intent {
+        val lost = GuardAccess.entries.firstOrNull { !it.isOn(activity) && it.isLost(activity) }
+        return when {
+            !SelfProtection.isAdminActive(activity) -> SelfProtection.requestAdminIntent(activity)
+            lost != null && UrlBarGamingWatcher.isRunning.value -> lost.settingsIntent(activity)
+            else -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
 
     fun isOpen(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
         state?.let { nowElapsedMs - it.openedAtMs in 0 until TTL_MS } == true
@@ -303,6 +323,87 @@ object OwnerWindow {
         accessibilityOpenedAtMs = null
         val open = state ?: return
         if (open.endsOnLeave && nowElapsedMs >= open.staysOpenUntilMs) close()
+    }
+}
+
+/** What OmniGuard needs to see which page is open and to come in front of it. "Reset app preferences" takes both away. */
+enum class GuardAccess(private val key: String, val label: String) {
+    USAGE("usage", "Usage Access") {
+        override fun isOn(context: Context) = PermissionChecker.hasUsageStatsPermission(context)
+        override fun settingsIntent(context: Context) = page(context, Settings.ACTION_USAGE_ACCESS_SETTINGS)
+    },
+    OVERLAY("overlay", "Display Over Other Apps") {
+        override fun isOn(context: Context) = Settings.canDrawOverlays(context)
+        override fun settingsIntent(context: Context) = page(context, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+    };
+
+    abstract fun isOn(context: Context): Boolean
+    abstract fun settingsIntent(context: Context): Intent
+
+    internal val lostKey get() = "${key}_lost"
+    private val wasOnKey get() = "${key}_was_on"
+
+    internal fun page(context: Context, action: String): Intent =
+        Intent(action, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun isLost(context: Context): Boolean = prefs(context).getBoolean(lostKey, false)
+
+    /** True when this went away just now and nobody showed the PIN. */
+    private fun wentAway(context: Context): Boolean {
+        val prefs = prefs(context)
+        if (isOn(context)) {
+            if (!prefs.getBoolean(wasOnKey, false) || prefs.getBoolean(lostKey, false)) {
+                prefs.edit().putBoolean(wasOnKey, true).putBoolean(lostKey, false).commit()
+            }
+            return false
+        }
+        if (!prefs.getBoolean(wasOnKey, false)) return false
+        val isTampering = SelfProtection.mustBlock(context)
+        prefs.edit().putBoolean(wasOnKey, false).putBoolean(lostKey, isTampering).commit()
+        return isTampering
+    }
+
+    companion object {
+        private fun prefs(context: Context) = context.getSharedPreferences("omni_self_protection", Context.MODE_PRIVATE)
+
+        /** Locks the phone when something was taken away without the PIN. Returns true then. */
+        @Synchronized
+        fun check(context: Context): Boolean {
+            // All of them, so that one lock covers what was lost together.
+            val isTampering = entries.map { it.wentAway(context) }.any { it }
+            if (isTampering) {
+                LockdownWatch.wake()
+                SelfProtection.lockPhone(context)
+            }
+            return isTampering
+        }
+    }
+}
+
+/** Places on this phone where OmniGuard does not run: other users, and profiles such as Private Space. */
+object OtherSpaces {
+    private const val KEY_KNOWN = "known_profiles"
+    private const val NOTIFICATION_ID = 9424
+
+    /** Tells the parent once about every new profile. */
+    suspend fun check(context: Context) {
+        if (!SelfProtection.isGuarding(context)) return
+        val count = runCatching { context.getSystemService(android.os.UserManager::class.java).userProfiles.size }.getOrNull() ?: return
+        val prefs = context.getSharedPreferences("omni_self_protection", Context.MODE_PRIVATE)
+        val known = prefs.getInt(KEY_KNOWN, 1)
+        if (count != known) prefs.edit().putInt(KEY_KNOWN, count).commit()
+        if (count > known) SelfProtection.reportTampering(
+            context, "OTHER_PROFILE_FOUND", "OmniGuard has news for a parent",
+            "This phone has a separate space with its own apps. Tap for details.", NOTIFICATION_ID
+        )
+    }
+
+    suspend fun onOtherUserOpened(context: Context) {
+        if (!SelfProtection.isGuarding(context)) return
+        SelfProtection.reportTampering(
+            context, "OTHER_USER_OPENED", "OmniGuard has news for a parent",
+            "Another user was opened on this phone. Tap for details.", NOTIFICATION_ID
+        )
     }
 }
 
@@ -350,6 +451,19 @@ object AccessibilityKeeper {
         if (!SelfProtection.mustBlock(context) || !wasOn(context) || isSwitchedOn(context) || AdvancedProtection.blocksWatcher(context)) return
         SelfProtection.setWatcherLost(context, true)
         SelfProtection.lockThroughAdmin(context)
+    }
+
+    /**
+     * The service was switched off while this app was not running, so nothing told it. Permission switches end the app,
+     * and then the page of the service is open for a moment. Returns true when this was noticed just now.
+     */
+    fun noticeIfSwitchedOff(context: Context): Boolean {
+        if (UrlBarGamingWatcher.isRunning.value || SelfProtection.isWatcherLost(context) || !SelfProtection.mustBlock(context) ||
+            !wasOn(context) || isSwitchedOn(context) || AdvancedProtection.blocksWatcher(context)
+        ) return false
+        SelfProtection.setWatcherLost(context, true)
+        SelfProtection.lockThroughAdmin(context)
+        return true
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

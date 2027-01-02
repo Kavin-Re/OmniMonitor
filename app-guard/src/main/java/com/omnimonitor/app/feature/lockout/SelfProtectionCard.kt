@@ -50,7 +50,9 @@ data class SelfProtectionState(
     val debuggingBlocked: Boolean = false,
     val watcherForbidden: Boolean = false,
     val lockedDown: Boolean = false,
-    val settingsNeedPin: Boolean = false
+    val settingsNeedPin: Boolean = false,
+    /** What was taken away without the PIN and is still missing. */
+    val lostAccess: GuardAccess? = null
 ) {
     val summary: Pair<String, StatusTone>
         get() = when {
@@ -70,6 +72,7 @@ data class SelfProtectionState(
             hardened = DeviceOwnerEnforcer.isHardened(context),
             watcherForbidden = AdvancedProtection.blocksWatcher(context),
             lockedDown = SelfProtection.isLockedDown(context),
+            lostAccess = GuardAccess.entries.firstOrNull { it.isLost(context) && !it.isOn(context) },
             settingsNeedPin = SelfProtection.settingsNeedPin(context),
             debuggingBlocked = DeviceOwnerEnforcer.isDebuggingBlocked(context),
             canRestoreWatcher = AccessibilityKeeper.canRestore(context),
@@ -173,6 +176,19 @@ fun SelfProtectionCard(
                 },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Turn On in Accessibility") }
+        }
+        state.lostAccess?.takeIf { state.enabled }?.let { lost ->
+            Text(
+                "${lost.label} was turned off without the PIN. Android Settings stays closed until it is on again.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
+            )
+            Button(
+                onClick = {
+                    OwnerWindow.open(endsOnLeave = true)
+                    runCatching { context.startActivity(lost.settingsIntent(context)) }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Turn On ${lost.label}") }
         }
         if (state.enabled && (!state.adminActive || !state.watcherOn)) {
             OutlinedButton(

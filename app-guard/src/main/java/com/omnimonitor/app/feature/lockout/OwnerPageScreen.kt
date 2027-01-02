@@ -103,6 +103,7 @@ fun OwnerPageScreen(surface: GuardSurface, onAllowed: () -> Unit, onLeave: () ->
             Text(
                 if (surface == GuardSurface.LOCKDOWN) "The next page turns on one setting of OmniGuard. After that, Settings opens as usual."
                 else if (surface == GuardSurface.SETTINGS_PIN) "With the PIN it opens until you leave Settings, for 10 minutes at most."
+                else if (surface == GuardSurface.PARENT_PAGE) "With the PIN it opens for 2 minutes. If it is gone, open it again. No app time is given."
                 else if (surface == GuardSurface.TIME_OUT) "The PIN ends the break at once. Otherwise it ends by itself."
                 else "With the PIN it opens for 2 minutes, or until you leave it. No app time is given.",
                 style = MaterialTheme.typography.bodySmall,

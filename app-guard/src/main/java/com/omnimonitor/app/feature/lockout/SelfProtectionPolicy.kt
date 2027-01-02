@@ -15,6 +15,12 @@ enum class GuardSurface(/** Shown to whoever opened the page, often a child. So 
     DEVELOPER_OPTIONS("Developer options are protected on this phone."),
     CHILD_SETTINGS("These settings are protected by a parent."),
 
+    /** Resets Usage Access and the other permissions of every app, also of OmniGuard. */
+    RESET_APPS("This page needs the parent's PIN or code."),
+
+    /** Ordinary pages that adults open too, such as "Security & privacy" or the list of users. Opening one is no attempt. */
+    PARENT_PAGE("This page needs the parent's PIN or code."),
+
     /** Every page of Settings, after device admin was turned off without the PIN. */
     LOCKDOWN("Settings needs the parent's PIN or code right now."),
 
@@ -27,7 +33,7 @@ enum class GuardSurface(/** Shown to whoever opened the page, often a child. So 
     /** Nobody opens these pages often or by accident, so opening one starts the break. */
     val startsTimeOut: Boolean
         get() = this == UNINSTALL || this == DEVICE_ADMIN || this == ADMIN_LIST || this == APP_INFO ||
-            this == ACCESSIBILITY || this == SPECIAL_ACCESS
+            this == ACCESSIBILITY || this == SPECIAL_ACCESS || this == RESET_APPS
 
     /** A single tap there can remove OmniGuard, so the page is left at once instead of only being covered. */
     val isLeftAtOnce: Boolean get() = this == UNINSTALL || this == DEVICE_ADMIN
@@ -71,6 +77,12 @@ data class SystemTerms(
     val fullAccessCard: Set<String> = emptySet(),
     val notificationAccessCard: Set<String> = emptySet(),
     val adminListTitle: Set<String> = emptySet(),
+    /** The question that stands before everything is reset. */
+    val resetAppsQuestion: Set<String> = emptySet(),
+    /** "All %1$s notifications" with our name filled in. */
+    val notificationSwitch: Set<String> = emptySet(),
+    /** Titles of the pages for other users and for Private Space. */
+    val usersTitle: Set<String> = emptySet(),
     /** Buttons and rows that lead to a protected page. */
     val leadsToPage: Set<String> = emptySet()
 )
@@ -82,7 +94,8 @@ data class HeldAccess(
     val usage: Boolean = false,
     val overlay: Boolean = false,
     val listener: Boolean = false,
-    val unrestrictedBattery: Boolean = false
+    val unrestrictedBattery: Boolean = false,
+    val notifications: Boolean = false
 )
 
 /**
@@ -95,6 +108,9 @@ object SelfProtectionPolicy {
 
     /** One UI keeps the accessibility pages, with the switch of each service, in an app of their own. */
     const val SAMSUNG_ACCESSIBILITY = "com.samsung.accessibility"
+
+    const val DEVICE_ADMIN_PAGE = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd"
+    const val SYSTEM_UI = "com.android.systemui"
 
     const val PERMISSION_CONTROLLER = "com.android.permissioncontroller"
 
@@ -125,6 +141,14 @@ object SelfProtectionPolicy {
     private val APP_INFO_CLASSES = listOf("InstalledAppDetails", "AppInfoDashboard", "ApplicationsDetailsActivity")
     private val COVERED_CLASSES = APP_INFO_CLASSES +
         listOf("DeviceAdminAdd", "DeviceAdminSettings", "AccessibilityDetailsSettings", "SpaActivity")
+    private val NOTIFICATION_CLASSES = listOf("AppNotificationSettings", "ChannelNotificationSettings")
+
+    /**
+     * Pages with a switch that ends OmniGuard or its service. Since Android 14 their content is hidden from every
+     * accessibility service that is no tool for people with disabilities, and no event tells about them.
+     */
+    private val PERMISSION_CLASSES =
+        listOf("SafetyCenter", "ManagePermissionsActivity", "AppPermissionActivity", "ReviewAccessibilityServicesActivity")
     /** Pages of the installer that only an install or update has. */
     private val INSTALL_IDS = listOf("install_confirm_question", "install_success", "install_failed", "installing", "staging")
     private val APP_INFO_BUTTON_IDS = setOf("force_stop_button", "uninstall_button", "left_button", "right_button", "button3")
@@ -186,6 +210,9 @@ object SelfProtectionPolicy {
         if (!held.deviceOwner &&
             ("DevelopmentSettings" in page.activityClass || terms.developerTitle.any { page.title.isLabel(it) })
         ) return GuardSurface.DEVELOPER_OPTIONS
+        if (page.shows(terms.resetAppsQuestion)) return GuardSurface.RESET_APPS
+        // A Device Owner forbids new users by itself.
+        if (!held.deviceOwner && (isUsersPage(page) || terms.usersTitle.any { page.title.isLabel(it) })) return GuardSurface.PARENT_PAGE
         if (held.admin) {
             if (page.shows(ADMIN_WARNING)) return GuardSurface.DEVICE_ADMIN
             // The list is one tap away from the page that turns OmniGuard's admin off.
@@ -198,6 +225,12 @@ object SelfProtectionPolicy {
         if (held.listener && page.packageName in PERMISSION_APPS &&
             (page.shows(terms.notificationAccessCard) || page.shows("Review app with access to your notifications"))
         ) return GuardSurface.SPECIAL_ACCESS
+        // Up to Android 13 these can be read, so the pages of other apps stay open there.
+        if (page.packageName in PERMISSION_APPS && "SafetyCenter" !in page.activityClass && isClosedUnread(page)) return GuardSurface.PARENT_PAGE
+        // Turning off notifications ends the app, and with them the messages for a parent.
+        if (held.notifications && (page.shows(terms.notificationSwitch) || NOTIFICATION_CLASSES.any { it in page.activityClass })) {
+            return GuardSurface.SPECIAL_ACCESS
+        }
         return when {
             held.admin && (page.simpleClass == "DeviceAdminAdd" || page.shows(terms.removeAdmin)) -> GuardSurface.DEVICE_ADMIN
             held.admin && page.shows(terms.adminListTitle) -> GuardSurface.ADMIN_LIST
@@ -220,9 +253,30 @@ object SelfProtectionPolicy {
      * page that asks for the screen lock and the empty home screen that Android shows while it starts.
      */
     fun isClosedInLockdown(page: SystemPage): Boolean = when {
-        page.packageName in PERMISSION_APPS -> "SafetyCenter" in page.activityClass
+        page.packageName in PERMISSION_APPS || page.packageName == SYSTEM_UI -> isClosedUnread(page)
         page.packageName !in SETTINGS_APPS -> false
         else -> page.simpleClass != "FallbackHome" && !page.simpleClass.startsWith("Confirm")
+    }
+
+    /** Pages that are closed by their name alone, because what is on them may be hidden from us. */
+    fun isClosedUnread(page: SystemPage): Boolean = when (page.packageName) {
+        in PERMISSION_APPS -> PERMISSION_CLASSES.any { it in page.activityClass }
+        SYSTEM_UI, SETTINGS -> isUsersPage(page)
+        else -> false
+    }
+
+    private fun isUsersPage(page: SystemPage): Boolean = when (page.packageName) {
+        SYSTEM_UI -> "CreateUserActivity" in page.activityClass
+        SETTINGS -> "UserSettingsActivity" in page.activityClass || "PrivateSpaceSetupActivity" in page.activityClass
+        else -> false
+    }
+
+    /** One or two taps there can switch off or remove OmniGuard. */
+    fun canRemoveGuard(page: SystemPage): Boolean = when (page.packageName) {
+        in INSTALLERS -> "Uninstall" in page.activityClass
+        in PERMISSION_APPS -> isClosedUnread(page)
+        in SETTINGS_APPS -> (APP_INFO_CLASSES + "DeviceAdminAdd" + "AccessibilityDetailsSettings").any { it in page.activityClass }
+        else -> false
     }
 
     /** Judged by its name alone, so that it is covered before anything on it was read. */
@@ -271,7 +325,7 @@ object SelfProtectionPolicy {
 
 /** Reads [SystemTerms] from the installed system apps. Names that a maker removed are left out. */
 class SystemTermsReader(private val read: (packageName: String, resource: String) -> String?) {
-    fun termsFor(packageName: String, serviceLabel: String): SystemTerms {
+    fun termsFor(packageName: String, serviceLabel: String, appLabel: String = ""): SystemTerms {
         fun terms(vararg names: String) = names.mapNotNull { read(packageName, it) }.map(::parts).filter { it.isNotEmpty() }.toSet()
         return when (packageName) {
             SelfProtectionPolicy.SYSTEM -> SystemTerms(safeModeTitle = terms("reboot_safemode_title"))
@@ -307,7 +361,11 @@ class SystemTermsReader(private val read: (packageName: String, resource: String
                     .filter { "%1\$s" in it }.map { plain(it.replace("%1\$s", serviceLabel)) }.toSet(),
                 developerTitle = terms("development_settings_title"),
                 adminListTitle = terms("manage_device_admin", "select_device_admin_msg"),
-                leadsToPage = terms("uninstall_text")
+                resetAppsQuestion = terms("reset_app_preferences_title"),
+                notificationSwitch = listOfNotNull(read(packageName, "notification_app_switch_label"))
+                    .filter { "%1\$s" in it && appLabel.isNotBlank() }.map { plain(it.replace("%1\$s", appLabel)) }.toSet(),
+                usersTitle = terms("user_settings_title", "private_space_title"),
+                leadsToPage = terms("uninstall_text", "reset_app_preferences")
             )
         }
     }

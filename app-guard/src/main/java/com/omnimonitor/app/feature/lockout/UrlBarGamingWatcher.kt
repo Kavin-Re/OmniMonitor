@@ -347,6 +347,12 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         private const val REOPENED_AFTER_MS = 500L
         private const val LOCK_GAP_MS = 10_000L
 
+        /** How long and how often the name of a page is looked up while its content is hidden. */
+        private const val HIDDEN_LOOK_MS = 3_000L
+        private const val HIDDEN_STEP_MS = 100L
+        private const val HIDDEN_LAST_LOOK_MS = 300L
+        private const val NAMED_FRESH_MS = 10_000L
+
         private const val WINDOWS = "windows"
         private const val YOUTUBE = "com.google.android.youtube"
         private const val SHORTS_STEP_MS = 250L
@@ -624,6 +630,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     override fun onDestroy() {
         markStopped()
         readHandler.removeCallbacks(trailingRead)
+        readHandler.removeCallbacks(hiddenLook)
         closeHandler.removeCallbacksAndMessages(null)
         if (reading.isInitialized()) reading.value.quitSafely()
         ownerPageHandler.removeCallbacksAndMessages(null)
@@ -744,9 +751,71 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         onReader {
             waitingToBeRead.remove(WINDOWS)
             val shown = refreshVisiblePackages()
-            guardSystemPages(null, shown)
+            if (guardSystemPages(null, shown)) return@onReader
+            hiddenUntilMs = android.os.SystemClock.elapsedRealtime() + HIDDEN_LOOK_MS
+            looksAgain = true
+            findHiddenPage()
         }
     }
+
+    /** True while an app's window is on screen whose content Android does not show to this service. */
+    @Volatile
+    private var hasHiddenWindow = false
+    private val namedPages = PagesInFront()
+
+    @Volatile
+    private var hiddenUntilMs = 0L
+
+    /** Android writes down the name of a page a moment after its window. */
+    @Volatile
+    private var looksAgain = false
+    private val hiddenLook = Runnable {
+        onReader {
+            refreshVisiblePackages()
+            findHiddenPage()
+        }
+    }
+
+    /** No event tells about a hidden page, so its name is looked up whenever the windows change, and while one is there. */
+    private fun findHiddenPage() {
+        readHandler.removeCallbacks(hiddenLook)
+        val found = hiddenPage()
+        if (found != null) {
+            onMain { closePage(found) }
+            return
+        }
+        if (hasHiddenWindow && android.os.SystemClock.elapsedRealtime() < hiddenUntilMs) {
+            readHandler.postDelayed(hiddenLook, HIDDEN_STEP_MS)
+        } else if (looksAgain) {
+            looksAgain = false
+            readHandler.postDelayed(hiddenLook, HIDDEN_LAST_LOOK_MS)
+        }
+    }
+
+    private fun hiddenPage(): FoundPage? {
+        if (!SelfProtection.mustBlock(applicationContext)) return null
+        val surface = if (SelfProtection.isLockedDown(applicationContext)) GuardSurface.LOCKDOWN else GuardSurface.PARENT_PAGE
+        val now = System.currentTimeMillis()
+        val isOwner = DeviceOwnerEnforcer.isDeviceOwner(this)
+        val named = namedPages.look(applicationContext).lastOrNull {
+            SelfProtectionPolicy.isClosedUnread(it.page) &&
+                !(isOwner && it.page.packageName !in SelfProtectionPolicy.PERMISSION_APPS) &&
+                // A page whose app was ended may never be reported as closed. Then there is no window either.
+                (now - it.resumedAtUtc < NAMED_FRESH_MS || hasHiddenWindow || it.page.packageName in UrlBarGamingWatcher.interactiveWindowPackages)
+        }
+        // Up to Android 13 the page can be read, and then only the one about OmniGuard is closed.
+        if (named != null && (surface == GuardSurface.LOCKDOWN || !canBeRead(named.page))) {
+            return FoundPage(surface, named.page.packageName, isOwnPage = true)
+        }
+        // Without Usage Access nothing has a name, and it is only gone when somebody took it away.
+        if (surface == GuardSurface.LOCKDOWN && hasHiddenWindow &&
+            !com.omnimonitor.app.core.PermissionChecker.hasUsageStatsPermission(this)
+        ) return FoundPage(surface, SelfProtectionPolicy.PERMISSION_CONTROLLER, isOwnPage = true)
+        return null
+    }
+
+    private fun canBeRead(page: SystemPage) =
+        page.packageName in SelfProtectionPolicy.PERMISSION_APPS && page.packageName in UrlBarGamingWatcher.interactiveWindowPackages
 
     /** One tap before the protected page. */
     private fun coverBeforeThePageOpens(pkg: String, event: AccessibilityEvent) {
@@ -788,9 +857,11 @@ class UrlBarGamingWatcherService : AccessibilityService() {
      * from an app sends one from the launcher, which this service does not always look at.
      */
     internal fun refreshVisiblePackages(): List<ShownWindow> = runCatching {
-        val shown = windows.mapNotNull { window ->
-            window.root?.let { window.isInPictureInPictureMode to ShownWindow(it, window.title) }
+        val all = windows.map { it to it.root }
+        hasHiddenWindow = all.any { (window, root) ->
+            root == null && window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
         }
+        val shown = all.mapNotNull { (window, root) -> root?.let { window.isInPictureInPictureMode to ShownWindow(it, window.title) } }
         fun packagesOf(floating: Boolean) =
             shown.filter { it.first == floating }.mapNotNullTo(mutableSetOf()) { it.second.root.packageName?.toString() }
         val fullSize = packagesOf(floating = false)
@@ -1092,7 +1163,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         val shown = refreshVisiblePackages()
         val visible = UrlBarGamingWatcher.interactiveWindowPackages - UrlBarGamingWatcher.pictureInPicturePackages
         val watched = visible.filter { it in WATCHED_SYSTEM_PACKAGES }
-        val found = if (watched.isEmpty()) null else pageToClose(watched, null, shown)?.takeIf { it.surface != null }
+        val found = (if (watched.isEmpty()) null else pageToClose(watched, null, shown)?.takeIf { it.surface != null }) ?: hiddenPage()
         if (found != null) cancelOnPage(found, shown)
         return Look(
             found,
@@ -1307,7 +1378,7 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
     private fun termsOf(pkg: String): SystemTerms =
         termsCache.getOrPut("$pkg|${resources.configuration.locales.toLanguageTags()}") {
-            SystemTermsReader(::readString).termsFor(pkg, ownLabels.accessibilityService)
+            SystemTermsReader(::readString).termsFor(pkg, ownLabels.accessibilityService, ownLabels.app)
         }
 
     private fun readString(pkg: String, name: String): String? = SystemStrings.read(packageManager, pkg, name)
@@ -1318,7 +1389,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         usage = com.omnimonitor.app.core.PermissionChecker.hasUsageStatsPermission(this),
         overlay = android.provider.Settings.canDrawOverlays(this),
         listener = androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName),
-        unrestrictedBattery = getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        unrestrictedBattery = getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
+        notifications = com.omnimonitor.app.core.notifications.NotificationAccess.isOn(this)
     )
 
     /** Labels such as "Force stop" in the phone's current language, read from the Settings app itself. */
