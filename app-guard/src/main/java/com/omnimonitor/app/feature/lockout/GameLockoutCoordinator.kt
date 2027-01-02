@@ -144,7 +144,13 @@ object GameLockoutCoordinator {
     /** The app opened last, not counting our own screens, so leaving the mindful pause is not a new opening. */
     private var openedPkg: String? = null
     private var enrollmentCheckedFor: String? = null
-    private var webAppHosts = WebAppHosts()
+    private var webAppHosts: WebAppHosts? = null
+
+    /** Null until the limits were read once. */
+    private var limitedWebApps: Set<String>? = null
+
+    /** Apps that count as shown although Android only reports them as paused, such as a floating video. */
+    private var shownWhilePaused: Set<String> = emptySet()
 
     @Volatile
     var sleepSchedule: LockScheduleWindow = LockScheduleWindow(
@@ -824,6 +830,7 @@ object GameLockoutCoordinator {
             IdlePauseDetector.reset()
             refreshWidgetOnChange(context, "off")
             cancelLiveCountdownNotification(context)
+            UsageAccumulator.countedUntil = CountedUntil.now(context, SystemClock.elapsedRealtime())
             saveUsage(context, dao)
             publishAndReconcile(context, dao, DesiredLockState())
             return
@@ -831,7 +838,7 @@ object GameLockoutCoordinator {
 
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowUptime = SystemClock.uptimeMillis()
-        val deltaMs = if (lastTickElapsedMs in 1 until nowElapsed) {
+        var deltaMs = if (lastTickElapsedMs in 1 until nowElapsed) {
             usedSinceLastTick(
                 elapsedMs = nowElapsed - lastTickElapsedMs,
                 awakeMs = nowUptime - lastTickUptimeMs,
@@ -849,7 +856,9 @@ object GameLockoutCoordinator {
         lastTickCounted = isInteractive && !isKeyguardLocked
         val interruptionFilter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
+        if (limitedWebApps == null) limitedWebApps = webAppsOf(enabledRules.flatMap { dao.getMembersForRule(it.ruleId) })
         val (foregroundPkg, rawMultiWindowPkgs) = queryVisiblePackages(context, nowUtc)
+        if (catchUp(context, dao, enabledRules, nowUtc, nowElapsed)) deltaMs = 0L
         if (foregroundPkg != null && foregroundPkg != enrollmentCheckedFor && foregroundPkg != context.packageName) {
             enrollmentCheckedFor = foregroundPkg
             runCatching { NewAppEnroller.enroll(context, listOf(foregroundPkg)) }
@@ -857,7 +866,7 @@ object GameLockoutCoordinator {
         val mediaPlayingShared = com.omniguard.app.GuardNotificationListenerService.activePlayingPackages
             .filter { it in SharedAppSessionManager.SHARED_APP_PACKAGES }
         val multiWindowPkgs = rawMultiWindowPkgs + mediaPlayingShared
-        val urlMatch = UrlBarGamingWatcher.openPage()
+        val urlMatch = OpenPageMemory.openPage(context, nowElapsed)
         val activeWebGameTag = if (urlMatch != null &&
             (foregroundPkg == urlMatch.browserPackage || urlMatch.browserPackage in multiWindowPkgs)
         ) {
@@ -893,9 +902,9 @@ object GameLockoutCoordinator {
         val callActive = isCallActive(context, foregroundPkg)
         val callRinging = isCallRinging(context)
         // Next to a call or while the phone rings, the other half of a split screen can still be played.
-        val besideCall = onScreen - setOfNotNull(foregroundPkg?.takeIf { !callRinging }) - UrlBarGamingWatcher.pictureInPicturePackages
+        val besideCall = onScreen - setOfNotNull(foregroundPkg?.takeIf { !callRinging }) - UrlBarGamingWatcher.pictureInPicturePackages - shownWhilePaused
         val isSplitScreen = onScreen.count {
-            !it.startsWith("webgame:") && it !in UrlBarGamingWatcher.pictureInPicturePackages &&
+            !it.startsWith("webgame:") && it !in UrlBarGamingWatcher.pictureInPicturePackages && it !in shownWhilePaused &&
                 !SharedAppSessionManager.isTransientSystemOrIme(it, context.packageName)
         } > 1
         val hasLiveAccessibility = UrlBarGamingWatcher.isWorking(context)
@@ -935,13 +944,12 @@ object GameLockoutCoordinator {
         val appPassTargets = appPassTimers.mapTo(mutableSetOf()) { it.packageName }
         var appPassAnnounced = false
         var youtubeHeld = false
+        val webAppsNow = mutableSetOf<String>()
         for (rule in enabledRules) {
             val cycleKey = LockPolicyEngine.computeCycleKey(nowUtc, rule.zoneId, rule.resetHour)
             val rows = dao.getMembersForRule(rule.ruleId)
-            val baseMembers = rows.filter { !it.excluded }.mapTo(mutableSetOf()) { it.packageName }
-            if (rule.ruleId == DEFAULT_GAMES_POOL_ID && INSTANT_APP in visiblePackages &&
-                rows.none { it.excluded && it.packageName == INSTANT_APPS_SUPERVISOR }
-            ) baseMembers += INSTANT_APP
+            val baseMembers = limitedAppsOf(rule, rows, visiblePackages)
+            webAppsNow += webAppsOf(rows)
             val includeWebTarget = activeWebGameTag != null && (
                 // Websites belong to the daily limit. A separate limit counts only the apps that were chosen for it.
                 rule.ruleId == DEFAULT_GAMES_POOL_ID ||
@@ -1331,6 +1339,7 @@ object GameLockoutCoordinator {
             }
         }
         limitedAppVisible = sawLimitedApp
+        limitedWebApps = webAppsNow
         val youtubePassLeftMs = if (youtubeHeld) 0L else appPassTimers
             .filter { appPassKey(it.packageName) == SharedAppSessionManager.CANONICAL_YOUTUBE_WEB_KEY }
             .maxOfOrNull { it.expiresAtUtc - nowUtc } ?: 0L
@@ -1357,6 +1366,7 @@ object GameLockoutCoordinator {
             lastObservedForegroundPkg = foregroundPkg
         }
         runtimeStates = runtimeByRule
+        UsageAccumulator.countedUntil = CountedUntil.now(context, nowElapsed)
         if (!sawLimitedApp || !isInteractive) saveUsage(context, dao)
         else if (UsageAccumulator.flushIfDue(dao, nowElapsed)) saveRuntimeStates(context)
         countdown?.let {
@@ -1534,7 +1544,11 @@ object GameLockoutCoordinator {
         foregroundCursor = ForegroundEventCursor()
         openedPkg = null
         enrollmentCheckedFor = null
-        webAppHosts = WebAppHosts()
+        webAppHosts = null
+        limitedWebApps = null
+        shownWhilePaused = emptySet()
+        UsageCatchUp.resetForTest()
+        OpenPageMemory.resetForTest()
         lastObservedForegroundPkg = null
         lastWidgetState = null
     }
@@ -1876,12 +1890,49 @@ object GameLockoutCoordinator {
     private fun queryVisiblePackages(context: Context, nowUtc: Long): Pair<String?, Set<String>> {
         return runCatching {
             val state = foregroundCursor.update(
-                wallNowMs = System.currentTimeMillis(),
+                wallNowMs = WallClock.nowMs(),
                 trustedNowMs = nowUtc,
                 elapsedMs = SystemClock.elapsedRealtime()
-            ) { start, end -> webAppHosts.attribute(UsageEventStream.read(context, start, end).orEmpty()) }
+            ) { start, end -> UsageEventStream.read(context, start, end)?.let { webApps(context).attribute(it, webAppGuess(context)) } }
             UrlBarGamingWatcherService.instance?.refreshVisiblePackages()
-            state.latest to state.visible + UrlBarGamingWatcher.interactiveWindowPackages
+            // The accessibility service sees the windows themselves, and our own page may lie over a game that it locks.
+            shownWhilePaused = if (UrlBarGamingWatcher.isRunning.value || state.latest == context.packageName) emptySet()
+            else state.visibleAt(WallClock.nowMs()) - state.visible
+            state.latest to state.visible + shownWhilePaused + UrlBarGamingWatcher.interactiveWindowPackages
         }.getOrDefault(null to emptySet())
+    }
+
+    private fun webApps(context: Context): WebAppHosts = webAppHosts
+        ?: WebAppHosts(context.getSharedPreferences(WebAppHosts.PREFS, Context.MODE_PRIVATE)).also { webAppHosts = it }
+
+    private fun webAppsOf(rows: List<LockRuleMemberEntity>): Set<String> =
+        rows.filter { !it.excluded && GameClassifier.isWebApp(it.packageName) }.mapTo(mutableSetOf()) { it.packageName }
+
+    /** Window titles belong to now, so they say nothing about a page that was opened long ago. */
+    private fun webAppGuess(context: Context): (List<String>, Long) -> String? = { startedBefore, openedAtMs ->
+        val titles = if (WallClock.nowMs() - openedAtMs > SLOW_TICK_MS) emptyList()
+        else UrlBarGamingWatcher.windowTitles.filterKeys(UrlBarGamingWatcher::isBrowser).values.flatten()
+        WebAppHosts.guess(startedBefore, limitedWebApps.orEmpty(), titles) { getHumanAppLabel(context, it) }
+    }
+
+    /** The apps that [rule] limits. An app opened with "Try now" belongs to the daily limit without being in its list. */
+    internal fun limitedAppsOf(rule: LockRuleEntity, rows: List<LockRuleMemberEntity>, open: Set<String>): MutableSet<String> {
+        val members = rows.filter { !it.excluded }.mapTo(mutableSetOf()) { it.packageName }
+        if (rule.ruleId == DEFAULT_GAMES_POOL_ID && INSTANT_APP in open &&
+            rows.none { it.excluded && it.packageName == INSTANT_APPS_SUPERVISOR }
+        ) members += INSTANT_APP
+        return members
+    }
+
+    /** Adds what was used while nobody watched. True when that includes the time since the last tick. */
+    private suspend fun catchUp(
+        context: Context, dao: LockDao, rules: List<LockRuleEntity>, nowUtc: Long, nowElapsed: Long
+    ): Boolean {
+        val found = runCatching {
+            UsageCatchUp.run(context, dao, rules, nowUtc, nowElapsed, webApps(context), webAppGuess(context))
+        }.getOrNull()
+        if (found == null || !found.hasTime) return false
+        runtimeStates = found.continueSessions(runtimeStates ?: RuleRuntimeStore.load(context, nowElapsed), rules, nowElapsed, nowUtc)
+        return found.untilNow
     }
 }

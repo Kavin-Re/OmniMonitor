@@ -360,8 +360,26 @@ object SharedAppSessionManager {
         activeAdultSession = AdultSessionState(target, duration, started, expires)
     }
 
+    /** The last session of this process, also when it is over by now. */
+    private var lastSavedTime: SavedParentTime? = null
+
+    /** For [UsageCatchUp]: whose time the last minutes were, as it is saved. */
+    @Synchronized
+    internal fun savedParentTime(context: Context): SavedParentTime? = readSavedTime(context) ?: lastSavedTime
+
+    private fun readSavedTime(context: Context): SavedParentTime? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return SavedParentTime(
+            target = prefs.getString(KEY_TARGET, null) ?: return null,
+            startElapsedMs = prefs.getLong(KEY_STARTED_ELAPSED, 0L),
+            endElapsedMs = prefs.getLong(KEY_EXPIRES_ELAPSED, -1L).takeIf { it > 0L },
+            bootCount = prefs.getInt(KEY_BOOT_COUNT, -1)
+        )
+    }
+
     /** Leaves the Shared Phone Mode switch, which lives in the same file, as it is. */
     private fun clearSessionKeys(context: Context) {
+        readSavedTime(context)?.let { lastSavedTime = it.endedNow(context, safeElapsedRealtime()) }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove(KEY_TARGET)
             .remove(KEY_DURATION)

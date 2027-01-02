@@ -31,6 +31,7 @@ class GuardStateRule : ExternalResource() {
     private fun reset() {
         ScreenWork.dispatcher = Handler(Looper.getMainLooper()).asCoroutineDispatcher()
         AppDatabase.replaceWhileClosed { }
+        WallClock.source = System::currentTimeMillis
         PrivilegedShellExecutor.testExecutor = null
         OwnerSession.clear()
         OwnerWindow.close()

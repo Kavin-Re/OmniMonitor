@@ -167,6 +167,7 @@ object ParentModeManager {
         idleOnHomeSinceElapsedMs = null
         context?.let {
             if (prefs(it).contains(KEY_STARTED_ELAPSED)) {
+                lastSavedTime = readSavedTime(it)?.endedNow(it, nowElapsedMs)
                 // Written at once: a mode that was ended must not come back when the process dies now.
                 prefs(it).edit()
                     .remove(KEY_STARTED_ELAPSED)
@@ -299,6 +300,23 @@ object ParentModeManager {
         startedAtElapsedMs = started
     }
 
+    /** The last time of this process, also when it is over by now. */
+    private var lastSavedTime: SavedParentTime? = null
+
+    /** For [UsageCatchUp]: whose time the last minutes were, as it is saved. */
+    @Synchronized
+    internal fun savedParentTime(context: Context): SavedParentTime? = readSavedTime(context) ?: lastSavedTime
+
+    private fun readSavedTime(context: Context): SavedParentTime? {
+        val prefs = prefs(context)
+        val started = prefs.getLong(KEY_STARTED_ELAPSED, -1L).takeIf { it >= 0L } ?: return null
+        val screenOff = prefs.getLong(KEY_SCREEN_OFF_ELAPSED, -1L).takeIf { it >= 0L }
+        return SavedParentTime(
+            target = null, startElapsedMs = started,
+            endElapsedMs = listOfNotNull(started + MAX_DURATION_MS, screenOff).min(), bootCount = prefs.getInt(KEY_BOOT_COUNT, -1)
+        )
+    }
+
     private fun mayHaveBeenLocked(context: Context, sinceMs: Long): Boolean = runCatching {
         if (!PermissionChecker.hasUsageStatsPermission(context)) return true
         val now = System.currentTimeMillis()
@@ -322,6 +340,7 @@ object ParentModeManager {
         screenOffSinceElapsedMs = null
         idleOnHomeSinceElapsedMs = null
         dreaming = false
+        lastSavedTime = null
     }
 
     private fun postOngoingNotification(context: Context) {

@@ -100,6 +100,10 @@ class FakeLockDao(private var totpConfig: TotpConfigEntity? = null) : LockDao {
     override suspend fun upsertTimer(timer: LockTimerEntity) { timers[timer.timerKey] = timer }
     override suspend fun getTimer(timerKey: String) = timers[timerKey]
     override suspend fun getActiveTimers() = timers.values.filter { it.active }
+    override suspend fun deleteTimer(timerKey: String) {
+        timers.remove(timerKey)
+    }
+
     override suspend fun deactivateTimer(timerKey: String) {
         timers.computeIfPresent(timerKey) { _, row -> row.copy(active = false) }
     }

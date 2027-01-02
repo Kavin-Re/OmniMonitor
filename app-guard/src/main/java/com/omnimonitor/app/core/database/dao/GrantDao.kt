@@ -20,6 +20,9 @@ interface GrantDao {
     @Query("SELECT * FROM lock_grants WHERE ruleId = :ruleId AND active = 1 AND expiresAtUtc > :nowUtc")
     suspend fun getLive(ruleId: String, nowUtc: Long): List<LockGrantEntity>
 
+    @Query("SELECT * FROM lock_grants WHERE ruleId = :ruleId AND type = :type AND active = 1 AND expiresAtUtc > :sinceUtc")
+    suspend fun getSince(ruleId: String, type: String, sinceUtc: Long): List<LockGrantEntity>
+
     @Query("SELECT * FROM lock_grants WHERE grantId = :grantId")
     suspend fun get(grantId: String): LockGrantEntity?
 

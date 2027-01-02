@@ -96,6 +96,10 @@ object GrantsLedger {
         }.forEach { dao.deactivateTimer(it.timerKey) }
     }
 
+    /** A parent's pauses that were on at [sinceUtc] or later, also when they are over now. */
+    internal suspend fun pausesSince(context: Context, ruleId: String, sinceUtc: Long): List<LockGrantEntity> =
+        grants(context).getSince(ruleId, TYPE_LOCK_NOW, sinceUtc)
+
     suspend fun endLockNow(context: Context, ruleId: String) = grants(context).endType(ruleId, TYPE_LOCK_NOW)
 
     /** Starts a pass. Whoever may grant one may also end "Lock now", so this clears it. */

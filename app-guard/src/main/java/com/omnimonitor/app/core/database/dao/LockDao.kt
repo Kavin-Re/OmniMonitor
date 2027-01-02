@@ -63,11 +63,12 @@ interface LockDao {
     suspend fun insertUsageJournal(entry: LockUsageJournalEntity): Long
 
     @androidx.room.Transaction
-    suspend fun addUsage(deltas: List<UsageDelta>) {
+    suspend fun addUsage(deltas: List<UsageDelta>, countedUntil: LockTimerEntity? = null) {
         for (delta in deltas) {
             upsertPoolUsage(delta.addTo(getPoolUsage(delta.ruleId, delta.cycleKey)))
             delta.journal.forEach { insertUsageJournal(it) }
         }
+        if (countedUntil != null) upsertTimer(countedUntil)
     }
 
     @Query("SELECT * FROM lock_usage_journal WHERE ruleId = :ruleId AND cycleKey = :cycleKey ORDER BY recordedAtUtc DESC LIMIT 5000")
@@ -109,6 +110,9 @@ interface LockDao {
 
     @Query("SELECT * FROM lock_timers WHERE active = 1")
     suspend fun getActiveTimers(): List<LockTimerEntity>
+
+    @Query("DELETE FROM lock_timers WHERE timerKey = :timerKey")
+    suspend fun deleteTimer(timerKey: String)
 
     @Query("UPDATE lock_timers SET active = 0 WHERE timerKey = :timerKey")
     suspend fun deactivateTimer(timerKey: String)

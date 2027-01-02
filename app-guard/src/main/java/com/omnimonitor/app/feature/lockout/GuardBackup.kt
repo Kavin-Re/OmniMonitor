@@ -78,6 +78,8 @@ object GuardBackup {
         }
         backup.restore(copy.inputStream(), passphrase) { db ->
             runBlocking {
+                // The time since the backup is not a time without OmniGuard, and it may be of another phone.
+                db.lockDao().deleteTimer(CountedUntil.ROW_KEY)
                 if (ownCodes != null) db.lockDao().replaceRecoveryCodes(ownCodes)
                 if (ownAuthenticator != null) {
                     db.lockDao().upsertTotpConfig(ownAuthenticator)

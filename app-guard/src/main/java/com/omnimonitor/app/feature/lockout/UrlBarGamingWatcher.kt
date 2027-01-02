@@ -74,6 +74,25 @@ object UrlBarGamingWatcher {
     @Volatile
     var pictureInPicturePackages: Set<String> = emptySet()
 
+    /** What the windows on screen are called, by app. */
+    @Volatile
+    internal var windowTitles: Map<String, Set<String>> = emptyMap()
+
+    /** An address or an empty address bar was read since the service started, so nothing has to be remembered. */
+    @Volatile
+    internal var addressSeen = false
+        private set
+
+    /** The page of [OpenPageMemory], unless the service has read another one in the meantime. */
+    internal fun restorePage(page: UrlMatchObservation) {
+        if (!addressSeen) _lastMatch.compareAndSet(null, page)
+    }
+
+    /** Takes back what [restorePage] did, without claiming that an address was read. */
+    internal fun dropRestoredPage(page: UrlMatchObservation) {
+        _lastMatch.compareAndSet(page, null)
+    }
+
     @Volatile
     var blockYoutubeShortsEnabled: Boolean = false
 
@@ -102,6 +121,7 @@ object UrlBarGamingWatcher {
         if (!isBrowser(browserPackage) || text.isNullOrBlank()) return null
         val matched = GamingDomainPack.matchesGamingDomain(text.toString(), customDomains)
             ?: SharedAppSessionManager.matchesSharedWebDomain(text.toString())
+        if (matched != null || WebAddress.leadingAddress(text) != null) addressSeen = true
         if (matched == null) {
             if (heldBack?.browserPackage == browserPackage && WebAddress.leadingAddress(text) != null) heldBack = null
             val prev = _lastMatch.value
@@ -157,6 +177,7 @@ object UrlBarGamingWatcher {
 
     /** The browser shows an empty address bar, so the page seen before is gone. */
     fun onAddressCleared(browserPackage: String) {
+        addressSeen = true
         if (heldBack?.browserPackage == browserPackage) heldBack = null
         if (_lastMatch.value?.browserPackage == browserPackage) _lastMatch.value = null
     }
@@ -191,6 +212,9 @@ object UrlBarGamingWatcher {
         heldBack = null
         leavingUntilElapsedMs = 0L
         _lastMatch.value = null
+        windowTitles = emptyMap()
+        addressSeen = false
+        OpenPageMemory.onServiceStopped()
     }
 
     fun shouldInterceptPackage(
@@ -559,6 +583,10 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         AccessibilityKeeper.onServiceStarted(applicationContext)
         UrlBarGamingWatcher.loadShortsBlockingPref(applicationContext)
         startWatchdog()
+        // A page that is open already sends no event until something on it changes. The second look comes when the
+        // less known browsers of this phone are found.
+        readHandler.post(trailingRead)
+        readHandler.postDelayed(trailingRead, READ_GAP_MS)
     }
 
     /** Android restarts this service by itself, so it steps in when the main monitor has stopped ticking. */
@@ -759,6 +787,8 @@ class UrlBarGamingWatcherService : AccessibilityService() {
         val floating = packagesOf(floating = true)
         UrlBarGamingWatcher.interactiveWindowPackages = fullSize + floating
         UrlBarGamingWatcher.pictureInPicturePackages = floating - fullSize
+        UrlBarGamingWatcher.windowTitles = shown.groupBy({ it.second.root.packageName?.toString().orEmpty() }, { it.second.title?.toString() })
+            .mapValues { (_, titles) -> titles.filterNotNullTo(mutableSetOf()) }
         shown.map { it.second }
     }.getOrDefault(emptyList())
 

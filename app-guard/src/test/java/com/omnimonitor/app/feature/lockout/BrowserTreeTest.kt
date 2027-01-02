@@ -104,6 +104,14 @@ class BrowserTreeTest {
     }
 
     @Test
+    fun aPageThatIsOpenWhenTheServiceStarts_isReadWithoutAnEvent() {
+        setWindows(chromePage("poki.com"))
+        UrlBarGamingWatcherService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals("poki.com", matched)
+    }
+
+    @Test
     fun manyEventsAreReadOnce_andTheLastOneIsNotLost() {
         setWindows(chromePage("wikipedia.org"))
         contentChanged(chrome)
