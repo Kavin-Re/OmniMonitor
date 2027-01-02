@@ -128,6 +128,7 @@ fun LockoutRoute(
     }
     val liveBanner by GameLockoutCoordinator.liveBanner.collectAsState()
     val liveServiceRunning by GuardMonitorService.isRunning.collectAsState()
+    val watcherRunning by UrlBarGamingWatcher.isRunning.collectAsState()
 
     // A second link to the same place counts too, so each one has its own number.
     var selectedTab by rememberSaveable(initialTabIndex, navigationRequest) { mutableIntStateOf(initialTabIndex) }
@@ -197,6 +198,13 @@ fun LockoutRoute(
     // Read again with each permission, when the guard starts or stops, and when the filter does.
     var setupPlan by remember(access, liveServiceRunning, firewall) {
         mutableStateOf(SetupPlan.load(context, access, liveServiceRunning))
+    }
+    LaunchedEffect(watcherRunning) {
+        if (watcherRunning) {
+            val accessNow = withContext(ScreenWork.dispatcher) { LiveAccess.read(context) }
+            access = accessNow
+            setupPlan = SetupPlan.load(context, accessNow, GuardMonitorService.isRunning.value)
+        }
     }
     var testingLock by remember { mutableStateOf(false) }
     var lockTestProblem by remember { mutableStateOf<String?>(null) }
@@ -309,6 +317,10 @@ fun LockoutRoute(
             SetupStep.SERVICE -> GameLockoutCoordinator.startEnforcementService(context)
             SetupStep.NOTIFICATIONS -> allowNotifications()
             SetupStep.CALLS -> phonePermission.launch(android.Manifest.permission.READ_PHONE_STATE)
+            SetupStep.APP_UPDATES -> openSettings(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", context.packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
             SetupStep.WEB_FILTER -> fixWebFilter()
             SetupStep.DEVICE_ADMIN -> gate.require("Turn on uninstall protection") {
                 OwnerSession.keepThroughPicker()
@@ -714,7 +726,10 @@ fun LockoutRoute(
             }
             if (setupPlan.isVisible) add(AttentionItem(setupTitle(setupPlan)) {
                 SetupPlanContent(
-                    plan = setupPlan, busy = testingLock, problem = lockTestProblem,
+                    plan = if (setupPlan.next == SetupStep.WATCHER && UrlBarGamingWatcher.isServiceEnabled(context) && !watcherRunning) {
+                        setupPlan.copy(note = "Finishing Accessibility setup…")
+                    } else setupPlan,
+                    busy = testingLock, problem = lockTestProblem,
                     onStep = ::runSetupStep,
                     onDone = { step ->
                         if (step == SetupStep.MAKER) SetupProgress.setMakerDone(context) else SetupProgress.setProofDone(context)
@@ -1366,12 +1381,16 @@ fun LockoutRoute(
                     AppUpdateCard(gate = gate, refreshKey = listOf(resumeTick, access), onMessage = { statusMessage = it })
                 }
                 item {
-                    GroupedSection(title = "Codes from a second phone") {
+                    GroupedSection(title = "Authenticator / TOTP (Second Phone)") {
                         Text(
                             "An authenticator app on your own phone shows a new 6-digit code every 30 seconds. It works here like the PIN.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (totpConfig?.enabled == true) StatusPill(text = "On", tone = StatusTone.GOOD)
+                        else if (pendingTotpSecret != null) StatusPill(
+                            text = "Not finished — tap Continue Setup & Confirm with a 6-digit code",
+                            tone = StatusTone.WARNING
+                        )
                         val pendingSecret = pendingTotpSecret
                         if (pendingSecret == null) OutlinedButton(onClick = {
                             gate.require("Set up codes from a second phone") {
@@ -1503,7 +1522,22 @@ fun LockoutRoute(
                                 }, modifier = Modifier.fillMaxWidth()) { Text("Export Events (CSV)") }
                             }
                             if (healthStatus?.protectionDegraded == true) {
-                                Text("Protection is not complete. \"Needs Attention\" on the Overview shows what is missing.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                val reasons = healthStatus?.degradedReasons.orEmpty().map { code ->
+                                    when (code) {
+                                        "ADB_DEBUGGING_ENABLED" -> "USB debugging is on (a computer can remove OmniGuard)"
+                                        "DEVICE_ADMIN_INACTIVE" -> "Device admin is off"
+                                        "NOTIFICATIONS_DISABLED" -> "Notifications are off"
+                                        "BACKGROUND_RESTRICTED" -> "Background battery is restricted"
+                                        "UNINSTALL_NOT_BLOCKED" -> "Uninstall block is off"
+                                        else -> code
+                                    }
+                                }.joinToString(" • ")
+                                Text(
+                                    if (reasons.isNotBlank()) "Protection is not complete: $reasons"
+                                    else "Protection is not complete. \"Needs Attention\" on the Overview shows what is missing.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
                             Text("How apps are closed: ${PrivilegedShellExecutor.modeLabel()}", style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = { showAdbSheet = !showAdbSheet }) {

@@ -6,7 +6,7 @@ import com.omnimonitor.app.core.database.entity.LockRuleEntity
 
 /** What a parent can give on the lock screen. */
 internal enum class ParentGrant(val addsMinutes: Int = 0, val appOnly: Boolean = false) {
-    PARENT_MODE, THIS_APP, ADD_15(15), ADD_30(30), APP_15(15, appOnly = true), APP_30(30, appOnly = true), PASS_15
+    PARENT_MODE, THIS_APP, ADD_15(15), ADD_30(30), APP_15(15, appOnly = true), APP_30(30, appOnly = true), APP_15_PASS(15, appOnly = true), RESUME_GAMES, PASS_15
 }
 
 /** Extra minutes for today, added to the daily limit. The saved limit and tomorrow stay as they are. */
@@ -106,6 +106,24 @@ internal suspend fun applyGrant(
         }
         ParentGrant.APP_15, ParentGrant.APP_30 ->
             grantAppOnlyMinutes(context, ruleId, packageName, grant.addsMinutes, source, unlock)?.let { return it }
+        ParentGrant.APP_15_PASS -> {
+            val dao = AppDatabase.getInstance(context).lockDao()
+            val nowUtc = TrustedTimeClock.now(context = context).trustedUtcMs
+            dao.upsertTimer(TimedPassAndFriction.createAppScopedPass(ruleId, packageName, 15, nowUtc, source))
+            val label = GameLockoutCoordinator.appPassLabel(context, packageName)
+            ParentAuditTracker.onGranted(
+                context, dao, ParentAuditTracker.QUICK_PASS,
+                "15m ($label only)", "App-only Quick Pass given", unlock, nowUtc, packageName
+            )
+            GameLockoutCoordinator.releaseAllLocks(context)
+            GameLockoutCoordinator.tickEnforcement(context)
+        }
+        ParentGrant.RESUME_GAMES -> {
+            GrantsLedger.endLockNow(context, ruleId)
+            GameLockoutCoordinator.incrementGrantEpoch(context)
+            GameLockoutCoordinator.releaseAllLocks(context)
+            GameLockoutCoordinator.tickEnforcement(context)
+        }
         ParentGrant.PASS_15 -> startQuickPass(context, ruleId, 15, source, unlock)
         ParentGrant.PARENT_MODE -> ParentModeManager.startForOwner(context, unlock)
         ParentGrant.THIS_APP -> {

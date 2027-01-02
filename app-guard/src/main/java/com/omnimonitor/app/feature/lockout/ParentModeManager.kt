@@ -101,7 +101,6 @@ object ParentModeManager {
         ParentAuditTracker.onGranted(
             context, dao, ParentAuditTracker.MODE_STARTED, if (wasOn) "Again, for another hour" else "", PARENT_MODE_ACTION, unlock, nowUtc
         )
-        GameLockoutCoordinator.releaseAllLocks(context)
         GameLockoutCoordinator.tickEnforcement(context)
     }
 

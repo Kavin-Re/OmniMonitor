@@ -161,7 +161,7 @@ class ExtraTimeTest {
             scenario.onActivity { activity = it }
             openDoor()
             waitFor { shows("For me") && shows("For my child") }
-            assertTrue(shows("Pauses all limits.") && shows("All other limits stay on."))
+            assertTrue(shows("Pauses non-game limits and web filter.") && shows("All other limits stay on."))
             tap("Only ${youtubeLabel(activity)}")
             waitFor { shows("How long do you need it?") }
             tap("30m")

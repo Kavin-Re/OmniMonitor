@@ -889,16 +889,6 @@ object GameLockoutCoordinator {
         ParentAuditTracker.flush(context, dao)
         if (parentModeOn) {
             ParentAuditTracker.recordParentModeForegroundApp(context, foregroundPkg)
-            cancelTimeCue(context)
-            _liveBanner.value = null
-            limitedAppVisible = false
-            idleLoggedPackages.clear()
-            IdlePauseDetector.reset()
-            saveUsage(context, dao)
-            cancelLiveCountdownNotification(context)
-            refreshWidgetOnChange(context, "PARENT_MODE")
-            publishAndReconcile(context, dao, DesiredLockState())
-            return
         }
         val callActive = isCallActive(context, foregroundPkg)
         val callRinging = isCallRinging(context)
@@ -981,8 +971,8 @@ object GameLockoutCoordinator {
                     usedMs = currentUsage?.usedMs ?: 0L,
                     timers = validTimers,
                     schedules = listOf(sleepSchedule, studySchedule),
-                    isParentMode = false,
-                    parentModeUntilUtc = null,
+                    isParentMode = parentModeOn,
+                    parentModeUntilUtc = if (parentModeOn) ParentModeManager.expiresAtUtc(context, nowUtc, nowElapsed) else null,
                     nowUtc = nowUtc,
                     usage = currentUsage
                 )
@@ -1019,6 +1009,7 @@ object GameLockoutCoordinator {
                 members = members,
                 exemptMembers = members.filterTo(mutableSetOf()) { pkg ->
                     isCountOnlyTarget(context, pkg) ||
+                        (parentModeOn && (SharedAppSessionManager.isSharedTarget(pkg) || UrlBarGamingWatcher.isBrowser(pkg))) ||
                         (!studySprintActive && !allowance.lockNow && isPackageCoveredByAppPass(pkg, appPassTargets)) ||
                         // Shared apps are handled by the chooser, which offers an Adult Session even at 0m.
                         (sharedModeActive && SharedAppSessionManager.isSharedTarget(pkg) &&
@@ -1037,6 +1028,11 @@ object GameLockoutCoordinator {
             )
             // Nobody plays while the launch dialog covers the game, even if its window is still listed.
             var effectiveVisiblePackages = visiblePackages - setOfNotNull(GameLaunchPromptManager.packageBehindPrompt(nowElapsed))
+            if (parentModeOn) {
+                effectiveVisiblePackages = effectiveVisiblePackages.filterNotTo(mutableSetOf()) { pkg ->
+                    SharedAppSessionManager.isSharedTarget(pkg) || UrlBarGamingWatcher.isBrowser(pkg)
+                }
+            }
             if (!studySprintActive && !allowance.lockNow && appPassTargets.isNotEmpty()) {
                 val appPassActivePkgs = effectiveVisiblePackages.filter { pkg ->
                     pkg in members && isPackageCoveredByAppPass(pkg, appPassTargets)

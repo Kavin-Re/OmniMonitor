@@ -90,7 +90,12 @@ internal fun TimeToday.heroText(forChild: Boolean, zone: ZoneId = ZoneId.systemD
         is GuardStatus.ParentMode ->
             TimeHeroText("Parent Mode", StatusTone.INFO, "Limits are paused", s.untilUtc?.let { "Until the phone locks, at ${clock(it)} at the latest." } ?: "Until the phone locks.")
         is GuardStatus.LockedByParent ->
-            TimeHeroText("Paused", StatusTone.INFO, if (forChild) "Games are paused" else "You paused games", opens(s.untilUtc))
+            TimeHeroText(
+                if (forChild) "Paused by parent" else "Paused",
+                StatusTone.INFO,
+                if (forChild) "A parent paused games for now" else "You paused games",
+                if (forChild) "${opens(s.untilUtc)} $usage · $left" else opens(s.untilUtc)
+            )
         is GuardStatus.StudySprint -> TimeHeroText("Study time", StatusTone.INFO, "Games wait until ${clock(s.untilUtc)}", usage)
         is GuardStatus.Study -> TimeHeroText("Study time", StatusTone.INFO, "Games wait until ${clock(s.untilUtc)}", usage)
         is GuardStatus.NightQuiet -> TimeHeroText("Night Quiet", StatusTone.INFO, "Games open at ${clock(s.untilUtc)}", usage)

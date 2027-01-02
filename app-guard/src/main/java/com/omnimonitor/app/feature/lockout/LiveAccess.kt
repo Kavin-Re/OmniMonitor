@@ -16,7 +16,8 @@ data class LiveAccess(
     val deviceAdmin: Boolean,
     val deviceOwner: Boolean,
     /** True too on a tablet that cannot be called. */
-    val phoneCalls: Boolean = true
+    val phoneCalls: Boolean = true,
+    val installPackages: Boolean = true
 ) {
     companion object {
         const val RECHECK_MS = 2_000L
@@ -32,7 +33,8 @@ data class LiveAccess(
             deviceOwner = DeviceOwnerEnforcer.isDeviceOwner(context),
             phoneCalls = !context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY) ||
                 context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
+                android.content.pm.PackageManager.PERMISSION_GRANTED,
+            installPackages = context.packageManager.canRequestPackageInstalls()
         )
     }
 }

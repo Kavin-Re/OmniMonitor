@@ -220,20 +220,30 @@ private fun ColumnScope.ParentChoices(target: ParentDoorTarget, enabled: Boolean
     val grants = target.grants
     if (ParentGrant.PARENT_MODE in grants || ParentGrant.THIS_APP in grants) {
         GroupTitle("For me")
-        if (ParentGrant.PARENT_MODE in grants) {
-            ChoiceCard("Whole Phone: Parent Mode", "Pauses all limits. ${ParentModeManager.HOW_IT_ENDS}", enabled) { onPick(ParentGrant.PARENT_MODE) }
-        }
         if (ParentGrant.THIS_APP in grants) {
             ChoiceCard("Only ${target.appLabel}", "Its time is not counted. All other limits stay on.", enabled) { onPick(ParentGrant.THIS_APP) }
+        }
+        if (ParentGrant.PARENT_MODE in grants) {
+            ChoiceCard("Whole Phone: Parent Mode", "Pauses non-game limits and web filter. ${ParentModeManager.HOW_IT_ENDS}", enabled) { onPick(ParentGrant.PARENT_MODE) }
         }
     }
     if (ParentGrant.ADD_15 in grants || ParentGrant.PASS_15 in grants) {
         GroupTitle("For my child")
+        if (target.extraTimeBlockedBy == "Paused by a parent") {
+            ChoiceCard(
+                "Resume Games", "Turns limits back on from the parent pause right now.", enabled
+            ) { onPick(ParentGrant.RESUME_GAMES) }
+        }
         if (ParentGrant.ADD_15 in grants) {
             ChoiceCard(
                 "Add Extra Time Today", target.extraTimeBlockedBy ?: "15 or 30 minutes more. Tomorrow's limit stays the same.",
                 enabled && target.extraTimeBlockedBy == null
             ) { onPick(ParentGrant.ADD_15) }
+        }
+        if (ParentGrant.THIS_APP in grants && ParentGrant.PASS_15 in grants) {
+            ChoiceCard(
+                "15m Quick Pass (Only ${target.appLabel})", "Opens only ${target.appLabel} for 15 minutes. Games stay as they are.", enabled
+            ) { onPick(ParentGrant.APP_15_PASS) }
         }
         if (ParentGrant.PASS_15 in grants) {
             ChoiceCard(

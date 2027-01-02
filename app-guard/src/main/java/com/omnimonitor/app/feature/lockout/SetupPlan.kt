@@ -37,6 +37,11 @@ enum class SetupStep(val title: String, val why: String, val button: String) {
         "Pauses a game and its timer while the phone rings. Android calls this \"Phone\". OmniGuard makes no calls and reads no numbers.",
         "Allow"
     ),
+    APP_UPDATES(
+        "Install app updates",
+        "Lets OmniGuard install updates you approve without hunting in Settings.",
+        "Allow App Updates"
+    ),
     PROOF("Test the lock", "Opens the \"time is up\" screen for a moment to check that it works on this phone.", "Run Test")
 }
 
@@ -88,6 +93,7 @@ data class SetupPlan(val steps: List<SetupStep>, val open: List<SetupStep>, val 
                 SetupStep.WEB_FILTER to facts.webFilterWorking,
                 SetupStep.DEVICE_ADMIN to facts.access.deviceAdmin,
                 SetupStep.CALLS to facts.access.phoneCalls,
+                SetupStep.APP_UPDATES to facts.access.installPackages,
                 SetupStep.PROOF to facts.proofDone
             )
             val wanted = SetupStep.entries.filter { step ->
@@ -99,6 +105,7 @@ data class SetupPlan(val steps: List<SetupStep>, val open: List<SetupStep>, val 
                     SetupStep.DEVICE_ADMIN -> facts.protectsItself && !facts.access.deviceOwner
                     // Useful, but nothing depends on it, so a "no" is accepted.
                     SetupStep.CALLS -> !facts.access.phoneCalls && step !in facts.refused
+                    SetupStep.APP_UPDATES -> !facts.access.installPackages && !facts.access.deviceOwner && step !in facts.refused
                     else -> true
                 }
             }

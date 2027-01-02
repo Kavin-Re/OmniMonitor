@@ -604,26 +604,34 @@ class UrlBarGamingWatcherService : AccessibilityService() {
 
         if (UrlBarGamingWatcher.blockYoutubeShortsEnabled && !ParentModeManager.isActive(this) && pkg == "com.google.android.youtube") {
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (nowMs - lastShortsBackAtMs >= 1200L) {
-                val root = rootInActiveWindow
-                if (root != null) {
-                    val isShorts = runCatching {
-                        val shortsNodes = root.findAccessibilityNodeInfosByViewId("com.google.android.youtube:id/shorts_player_view").orEmpty()
-                        val reelNodes = root.findAccessibilityNodeInfosByViewId("com.google.android.youtube:id/reel_player_page_container").orEmpty()
-                        val found = shortsNodes.isNotEmpty() || reelNodes.isNotEmpty()
+            val root = rootInActiveWindow
+            if (root != null) {
+                val shortsIds = listOf(
+                    "com.google.android.youtube:id/shorts_player_view",
+                    "com.google.android.youtube:id/reel_player_page_container",
+                    "com.google.android.youtube:id/reel_watch_fragment_root",
+                    "com.google.android.youtube:id/shorts_container",
+                    "com.google.android.youtube:id/reel_recycler"
+                )
+                val isShorts = runCatching {
+                    shortsIds.any { id ->
+                        val nodes = root.findAccessibilityNodeInfosByViewId(id).orEmpty()
+                        val found = nodes.isNotEmpty()
                         @Suppress("DEPRECATION")
-                        shortsNodes.forEach { runCatching { it.recycle() } }
-                        @Suppress("DEPRECATION")
-                        reelNodes.forEach { runCatching { it.recycle() } }
+                        nodes.forEach { runCatching { it.recycle() } }
                         found
-                    }.getOrDefault(false)
-                    @Suppress("DEPRECATION")
-                    runCatching { root.recycle() }
-                    if (isShorts) {
+                    }
+                }.getOrDefault(false)
+                @Suppress("DEPRECATION")
+                runCatching { root.recycle() }
+                if (isShorts) {
+                    if (nowMs - lastShortsBackAtMs >= 350L) {
                         lastShortsBackAtMs = nowMs
                         leaveShorts()
-                        return
+                    } else {
+                        scheduleShortsRecheck()
                     }
+                    return
                 }
             }
         }
@@ -799,7 +807,10 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private fun pushOut(run: Closing, surface: GuardSurface, pkg: String, shown: List<ShownWindow>) {
         val nowMs = android.os.SystemClock.elapsedRealtime()
         // It was gone and came back, for example from the recent apps.
-        if (run.goneSinceMs != null) run.isHomeAskedFor = false
+        if (run.goneSinceMs != null) {
+            run.isHomeAskedFor = false
+            run.askedAtMs = null
+        }
         run.goneSinceMs = null
         // Android lets this cover lie on the device admin page too. App starts are refused there.
         showAccessibilityOverlayShield(surface.explanation, SHIELD_TITLE)
@@ -994,13 +1005,20 @@ class UrlBarGamingWatcherService : AccessibilityService() {
     private fun onAddressText(pkg: String, address: String) {
         if (isShorts(address)) {
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (nowMs - lastShortsBackAtMs >= 1200L) {
+            if (nowMs - lastShortsBackAtMs >= 350L) {
                 lastShortsBackAtMs = nowMs
                 leaveShorts()
+            } else {
+                scheduleShortsRecheck()
             }
             return
         }
         if (UrlBarGamingWatcher.inspectUrlText(pkg, address) != null) tickGate.request()
+    }
+
+    private fun scheduleShortsRecheck() {
+        readHandler.removeCallbacks(trailingRead)
+        readHandler.postDelayed(trailingRead, 450L)
     }
 
     private fun leaveShorts() {
