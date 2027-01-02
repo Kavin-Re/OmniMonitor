@@ -1245,3 +1245,17 @@ The authenticator (TOTP). Every door already used the same check, and setup alre
 - Guard 715 tests per flavor, OmniMonitor 128, Sentinel 53, `core-common` 67, green with lint and both debug builds.
 - Known limits: six wrong digits can be a PIN or a code, so they count as a wrong PIN in the alerts. ADB, safe mode by the hardware keys and a reset from recovery need Device Owner.
 - Not run on a real phone.
+
+### 167. Seven Defenses Against Tapping Faster Than the Guard, After the Audit of `76578ae`
+`76578ae` itself (Recents, Shorts, games locked in Parent Mode, setup) has no entry of its own. The audit replayed fast taps against it and found that every return to a protected page was a free new try, that the cover came after the page, and that Android's 2 seconds for the device admin warning could run out while the main thread read a page.
+- **1. A break from Settings (`TamperTimeout`).** Opening a page that protects OmniGuard closes all of Settings for 1 minute. The next try inside the break locks the phone and makes it 5 minutes, and every one after that 15. One visit is one try, also when the page is still there after unlocking, and there are at least 10 seconds between two locks. Any right PIN or code ends it. It is kept in memory only.
+- **2. The cover comes first.** A tap on a row or button that leads to a protected page covers the screen before the page is there, and so does the page's name before anything on it was read. A harmless page is uncovered as soon as it was read. `typeWindowsChanged` tells about new windows without waiting for the app in them.
+- **3. The cover stays until something else is proven.** It goes when the home screen or another app was seen, or when the PIN page was drawn and its opening animation is over, because touches pass through a page that is still opening. Without proof it ends after 5 seconds.
+- **4. Pages are read on their own thread (`page-reader`).** An app that hangs holds up a reader for 5 seconds. The main thread answers Android's device admin question meanwhile.
+- **5. Deactivate: cancelled while the phone is being locked,** not only after unlocking, and after unlocking the cover is there before the page is read.
+- **6. Device admin and the accessibility service guard each other.** When the service is switched off without the PIN, device admin locks the phone, and `LockdownWatch` closes Settings from the monitor loop until the service is on again. When device admin goes away without the PIN, the phone is locked too. A restart by Android, whose switch stays on, locks nothing.
+- **7. Shorts are covered, and Back is repeated until they are gone,** then Home. Three within a minute close YouTube (the app and youtube.com) for 2 minutes (`ShortsBreak`). Only a player that fills at least half of the screen counts, so the row of Shorts on the start page does not.
+- **Switch "Ask for the PIN before all of Settings"**, off by default, in the protection card and in the backup. The PIN opens Settings until another app is opened or the screen goes off, for 10 minutes at most.
+- New tests: `FastTapDefenseTest`. Guard 735 tests per flavor, OmniMonitor 128, Sentinel 53, `core-common` 67, green with lint and both debug builds.
+- Known limits without Device Owner: "Deactivate & uninstall" stops the app at the moment it is tapped, so nothing of ours runs afterwards. "Remove access" in Security & privacy is one tap; the phone is locked and Settings closed after it. ADB, safe mode by the hardware keys and a reset from recovery stay open.
+- Not run on a real phone.

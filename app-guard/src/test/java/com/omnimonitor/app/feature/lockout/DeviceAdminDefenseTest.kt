@@ -136,7 +136,7 @@ class DeviceAdminDefenseTest {
     fun homeIsRepeated_untilThePageIsGone_andThenItStops() {
         openAdminPage()
         pass(1_000)
-        assertTrue("$actions", actions.count { it == home } >= 8)
+        assertTrue("$actions", actions.count { it == home } in 3..5)
         assertNotNull(shield)
         goHome()
         pass(2_000)
@@ -191,6 +191,7 @@ class DeviceAdminDefenseTest {
         val answer = OmniDeviceAdminReceiver().onDisableRequested(context, Intent(DeviceAdminReceiver.ACTION_DEVICE_ADMIN_DISABLE_REQUESTED))
         assertEquals(SelfProtectionPolicy.ADMIN_WARNING, answer)
         assertEquals(listOf(lock), actions)
+        assertNotNull("covered until the screen is off", shield)
         keyguard.setKeyguardLocked(true)
         UrlBarGamingWatcherService.onScreenOff()
         pass(50)

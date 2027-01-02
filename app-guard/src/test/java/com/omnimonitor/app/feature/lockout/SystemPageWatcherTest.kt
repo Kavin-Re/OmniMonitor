@@ -100,7 +100,7 @@ class SystemPageWatcherTest {
             )
         }
         val actions = shadowOf(service).globalActionsPerformed
-        assertTrue("$actions", actions.count { it == AccessibilityService.GLOBAL_ACTION_HOME } >= 5)
+        assertTrue("$actions", actions.count { it == AccessibilityService.GLOBAL_ACTION_HOME } in 2..3)
         assertEquals("a second Back could reach another page", 1, actions.count { it == AccessibilityService.GLOBAL_ACTION_BACK })
         open("com.motorola.launcher3", "Home", "com.android.launcher3.Launcher")
         shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))

@@ -13,7 +13,18 @@ enum class GuardSurface(/** Shown to whoever opened the page, often a child. So 
     CHILD_SETTINGS("These settings are protected by a parent."),
 
     /** Every page of Settings, after device admin was turned off without the PIN. */
-    LOCKDOWN("Settings needs the parent's PIN or code right now.");
+    LOCKDOWN("Settings needs the parent's PIN or code right now."),
+
+    /** Every page of Settings for a while, after a protected page was opened. */
+    TIME_OUT("Settings is taking a short break. A parent can open it with the PIN."),
+
+    /** Every page of Settings, when the owner chose that. */
+    SETTINGS_PIN("Settings needs the parent's PIN or code on this phone.");
+
+    /** Nobody opens these pages often or by accident, so opening one starts the break. */
+    val startsTimeOut: Boolean
+        get() = this == UNINSTALL || this == DEVICE_ADMIN || this == ADMIN_LIST || this == APP_INFO ||
+            this == ACCESSIBILITY || this == SPECIAL_ACCESS
 
     /** A single tap there can remove OmniGuard, so the page is left at once instead of only being covered. */
     val isLeftAtOnce: Boolean get() = this == UNINSTALL || this == DEVICE_ADMIN
@@ -48,7 +59,9 @@ data class SystemTerms(
     /** Titles of the cards in "Security & privacy" with a "Remove access" button. */
     val fullAccessCard: Set<String> = emptySet(),
     val notificationAccessCard: Set<String> = emptySet(),
-    val adminListTitle: Set<String> = emptySet()
+    val adminListTitle: Set<String> = emptySet(),
+    /** Buttons and rows that lead to a protected page. */
+    val leadsToPage: Set<String> = emptySet()
 )
 
 /** What OmniGuard holds now. A page can only take away what is there, so pages for setting it up stay open. */
@@ -99,6 +112,8 @@ object SelfProtectionPolicy {
     val WATCHED = INSTALLERS + LAUNCHERS_WITH_DIALOG + SETTINGS_APPS + SYSTEM
 
     private val APP_INFO_CLASSES = listOf("InstalledAppDetails", "AppInfoDashboard", "ApplicationsDetailsActivity")
+    private val COVERED_CLASSES = APP_INFO_CLASSES +
+        listOf("DeviceAdminAdd", "DeviceAdminSettings", "AccessibilityDetailsSettings", "SpaActivity")
     private val APP_INFO_BUTTON_IDS = setOf("force_stop_button", "uninstall_button", "left_button", "right_button", "button3")
 
     fun surfaceOf(page: SystemPage, own: OwnLabels, terms: SystemTerms, held: HeldAccess): GuardSurface? = when (page.packageName) {
@@ -181,6 +196,24 @@ object SelfProtectionPolicy {
         else -> page.simpleClass != "FallbackHome" && !page.simpleClass.startsWith("Confirm")
     }
 
+    /** Judged by its name alone, so that it is covered before anything on it was read. */
+    fun isClosedByName(page: SystemPage): Boolean =
+        isClosedInLockdown(page) || page.packageName in INSTALLERS && "Uninstall" in page.activityClass
+
+    /** Pages that are often ours. They are covered until they were read. */
+    fun isCoveredWhileRead(packageName: String, activityClass: String): Boolean = when (packageName) {
+        in INSTALLERS -> "Uninstall" in activityClass
+        in PERMISSION_APPS -> "SafetyCenter" in activityClass
+        in SETTINGS_APPS -> COVERED_CLASSES.any { it in activityClass }
+        else -> false
+    }
+
+    /** True when the tapped button or row opens a protected page. The cover is then up before that page is. */
+    fun leadsToProtectedPage(texts: List<String>, own: OwnLabels, terms: SystemTerms): Boolean = texts.any { text ->
+        text.isLabel(own.app) || text.isLabel(own.accessibilityService) || text.isLabel(own.notificationListener) ||
+            (terms.leadsToPage + terms.adminListTitle + terms.removeAdmin).any { text.isLabel(it) }
+    }
+
     /** The page of the service itself, not the list of all services, which other people need for TalkBack. */
     private fun SystemPage.showsOwnService(own: OwnLabels, terms: SystemTerms): Boolean =
         shows(own.accessibilityService) && (
@@ -231,7 +264,8 @@ class SystemTermsReader(private val read: (packageName: String, resource: String
                 serviceSwitch = listOfNotNull(read(packageName, "accessibility_service_primary_switch_title"))
                     .filter { "%1\$s" in it }.map { plain(it.replace("%1\$s", serviceLabel)) }.toSet(),
                 developerTitle = terms("development_settings_title"),
-                adminListTitle = terms("manage_device_admin", "select_device_admin_msg")
+                adminListTitle = terms("manage_device_admin", "select_device_admin_msg"),
+                leadsToPage = terms("uninstall_text")
             )
         }
     }

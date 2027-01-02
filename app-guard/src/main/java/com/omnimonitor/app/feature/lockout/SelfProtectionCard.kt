@@ -49,7 +49,8 @@ data class SelfProtectionState(
     val stuckAsChild: Boolean = false,
     val debuggingBlocked: Boolean = false,
     val watcherForbidden: Boolean = false,
-    val lockedDown: Boolean = false
+    val lockedDown: Boolean = false,
+    val settingsNeedPin: Boolean = false
 ) {
     val summary: Pair<String, StatusTone>
         get() = when {
@@ -69,6 +70,7 @@ data class SelfProtectionState(
             hardened = DeviceOwnerEnforcer.isHardened(context),
             watcherForbidden = AdvancedProtection.blocksWatcher(context),
             lockedDown = SelfProtection.isLockedDown(context),
+            settingsNeedPin = SelfProtection.settingsNeedPin(context),
             debuggingBlocked = DeviceOwnerEnforcer.isDebuggingBlocked(context),
             canRestoreWatcher = AccessibilityKeeper.canRestore(context),
             hasCredential = OwnerAuth.isCredentialConfigured(context, dao),
@@ -160,11 +162,15 @@ fun SelfProtectionCard(
             Text(AdvancedProtection.WHY_WATCHER_IS_OFF, style = MaterialTheme.typography.bodySmall)
         } else if (state.enabled && !state.watcherOn) {
             Text(
-                "OmniGuard cannot see which page is open, so its settings pages are not protected.",
+                if (state.lockedDown) "The accessibility service was turned off without the PIN. Android Settings stays closed until it is on again."
+                else "OmniGuard cannot see which page is open, so its settings pages are not protected.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
             )
             Button(
-                onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } },
+                onClick = {
+                    OwnerWindow.open(endsOnLeave = true)
+                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Turn On in Accessibility") }
         }
@@ -211,6 +217,14 @@ fun SelfProtectionCard(
         }
 
         if (state.enabled) {
+            SwitchRow(checked = state.settingsNeedPin, onCheckedChange = { on ->
+                gate.require(if (on) "Ask for the PIN before Android Settings" else "Open Android Settings without the PIN") {
+                    SelfProtection.setSettingsNeedPin(context, on)
+                    changed(if (on) "Android Settings needs the PIN now." else "Android Settings opens without the PIN again.")
+                }
+            }) {
+                SwitchLabel("Ask for the PIN before all of Settings", "The strongest choice without a computer. Everybody needs the PIN, also for Wi-Fi.")
+            }
             OutlinedButton(
                 onClick = {
                     gate.require("Allow system changes for 2 minutes") {

@@ -17,7 +17,7 @@ class OmniDeviceAdminReceiver : DeviceAdminReceiver() {
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
         if (SelfProtection.mustBlock(context)) {
             // The lock of the accessibility service keeps the fingerprint. lockNow() makes Android ask for the PIN.
-            if (!lockPhone()) runCatching { getManager(context).lockNow() }
+            if (!lockPhone()) SelfProtection.lockThroughAdmin(context)
             inBackground {
                 SelfProtection.reportTampering(
                     context, "DEVICE_ADMIN_REMOVAL_REFUSED", "OmniGuard stayed on",
@@ -36,7 +36,11 @@ class OmniDeviceAdminReceiver : DeviceAdminReceiver() {
     override fun onDisabled(context: Context, intent: Intent) {
         val byOwner = SelfProtection.wasJustReleased() || !SelfProtection.mustBlock(context)
         SelfProtection.setAdminLost(context, !byOwner)
-        if (!byOwner) UrlBarGamingWatcherService.watchPages()
+        if (!byOwner) {
+            // After "Deactivate & uninstall" Android stops this app as soon as this method is done. This is the last chance.
+            if (!lockPhone()) SelfProtection.lockThroughAdmin(context)
+            UrlBarGamingWatcherService.watchPages()
+        }
         inBackground {
             if (byOwner) {
                 record(context, "DEVICE_ADMIN_OFF", "Device admin was turned off")

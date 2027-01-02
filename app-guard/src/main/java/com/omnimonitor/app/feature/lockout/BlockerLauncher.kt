@@ -36,8 +36,14 @@ object BlockerLauncher {
         lockScreenVisible = visible
         if (visible) {
             cancelCheck()
-            UrlBarGamingWatcherService.hideShield()
         }
+    }
+
+    val isLockScreenVisible: Boolean get() = lockScreenVisible
+
+    /** Only now: while the page still opens, Android lets touches through to the app below it. */
+    fun onLockScreenDrawn() {
+        if (lockScreenVisible) UrlBarGamingWatcherService.hideShield()
     }
 
     /** Returns how the lock screen was asked for. [Route.NONE] means that neither permission is available. */

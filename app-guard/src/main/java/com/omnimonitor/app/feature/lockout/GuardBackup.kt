@@ -193,6 +193,7 @@ internal object GuardSettings {
         Setting(LOCK_STATE, "study_enabled"),
         Setting(LOCK_STATE, "mindful_pause_enabled"),
         Setting("omnimonitor_lock_sync", "count_only_packages", Kind.SET),
+        Setting(PROTECTION, SelfProtection.KEY_SETTINGS_PIN),
         Setting("omni_url_watcher_prefs", "block_youtube_shorts"),
         Setting(FIREWALL, "gaming_pack"),
         Setting(FIREWALL, "dns_mode"),

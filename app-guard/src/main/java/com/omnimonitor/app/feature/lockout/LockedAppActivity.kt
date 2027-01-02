@@ -113,13 +113,33 @@ class LockedAppActivity : ComponentActivity() {
         super.onResume()
         isInFront = true
         BlockerLauncher.onLockScreenVisible(true)
+        uncoverWhenDrawn()
         if (isSelfTest) LockSelfTest.onLockScreenShown()
         if (isLaunchPromptState) GameLaunchPromptManager.onPromptVisible(pkgNameState)
         // A lock screen in half of the display leaves the locked app usable in the other half.
         if (isInMultiWindowMode) leaveSplitScreen()
     }
 
+    private val uncover = Runnable { BlockerLauncher.onLockScreenDrawn() }
+
+    /** Android reports the end of the opening animation only when there was one. */
+    private fun uncoverWhenDrawn() {
+        val page = window.decorView
+        page.removeCallbacks(uncover)
+        runCatching {
+            page.viewTreeObserver.registerFrameCommitCallback { page.postDelayed(uncover, ANIMATION_MS) }
+            page.invalidate()
+        }.onFailure { page.postDelayed(uncover, ANIMATION_MS) }
+    }
+
+    override fun onEnterAnimationComplete() {
+        super.onEnterAnimationComplete()
+        window.decorView.removeCallbacks(uncover)
+        uncover.run()
+    }
+
     override fun onPause() {
+        window.decorView.removeCallbacks(uncover)
         BlockerLauncher.onLockScreenVisible(false)
         isInFront = false
         // The countdown stops with this page. Nobody may have "left" a game that is opened again behind it.
@@ -642,6 +662,7 @@ class LockedAppActivity : ComponentActivity() {
             intent?.getStringExtra(EXTRA_GUARD_SURFACE)?.let { name -> GuardSurface.entries.firstOrNull { it.name == name } }
 
         const val EXTRA_RULE_ID = "extra_rule_id"
+        private const val ANIMATION_MS = 400L
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
         const val EXTRA_REASON = "extra_reason"
         const val EXTRA_MINDFUL_PAUSE = "extra_mindful_pause"

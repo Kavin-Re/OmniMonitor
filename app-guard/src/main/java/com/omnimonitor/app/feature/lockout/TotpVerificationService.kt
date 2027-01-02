@@ -52,6 +52,8 @@ object TotpVerificationService {
         if (unlock != null) ParentAuditTracker.onCodeAccepted(context, dao, unlock, action, isReview)
         else if (outcome.wrongGuess) ParentAuditTracker.onWrongCode(dao, nowUtcMs)
         if (outcome.authorized) {
+            TamperTimeout.clear()
+            ShortsBreak.clear()
             if (outcome.genuineCode) TrustedTimeClock.confirmAtLeast(context, TrustedTimeClock.codeCheckTime(nowUtcMs) - 30_000L)
             // The owner just proved who they are, so a key invalidated by a new fingerprint may be replaced.
             // The new finger may be a child's, though, so fingerprints stay off until the owner turns them on again.

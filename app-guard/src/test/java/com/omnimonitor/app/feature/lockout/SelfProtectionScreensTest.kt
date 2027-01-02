@@ -190,6 +190,22 @@ class SelfProtectionCardTest {
     }
 
     @Test
+    fun thePinForAllOfSettings_isOffUntilTheOwnerTurnsItOn() {
+        ParentCommandEngine.setLocalParentPin(context, "4829")
+        SelfProtection.setEnabled(context, true)
+        showCard()
+        unlock()
+        waitFor("Ask for the PIN before all of Settings")
+        assertFalse(SelfProtection.settingsNeedPin(context))
+        compose.onAllNodes(isToggleable())[1].performScrollTo().performClick()
+        compose.waitOnMain(30_000) { SelfProtection.settingsNeedPin(context) }
+        // Turning it off needs the owner too.
+        OwnerSession.clear()
+        waitFor("Unlock to see and change this.")
+        assertFalse(shows("Ask for the PIN before all of Settings"))
+    }
+
+    @Test
     fun computerSetup_showsTheCommandOfThisFlavor() {
         showCard()
         waitFor("Stronger Protection")

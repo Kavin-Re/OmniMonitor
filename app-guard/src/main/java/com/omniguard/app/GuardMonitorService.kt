@@ -217,6 +217,7 @@ class GuardMonitorService : Service() {
                         )
                     }
                     wasAccessibilityEnabled = a11yNow
+                    runCatching { com.omnimonitor.app.feature.lockout.LockdownWatch.check(applicationContext) }
                     runCatching { GameLockoutCoordinator.tickEnforcement(applicationContext) }
                     runCatching { WindDownReminder.check(applicationContext) }
                     runCatching { DailyWrapUpNotifier.check(applicationContext) }

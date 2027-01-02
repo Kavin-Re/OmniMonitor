@@ -25,6 +25,8 @@ object SelfProtection {
     private const val PREFS = "omni_self_protection"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_ADMIN_LOST = "admin_lost"
+    private const val KEY_WATCHER_LOST = "watcher_lost"
+    internal const val KEY_SETTINGS_PIN = "settings_need_pin"
 
     fun isEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
@@ -32,7 +34,7 @@ object SelfProtection {
     /** Turn on only when [OwnerAuth.isCredentialConfigured]. Written at once, because the process may be killed next. */
     fun setEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).apply {
-            if (!enabled) remove(KEY_ADMIN_LOST)
+            if (!enabled) remove(KEY_ADMIN_LOST).remove(KEY_WATCHER_LOST)
         }.commit()
     }
 
@@ -41,13 +43,35 @@ object SelfProtection {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ADMIN_LOST, lost).commit()
     }
 
+    /** Remembers whether the accessibility service was switched off without the PIN. */
+    fun setWatcherLost(context: Context, lost: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WATCHER_LOST, lost).commit()
+    }
+
+    /** The owner's choice to put all of Android's settings behind the PIN. Off unless they turn it on. */
+    fun settingsNeedPin(context: Context): Boolean = isGuarding(context) &&
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SETTINGS_PIN, false)
+
+    fun setSettingsNeedPin(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SETTINGS_PIN, on).commit()
+    }
+
+    /** Device admin can lock the phone also when the accessibility service is gone. */
+    fun lockThroughAdmin(context: Context) {
+        runCatching { context.getSystemService(DevicePolicyManager::class.java).lockNow() }
+    }
+
     /**
-     * True after device admin was turned off without the PIN, until it is on again. Settings then stays closed, because
+     * True after device admin or the accessibility service was turned off without the PIN, until it is on again. Settings then stays closed, because
      * without the admin one page there is enough to stop or remove OmniGuard. The PIN page belongs to OmniGuard itself,
-     * so it can always be reached, and it leads straight to turning the admin on.
+     * so it can always be reached, and it leads straight to turning the missing one on.
      */
-    fun isLockedDown(context: Context): Boolean = isGuarding(context) &&
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ADMIN_LOST, false) && !isAdminActive(context)
+    fun isLockedDown(context: Context): Boolean {
+        if (!isGuarding(context)) return false
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_ADMIN_LOST, false) && !isAdminActive(context) ||
+            prefs.getBoolean(KEY_WATCHER_LOST, false) && !UrlBarGamingWatcher.isRunning.value
+    }
 
     /** True on a protected phone and on a child's phone. */
     fun isGuarding(context: Context): Boolean = isEnabled(context) || isChildPhone(context)
@@ -164,12 +188,23 @@ object OwnerWindow {
     @Volatile
     private var state: State? = null
 
+    /** Ordinary pages of Settings stay open for longer. This only matters when all of Settings needs the PIN. */
+    private const val SETTINGS_TTL_MS = 10 * 60_000L
+
+    @Volatile
+    private var settingsState: State? = null
+
+    fun isSettingsOpen(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
+        settingsState?.let { nowElapsedMs - it.openedAtMs in 0 until SETTINGS_TTL_MS } == true
+
     /** [endsOnLeave]: false when the owner still has to find the page, for example through the power menu. */
     fun open(endsOnLeave: Boolean, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         state = State(nowElapsedMs, endsOnLeave)
+        settingsState = state
     }
 
     fun close() {
+        settingsState = null
         state = null
     }
 
@@ -191,7 +226,12 @@ object OwnerWindow {
         if (surface != GuardSurface.LOCKDOWN && !surface.isLeftAtOnce) return
         state = State(nowElapsedMs, endsOnLeave = true, staysOpenUntilMs = nowElapsedMs + SETTLE_MS)
         if (surface == GuardSurface.LOCKDOWN) {
-            runCatching { activity.startActivity(SelfProtection.requestAdminIntent(activity)) }
+            runCatching {
+                activity.startActivity(
+                    if (!SelfProtection.isAdminActive(activity)) SelfProtection.requestAdminIntent(activity)
+                    else Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
             return
         }
         // Settings closes this page at once when it gets a task of its own, or an action that asks to add the admin.
@@ -211,6 +251,7 @@ object OwnerWindow {
         state?.let { nowElapsedMs - it.openedAtMs in 0 until TTL_MS } == true
 
     fun onLeftForAnotherApp(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        settingsState?.let { if (it.endsOnLeave && nowElapsedMs >= it.openedAtMs + SETTLE_MS) settingsState = null }
         val open = state ?: return
         if (open.endsOnLeave && nowElapsedMs >= open.staysOpenUntilMs) close()
     }
@@ -243,13 +284,24 @@ object AccessibilityKeeper {
     fun onServiceStarted(context: Context) {
         // Whoever turned it on for the first time is still on its page, which must not close in front of them.
         if (!wasOn(context)) OwnerWindow.open(endsOnLeave = true)
+        SelfProtection.setWatcherLost(context, false)
         remember(context, true)
     }
 
     /** An owner who turns the service off with the pages open means it. */
     fun onServiceStopped(context: Context) {
         if (OwnerWindow.isOpen()) remember(context, false)
+        // Android also ends the service by itself, and then its switch stays on.
+        if (!SelfProtection.mustBlock(context) || !wasOn(context) || isSwitchedOn(context) || AdvancedProtection.blocksWatcher(context)) return
+        SelfProtection.setWatcherLost(context, true)
+        SelfProtection.lockThroughAdmin(context)
     }
+
+    private fun isSwitchedOn(context: Context): Boolean = runCatching {
+        val component = ComponentName(context, UrlBarGamingWatcherService::class.java)
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+            .split(':').any { ComponentName.unflattenFromString(it) == component }
+    }.getOrDefault(true)
 
     private fun remember(context: Context, on: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WAS_ON, on).commit()

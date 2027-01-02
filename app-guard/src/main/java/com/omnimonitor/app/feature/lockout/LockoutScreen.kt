@@ -249,6 +249,8 @@ fun LockoutRoute(
 
     /** Some makers leave out a settings page. The main page always exists. */
     fun openSettings(intent: Intent) {
+        // The owner is at work here, so the page does not ask for the PIN again.
+        if (OwnerSession.isActive()) OwnerWindow.open(endsOnLeave = true)
         runCatching { context.startActivity(intent) }.onFailure {
             runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             statusMessage = "This phone has no direct page for that. Search for it in Settings."

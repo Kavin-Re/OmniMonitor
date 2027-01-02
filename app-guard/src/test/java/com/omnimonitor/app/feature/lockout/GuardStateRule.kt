@@ -38,6 +38,10 @@ class GuardStateRule : ExternalResource() {
         SelfProtection.resetForTest()
         AdvancedProtection.resetForTest()
         RelayLimits.resetForTest()
+        UrlBarGamingWatcherService.readsAtOnce = true
+        TamperTimeout.clear()
+        ShortsBreak.clear()
+        LockdownWatch.resetForTest()
         OmniDeviceAdminReceiver.lockPhone = UrlBarGamingWatcherService::lockAndCloseLater
         AppUpdateManager.setProgress(com.omnimonitor.app.core.update.ReleaseUpdater.Progress.IDLE)
         OwnerSetupSecrets.cancelTotpSetup()
