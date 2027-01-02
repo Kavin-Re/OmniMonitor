@@ -110,8 +110,11 @@ class SensorSurveillanceMonitor(private val context: Context) {
 
     /** Call when the screen turns off: a recording that goes on in the dark is an event of its own. */
     fun onScreenOff() {
-        handler.post { recordingsChanged(runCatching { audioManager?.activeRecordingConfigurations }.getOrNull().orEmpty(), screenOn = false) }
+        handler.post { recordingsChanged(activeRecordings(), screenOn = false) }
     }
+
+    private fun activeRecordings(): List<AudioRecordingConfiguration> =
+        runCatching { audioManager?.activeRecordingConfigurations }.getOrNull().orEmpty()
 
     private fun recordingsChanged(configs: List<AudioRecordingConfiguration>, screenOn: Boolean = isInteractive()) {
         val nowMs = System.currentTimeMillis()
@@ -153,6 +156,8 @@ class SensorSurveillanceMonitor(private val context: Context) {
         registered = true
         runCatching { cameraManager?.registerAvailabilityCallback(cameraCallback, handler) }
         runCatching { audioManager?.registerAudioRecordingCallback(audioCallback, handler) }
+        // Android reports changes only, so a recording that runs already would stay unseen until the next one.
+        handler.post { if (registered) recordingsChanged(activeRecordings()) }
         ioScope.launch { refreshShizukuAttribution() }
     }
 
