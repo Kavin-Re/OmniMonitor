@@ -146,21 +146,11 @@ class ReleaseUpdaterTest {
     }
 
     @Test
-    fun onMobileDataTheWorkerOnlyTellsOnce_andATapStillDownloads() {
+    fun onMobileDataTheWorkerDownloadsAutomatically() {
         current = ReleaseUpdater(config(APKS[2]))
         onMobileData(true)
-        assertFalse(background(current))
-        assertTrue(downloaded.isEmpty())
-        val text = notification().extras.getCharSequence("android.text").toString()
-        assertEquals("It downloads on Wi-Fi. To use mobile data (2 MB), open Settings.", text)
-        context.getSystemService(NotificationManager::class.java).cancelAll()
-        assertFalse(background(current))
-        assertNull("not every day", notification())
-        val release = (check(current) as UpdateCheckResult.Available).release
-        assertEquals(UpdateInstallResult.SessionCommitted, runBlocking { current.downloadAndInstall(context, release, true, true) })
-        // The file is here now, so mobile data is no reason to wait any more.
         assertTrue(background(current))
-        assertEquals(1, downloaded.size)
+        assertEquals(listOf(APKS[2]), downloaded)
     }
 
     @Test
@@ -197,13 +187,11 @@ class ReleaseUpdaterTest {
     }
 
     @Test
-    fun theDailyCheckRunsOnAnyNetwork() {
+    fun thePeriodicCheckRunsAndDownloadsOnAnyNetwork() {
         fun work(name: String) = WorkManager.getInstance(context).getWorkInfosForUniqueWork(name).get().filter { !it.state.isFinished }
         TestSchedule.sync(context)
         assertEquals(NetworkType.CONNECTED, work(TestSchedule.workName).single().constraints.requiredNetworkType)
-        TestSchedule.runOnWifi(context)
-        assertEquals(NetworkType.UNMETERED, work(TestSchedule.wifiWorkName).single().constraints.requiredNetworkType)
-        assertEquals(WorkInfo.State.ENQUEUED, work(TestSchedule.wifiWorkName).single().state)
+        assertTrue(work(TestSchedule.wifiWorkName).isEmpty())
         TestUpdater.setAutoUpdateEnabled(context, false)
         TestSchedule.sync(context)
         assertTrue(work(TestSchedule.workName).isEmpty() && work(TestSchedule.wifiWorkName).isEmpty())

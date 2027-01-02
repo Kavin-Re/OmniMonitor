@@ -200,13 +200,6 @@ open class ReleaseUpdater(val config: UpdateConfig) {
             return true
         }
         if (!isBackgroundDue(context, release.expectedSha256, nowUtc)) return true
-        val metered = context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
-        if (metered && !isStaged(context, release)) {
-            if (prefs(context).getString(KEY_WIFI_TOLD, null) != release.tagName &&
-                notifier.postWaitsForWifi(context, release.tagName, sizeText(release.sizeBytes))
-            ) edit(context) { putString(KEY_WIFI_TOLD, release.tagName) }
-            return false
-        }
         downloadAndInstall(context, release, userInitiated = false, allowLocalhostHttpForTests, nowUtc)
         return true
     }

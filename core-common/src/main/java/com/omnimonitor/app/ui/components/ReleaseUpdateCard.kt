@@ -97,8 +97,8 @@ fun ReleaseUpdateCard(
                 Text("Update $app automatically")
             }
             Text(
-                if (now.installsSilently) "Checks once a day, downloads on Wi-Fi and installs new versions by itself."
-                else "Checks once a day and downloads on Wi-Fi. Android asks you before it installs a new version.",
+                if (now.installsSilently) "Checks every 6 hours, downloads on Wi-Fi or mobile data and installs new versions by itself."
+                else "Checks every 6 hours and downloads on Wi-Fi or mobile data. Android asks you before it installs a new version.",
                 style = MaterialTheme.typography.bodySmall
             )
             when (now.blocker) {
