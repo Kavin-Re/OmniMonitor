@@ -38,6 +38,9 @@ data class DataPlanSettings(
     /** First day of the billing cycle that [lastWarnedCyclePercent] belongs to. */
     val lastWarnedCycleKey: String? = null,
     val usageIngestionCheckpointUtc: Long = 0L,
+    /** Uptime and start of the phone at that checkpoint. They tell whether the clock was changed since then. */
+    val usageCheckpointElapsedMs: Long = 0L,
+    val usageCheckpointBootId: String? = null,
     val storeNotificationTitles: Boolean = false,
     val notificationRetentionDays: Int = 14,
     val pinnedRoutes: Set<String> = emptySet(),
@@ -57,6 +60,8 @@ class DataPlanPreferences(private val context: Context) {
         val LAST_WARNED_PCT = intPreferencesKey("last_warned_pct")
         val LAST_WARNED_CYCLE = stringPreferencesKey("last_warned_cycle")
         val USAGE_CHECKPOINT_UTC = longPreferencesKey("usage_checkpoint_utc")
+        val USAGE_CHECKPOINT_ELAPSED = longPreferencesKey("usage_checkpoint_elapsed")
+        val USAGE_CHECKPOINT_BOOT = stringPreferencesKey("usage_checkpoint_boot")
         val STORE_NOTIF_TITLES = booleanPreferencesKey("store_notif_titles")
         val NOTIF_RETENTION_DAYS = intPreferencesKey("notif_retention_days")
         val PINNED_ROUTES = stringSetPreferencesKey("pinned_routes")
@@ -76,6 +81,8 @@ class DataPlanPreferences(private val context: Context) {
             lastWarnedCyclePercent = prefs[Keys.LAST_WARNED_PCT] ?: 0,
             lastWarnedCycleKey = prefs[Keys.LAST_WARNED_CYCLE],
             usageIngestionCheckpointUtc = prefs[Keys.USAGE_CHECKPOINT_UTC] ?: 0L,
+            usageCheckpointElapsedMs = prefs[Keys.USAGE_CHECKPOINT_ELAPSED] ?: 0L,
+            usageCheckpointBootId = prefs[Keys.USAGE_CHECKPOINT_BOOT],
             storeNotificationTitles = prefs[Keys.STORE_NOTIF_TITLES] ?: false,
             notificationRetentionDays = prefs[Keys.NOTIF_RETENTION_DAYS] ?: 14,
             pinnedRoutes = prefs[Keys.PINNED_ROUTES] ?: emptySet(),
@@ -122,8 +129,12 @@ class DataPlanPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setUsageCheckpoint(utcMs: Long) {
-        context.dataStore.edit { it[Keys.USAGE_CHECKPOINT_UTC] = utcMs }
+    suspend fun setUsageCheckpoint(utcMs: Long, elapsedMs: Long, bootId: String) {
+        context.dataStore.edit {
+            it[Keys.USAGE_CHECKPOINT_UTC] = utcMs
+            it[Keys.USAGE_CHECKPOINT_ELAPSED] = elapsedMs
+            it[Keys.USAGE_CHECKPOINT_BOOT] = bootId
+        }
     }
 
     suspend fun setNotificationPrivacy(storeTitles: Boolean, retentionDays: Int) {

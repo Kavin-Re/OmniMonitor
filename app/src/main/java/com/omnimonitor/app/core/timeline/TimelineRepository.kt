@@ -188,15 +188,13 @@ class TimelineRepository(
 
         val now = TimeUtils.nowUtcMs()
         val settings = prefs.settings.first()
-        val start = if (settings.usageIngestionCheckpointUtc > 0L) {
-            (settings.usageIngestionCheckpointUtc - 5_000L).coerceAtLeast(now - 3L * 24 * 60 * 60 * 1000L)
-        } else {
-            now - 24L * 60 * 60 * 1000L
-        }
+        val boot = TimeUtils.bootId()
+        val elapsed = TimeUtils.elapsedMs()
+        val checkpoint = UsageCheckpoint.of(settings, now, elapsed, boot)
 
         val pm = context.packageManager
         val events = UsageEventStream.read(
-            context, start, now,
+            context, checkpoint.startUtc, now,
             setOf(
                 UsageEvents.Event.ACTIVITY_RESUMED, UsageEvents.Event.KEYGUARD_HIDDEN,
                 UsageEvents.Event.SCREEN_INTERACTIVE, UsageEvents.Event.SCREEN_NON_INTERACTIVE
@@ -206,13 +204,17 @@ class TimelineRepository(
         val usageList = mutableListOf<UsageEventEntity>()
         val screenList = mutableListOf<ScreenEventEntity>()
         val timelineList = mutableListOf<DeviceEventEntity>()
-        val boot = TimeUtils.bootId()
-        val elapsed = TimeUtils.elapsedMs()
+        val known = if (checkpoint.movedByMs == 0L) null else MovedEvents(
+            sampleDao.usageBetween(checkpoint.oldStartUtc, checkpoint.oldEndUtc).map { Triple(it.eventCode, it.packageName, it.timestampUtc) } +
+                sampleDao.screenBetween(checkpoint.oldStartUtc, checkpoint.oldEndUtc).map { Triple(screenCode(it.eventType), null, it.timestampUtc) }
+        )
 
         for (event in events) {
             val ts = event.timestampMs
             val pkg = event.packageName.ifEmpty { "android" }
             val dedup = "${event.eventType}_${pkg}_${ts}"
+            val isScreen = event.eventType != UsageEvents.Event.ACTIVITY_RESUMED
+            if (known?.take(event.eventType, pkg.takeIf { !isScreen }, ts - checkpoint.movedByMs) == true) continue
 
             when (event.eventType) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> {
@@ -268,8 +270,14 @@ class TimelineRepository(
         }
 
         sampleDao.recordUsageBatchWithEvents(usageList, screenList, timelineList, timelineDao)
-        prefs.setUsageCheckpoint(now)
+        prefs.setUsageCheckpoint(now, elapsed, boot)
         return timelineList.size
+    }
+
+    private fun screenCode(label: String) = when (label) {
+        "UNLOCK" -> UsageEvents.Event.KEYGUARD_HIDDEN
+        "SCREEN_ON" -> UsageEvents.Event.SCREEN_INTERACTIVE
+        else -> UsageEvents.Event.SCREEN_NON_INTERACTIVE
     }
 
     suspend fun queryBetween(startUtc: Long, endUtc: Long): BetweenWindowSummary {
